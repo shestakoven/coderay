@@ -105,8 +105,10 @@ describe('board-event hook script', () => {
 
   it('gives up on a core that does not answer, exits 0 and prints nothing', async () => {
     const { url, requests } = await core('hang');
+    const path = join(tempDir('ide-board-hook-'), 'card.json');
+    writeFileSync(path, JSON.stringify({ url, secret: 's3cret', cardId: CARD, timeoutMs: 100 }));
     const input = JSON.stringify({ ...NOTIFICATION, notification_type: 'permission_prompt' });
-    expect(await run(BOARD_EVENT_SCRIPT, [config(url)], input)).toEqual({ code: 0, stdout: '' });
+    expect(await run(BOARD_EVENT_SCRIPT, [path], input)).toEqual({ code: 0, stdout: '' });
     expect(requests).toHaveLength(1);
   });
 

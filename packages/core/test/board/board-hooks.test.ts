@@ -30,6 +30,7 @@ describe('writeBoardHookFiles', () => {
       expect(JSON.stringify(groups), name).toContain(config);
     }
     expect(text).not.toContain(TARGET.secret);
+    expect(settings.hooks.Notification).toMatchObject([{ matcher: 'permission_prompt' }]);
   });
 
   it('keeps the url, the secret and the card in a private config file that codex is pointed at too', () => {
@@ -37,6 +38,7 @@ describe('writeBoardHookFiles', () => {
 
     expect(statSync(config).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(config, 'utf8'))).toMatchObject({ url: TARGET.url, secret: TARGET.secret, cardId: CARD });
+    expect(JSON.parse(readFileSync(config, 'utf8'))).not.toHaveProperty('timeoutMs');
     expect(codexNotify).toContain(BOARD_NOTIFY_SCRIPT);
     expect(codexNotify.at(-1)).toBe(config);
     expect(JSON.stringify(codexNotify)).not.toContain(TARGET.secret);

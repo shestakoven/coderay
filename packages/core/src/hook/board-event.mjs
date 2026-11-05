@@ -2,7 +2,7 @@
 // It adds nothing to the conversation (claude puts a UserPromptSubmit hook's stdout there) and never blocks, so it prints nothing and exits 0.
 import { readFileSync } from 'node:fs';
 
-const POST_TIMEOUT_MS = 2000;
+const DEFAULT_TIMEOUT_MS = 2000;
 // A board event's body is small; a pasted prompt that would not fit loses its tail, not the event.
 const MAX_PROMPT_CHARS = 4000;
 
@@ -38,7 +38,7 @@ try {
       method: 'POST',
       headers: { authorization: `Bearer ${config.secret}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   }
 } catch {

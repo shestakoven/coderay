@@ -39,7 +39,11 @@ export function boardEventRoute(options: { secret: string; onEvent: (event: Boar
           res.writeHead(400).end();
           return;
         }
-        options.onEvent(event);
+        try {
+          options.onEvent(event);
+        } catch (error) {
+          console.error('board: could not handle a card event', error);
+        }
         res.writeHead(204).end();
       })();
     },
