@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { basename } from 'node:path';
-import { MAX_TERMINALS, type TerminalInfo, type TerminalKind, type TerminalServerMessage } from '@ide/protocol';
+import { MAX_BOARD_SESSIONS, MAX_TERMINALS, type TerminalInfo, type TerminalKind, type TerminalServerMessage } from '@ide/protocol';
 import { LAUNCH_TOKEN_ENV } from '../project/token';
 
 export const TERMINAL_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -39,6 +39,7 @@ export interface TerminalLaunch {
   args: string[];
   cwd: string;
   env: Record<string, string>;
+  baseEnv?: NodeJS.ProcessEnv;
 }
 
 export interface TerminalServiceOptions {
@@ -49,6 +50,7 @@ export interface TerminalServiceOptions {
   flushMs?: number;
   scrollbackBytes?: number;
   maxTerminals?: number;
+  maxBoardTerminals?: number;
 }
 
 interface Terminal {
@@ -97,6 +99,7 @@ export class TerminalService {
   private readonly flushMs: number;
   private readonly scrollbackBytes: number;
   private readonly maxTerminals: number;
+  private readonly maxBoardTerminals: number;
   private opened = 0;
 
   constructor(options: TerminalServiceOptions) {
@@ -106,6 +109,7 @@ export class TerminalService {
     this.flushMs = options.flushMs ?? 8;
     this.scrollbackBytes = options.scrollbackBytes ?? 262144;
     this.maxTerminals = options.maxTerminals ?? MAX_TERMINALS;
+    this.maxBoardTerminals = options.maxBoardTerminals ?? MAX_BOARD_SESSIONS;
   }
 
   onMessage(listener: (message: TerminalServerMessage) => void): () => void {
@@ -116,8 +120,14 @@ export class TerminalService {
   open(id: string, cols: number, rows: number, launch?: TerminalLaunch): TerminalInfo {
     if (!TERMINAL_ID.test(id)) throw new Error('A terminal id is 1-64 letters, digits, "_" or "-".');
     if (this.terminals.has(id)) throw new Error(`Terminal "${id}" is already open.`);
-    if (this.terminals.size >= this.maxTerminals) throw new Error(`At most ${this.maxTerminals} terminals can be open.`);
-    const env: NodeJS.ProcessEnv = { ...(this.options.env ?? process.env), ...launch?.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+    if (launch?.kind === 'board') {
+      const boards = [...this.terminals.values()].filter((terminal) => terminal.kind === 'board').length;
+      if (boards >= this.maxBoardTerminals) throw new Error(`At most ${this.maxBoardTerminals} sessions can run at once.`);
+    } else {
+      const others = [...this.terminals.values()].filter((terminal) => terminal.kind !== 'board').length;
+      if (others >= this.maxTerminals) throw new Error(`At most ${this.maxTerminals} terminals can be open.`);
+    }
+    const env: NodeJS.ProcessEnv = { ...(launch?.baseEnv ?? this.options.env ?? process.env), ...launch?.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
     for (const name of HIDDEN_ENV) delete env[name];
     const pty = this.spawnPty(launch?.file ?? this.shell, launch?.args ?? ['-l'], {
       name: 'xterm-256color',
