@@ -21,6 +21,9 @@ interface Seen {
 function run(script: string, args: string[], input = ''): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [script, ...args], { stdio: ['pipe', 'pipe', 'ignore'] });
+    onTestFinished(() => {
+      child.kill();
+    });
     let stdout = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
     child.on('close', (code) => resolve({ code, stdout }));
@@ -35,15 +38,15 @@ function config(url: string): string {
   return path;
 }
 
-// The core's /board-event endpoint: answers 204 and keeps what it was sent.
-async function core() {
+// The core's /board-event endpoint: keeps what it was sent and answers 204, or as told, or not at all.
+async function core(answer: { status: number; text: string } | 'hang' = { status: 204, text: '' }) {
   const requests: Seen[] = [];
   const server = createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8').on('data', (chunk: string) => (body += chunk));
     req.on('end', () => {
       requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization, body });
-      res.writeHead(204).end();
+      if (answer !== 'hang') res.writeHead(answer.status).end(answer.text);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -85,6 +88,28 @@ describe('board-event hook script', () => {
     expect(await run(BOARD_EVENT_SCRIPT, [path], 'not json')).toEqual({ code: 0, stdout: '' });
   });
 
+  it('prints nothing on any other path either', async () => {
+    const PROMPT = JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'claude-1', cwd: '/work/tree', prompt: 'fix the login' });
+    const bad = join(tempDir('ide-board-hook-'), 'bad.json');
+    writeFileSync(bad, 'not json');
+    const missing = join(tempDir('ide-board-hook-'), 'missing.json');
+    const answered = [200, 400, 500];
+    const outputs: { code: number | null; stdout: string }[] = [];
+    for (const status of answered) outputs.push(await run(BOARD_EVENT_SCRIPT, [config((await core({ status, text: '{"decision":"block"}' })).url)], PROMPT));
+    outputs.push(await run(BOARD_EVENT_SCRIPT, [bad], PROMPT), await run(BOARD_EVENT_SCRIPT, [missing], PROMPT));
+    const { url, requests } = await core();
+    for (const input of ['', 'not json', JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'claude-1' })]) outputs.push(await run(BOARD_EVENT_SCRIPT, [config(url)], input));
+    expect(outputs).toEqual(outputs.map(() => ({ code: 0, stdout: '' })));
+    expect(requests).toEqual([]);
+  });
+
+  it('gives up on a core that does not answer, exits 0 and prints nothing', async () => {
+    const { url, requests } = await core('hang');
+    const input = JSON.stringify({ ...NOTIFICATION, notification_type: 'permission_prompt' });
+    expect(await run(BOARD_EVENT_SCRIPT, [config(url)], input)).toEqual({ code: 0, stdout: '' });
+    expect(requests).toHaveLength(1);
+  });
+
   it('reports a prompt with its text, a finished tool call and the end of a turn', async () => {
     const { url, requests } = await core();
     const path = config(url);
@@ -114,6 +139,11 @@ describe('board-notify hook script', () => {
     expect(await run(BOARD_NOTIFY_SCRIPT, [config(url), JSON.stringify(COMPLETE)])).toEqual({ code: 0, stdout: '' });
     expect(requests.map((r) => [r.method, r.url, r.authorization])).toEqual([['POST', '/board-event', 'Bearer s3cret']]);
     expect(posted(requests)).toEqual([{ cardId: CARD, signal: 'turn-end', cwd: '/work/tree', sessionId: '019a2b3c-thread' }]);
+  });
+
+  it('prints nothing when the core answers with a body', async () => {
+    const { url } = await core({ status: 200, text: '{"decision":"block"}' });
+    expect(await run(BOARD_NOTIFY_SCRIPT, [config(url), JSON.stringify(COMPLETE)])).toEqual({ code: 0, stdout: '' });
   });
 
   it('ignores any other notification and an argument that is not JSON', async () => {
