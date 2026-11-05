@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TerminalServerMessage } from '@ide/protocol';
+import { MAX_BOARD_SESSIONS, type TerminalServerMessage } from '@ide/protocol';
 import { TerminalService, type PtyProcess, type PtySpawnOptions } from '../../src/terminal/terminal-service';
 
 class FakePty implements PtyProcess {
@@ -850,5 +850,25 @@ describe('TerminalService.open of a board terminal', () => {
     const { service, ptys } = setup({ env: { SECRET: 'x' } });
     service.open('b', 80, 24, { ...BOARD, baseEnv: { ONLY: '1' } });
     expect(ptys[0]!.options.env).toEqual({ ONLY: '1', TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+  });
+
+  it('shell terminals keep their own limit next to board terminals', () => {
+    const { service } = setup({ maxTerminals: 1, maxBoardTerminals: 2 });
+    service.open('b1', 80, 24, BOARD);
+    service.open('b2', 80, 24, BOARD);
+    service.open('shell', 80, 24);
+    expect(() => service.open('shell2', 80, 24)).toThrow('At most 1 terminals can be open.');
+  });
+
+  it('allows MAX_BOARD_SESSIONS board terminals by default', () => {
+    const { service } = setup();
+    for (let i = 0; i < MAX_BOARD_SESSIONS; i += 1) service.open(`b${i}`, 80, 24, BOARD);
+    expect(() => service.open('over', 80, 24, BOARD)).toThrow(`At most ${MAX_BOARD_SESSIONS} sessions can run at once.`);
+  });
+
+  it('a launch with baseEnv still hides the terminal-identity variables and layers launch.env on top', () => {
+    const { service, ptys } = setup();
+    service.open('b', 80, 24, { ...BOARD, env: { EXTRA: 'y' }, baseEnv: { ONLY: '1', CLAUDECODE: '1', TMUX: '/tmp/tmux-1' } });
+    expect(ptys[0]!.options.env).toEqual({ ONLY: '1', EXTRA: 'y', TERM: 'xterm-256color', COLORTERM: 'truecolor' });
   });
 });
