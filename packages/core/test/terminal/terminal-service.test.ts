@@ -832,3 +832,23 @@ describe('TerminalService.onMessage', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+const BOARD = { kind: 'board' as const, title: 'claude', file: '/usr/bin/claude', args: [], cwd: '/proj', env: {} };
+
+describe('TerminalService.open of a board terminal', () => {
+  it('board terminals do not use up the shell limit', () => {
+    const { service, ptys } = setup({ maxTerminals: 1, maxBoardTerminals: 2 });
+    service.open('shell', 80, 24);
+    service.open('b1', 80, 24, BOARD);
+    service.open('b2', 80, 24, BOARD);
+    expect(ptys).toHaveLength(3);
+    expect(() => service.open('b3', 80, 24, BOARD)).toThrow('At most 2 sessions can run at once.');
+    expect(ptys).toHaveLength(3);
+  });
+
+  it('a launch with baseEnv does not inherit the core env', () => {
+    const { service, ptys } = setup({ env: { SECRET: 'x' } });
+    service.open('b', 80, 24, { ...BOARD, baseEnv: { ONLY: '1' } });
+    expect(ptys[0]!.options.env).toEqual({ ONLY: '1', TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+  });
+});
