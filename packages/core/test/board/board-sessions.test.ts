@@ -1,0 +1,409 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
+import type { BoardView, CardEngine, CardRecord, CardStatus, EngineId } from '@ide/protocol';
+import { AccountStore } from '../../src/accounts/account-store';
+import { linkSharedConfig } from '../../src/accounts/shared-config';
+import { BoardSessions } from '../../src/board/board-sessions';
+import { BoardStore } from '../../src/board/board-store';
+import type { CardCommands } from '../../src/board/card-launch';
+import type { BoardEvent, StatusSignal } from '../../src/board/card-status';
+import { LaunchSettingsStore } from '../../src/board/launch-settings';
+import { TerminalService, type PtyProcess, type PtySpawnOptions } from '../../src/terminal/terminal-service';
+import { tempDir } from '../helpers';
+
+vi.mock('../../src/accounts/shared-config', () => ({ linkSharedConfig: vi.fn() }));
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const COMMANDS: CardCommands = {
+  claude: { command: '/fake/claude', args: [] },
+  codex: { command: '/fake/codex', args: [] },
+  opencode: { command: '/fake/opencode', args: [] },
+  shell: '/bin/sh',
+};
+
+class FakePty implements PtyProcess {
+  dataListener: (data: string) => void = () => {};
+  exitListener: (exit: { exitCode: number; signal?: number }) => void = () => {};
+  writes: string[] = [];
+  kills: string[] = [];
+  onKill: (() => void) | undefined;
+  private dead = false;
+  constructor(
+    readonly file: string,
+    readonly args: string[],
+    readonly options: PtySpawnOptions,
+  ) {}
+  onData(listener: (data: string) => void) {
+    this.dataListener = listener;
+  }
+  onExit(listener: (exit: { exitCode: number; signal?: number }) => void) {
+    this.exitListener = listener;
+  }
+  write(data: string) {
+    this.writes.push(data);
+  }
+  resize() {}
+  // Any signal stops it, so a wrong signal shows in `kills` instead of hanging the test on the kill grace period.
+  kill(signal: NodeJS.Signals) {
+    this.kills.push(signal);
+    this.onKill?.();
+    this.exit(0);
+  }
+  exit(code: number) {
+    if (this.dead) return;
+    this.dead = true;
+    this.exitListener({ exitCode: code });
+  }
+}
+
+interface Harness {
+  sessions: BoardSessions;
+  open: () => BoardSessions;
+  store: BoardStore;
+  settings: LaunchSettingsStore;
+  terminals: TerminalService;
+  accounts: Record<EngineId, AccountStore>;
+  ptys: FakePty[];
+  changes: BoardView[];
+  findSessionId: Mock<(card: CardRecord, startedAt: number) => Promise<string | null>>;
+  branchOf: Mock<(cwd: string) => Promise<string | null>>;
+  columnId: string;
+  runDir: string;
+  root: string;
+}
+
+function setup(options: { commands?: CardCommands; quietMs?: number } = {}): Harness {
+  const home = tempDir('ide-board-sessions-home-');
+  const root = tempDir('ide-board-sessions-root-');
+  const runDir = join(home, 'run');
+  const ptys: FakePty[] = [];
+  const terminals = new TerminalService({
+    root,
+    shell: '/bin/sh',
+    env: { PATH: '/bin' },
+    spawnPty: (file, args, spawnOptions) => {
+      const pty = new FakePty(file, args, spawnOptions);
+      ptys.push(pty);
+      return pty;
+    },
+  });
+  const store = new BoardStore({ path: join(home, 'board.json') });
+  const settings = new LaunchSettingsStore({ home, root });
+  const accounts = Object.fromEntries(
+    (['claude', 'codex', 'opencode'] as const).map((engine) => [engine, new AccountStore({ home, engine, logout: async () => {} })]),
+  ) as Record<EngineId, AccountStore>;
+  const findSessionId = vi.fn<(card: CardRecord, startedAt: number) => Promise<string | null>>(async () => null);
+  const branchOf = vi.fn<(cwd: string) => Promise<string | null>>(async (cwd) => (cwd === '/work/tree' ? 'feat/tree' : null));
+  const open = () => new BoardSessions({
+    root, store, settings, terminals, accounts, commands: options.commands ?? COMMANDS, runDir,
+    hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId, branchOf, quietMs: options.quietMs,
+  });
+  const sessions = open();
+  const changes: BoardView[] = [];
+  sessions.onChange((board) => changes.push(structuredClone(board)));
+  return { sessions, open, store, settings, terminals, accounts, ptys, changes, findSessionId, branchOf, columnId: store.read().columns[0]!.id, runDir, root };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await vi.advanceTimersByTimeAsync(0);
+}
+
+const startCard = (h: Harness, engine: CardEngine = 'claude'): Promise<string> =>
+  h.sessions.start(h.columnId, { engine, accountId: null, model: null }, 100, 30);
+
+async function send(h: Harness, cardId: string, signal: StatusSignal, extra: Partial<BoardEvent> = {}): Promise<void> {
+  h.sessions.event({ cardId, signal, ...extra });
+  await settle();
+}
+
+async function type(h: Harness, cardId: string, data: string): Promise<void> {
+  h.sessions.input(cardId, data);
+  await settle();
+}
+
+const cardOf = (h: Harness, id: string) => h.sessions.view().cards[id]!;
+const statusOf = (h: Harness, id: string): CardStatus => cardOf(h, id).status;
+
+function addAccount(h: Harness, engine: EngineId): string {
+  const id = randomUUID();
+  h.accounts[engine].add({ id, email: `${engine}@example.test`, createdAt: 1 });
+  return id;
+}
+
+const links = () => vi.mocked(linkSharedConfig).mock.calls.map(([engine, dir]) => [engine, dir]);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.mocked(linkSharedConfig).mockReset();
+  vi.mocked(linkSharedConfig).mockReturnValue({ linked: [], kept: [] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('BoardSessions', () => {
+  it("starts a claude card with a pinned session id and the project's default account", async () => {
+    const h = setup();
+    const account = addAccount(h, 'claude');
+    h.settings.save('project', { permission: 'edits', defaultAccounts: { claude: account } });
+
+    const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: null, model: 'opus' }, 120, 40);
+
+    const card = cardOf(h, id);
+    expect(card).toMatchObject({
+      engine: 'claude', title: 'claude', titleSource: 'default', accountId: account, model: 'opus', permission: 'edits', status: 'idle', workdir: null,
+    });
+    expect(card.engineSessionId).toMatch(UUID);
+    expect(h.store.read().cards[id]!.engineSessionId).toBe(card.engineSessionId);
+    expect(h.sessions.view().columns.find((column) => column.id === h.columnId)!.cardIds).toEqual([id]);
+
+    const settingsPath = join(h.runDir, `board-${id}.settings.json`);
+    expect(existsSync(settingsPath)).toBe(true);
+    expect(h.ptys).toHaveLength(1);
+    expect(h.ptys[0]).toMatchObject({
+      file: '/fake/claude',
+      args: ['--session-id', card.engineSessionId, '--model', 'opus', '--permission-mode', 'acceptEdits', '--settings', settingsPath],
+      options: { cols: 120, rows: 40, cwd: h.root, env: { CLAUDE_CONFIG_DIR: h.accounts.claude.homeDir(account) } },
+    });
+    expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', title: 'claude', exited: false }]);
+    expect(links()).toEqual([['claude', h.accounts.claude.homeDir(account)]]);
+  });
+
+  it("falls back to the engine's active account, then to System", async () => {
+    const h = setup();
+    const active = addAccount(h, 'codex');
+    h.accounts.codex.setActive(active);
+
+    const codex = await startCard(h, 'codex');
+    const opencode = await startCard(h, 'opencode');
+
+    expect(cardOf(h, codex).accountId).toBe(active);
+    expect(h.ptys[0]!.options.env.CODEX_HOME).toBe(h.accounts.codex.homeDir(active));
+    expect(cardOf(h, opencode).accountId).toBeNull();
+    expect(links()).toEqual([['codex', h.accounts.codex.homeDir(active)]]);
+  });
+
+  it('refuses a start whose CLI or account is gone', async () => {
+    const h = setup({ commands: { claude: COMMANDS.claude, shell: '/bin/sh' } });
+    const gone = addAccount(h, 'claude');
+    await h.accounts.claude.remove(gone);
+
+    await expect(h.sessions.start(h.columnId, { engine: 'codex', accountId: null, model: null }, 80, 24)).rejects.toThrow('codex is not installed.');
+    await expect(h.sessions.start(h.columnId, { engine: 'claude', accountId: gone, model: null }, 80, 24)).rejects.toThrow('That account no longer exists.');
+
+    expect(h.ptys).toHaveLength(0);
+    expect(h.terminals.snapshot()).toEqual([]);
+    for (const card of Object.values(h.sessions.view().cards)) expect(card.status).toBe('stopped');
+  });
+
+  it('loads every card as stopped', async () => {
+    const h = setup();
+    const live = await startCard(h, 'claude');
+    const stored = h.store.addCard(h.columnId, {
+      title: 'Older', titleSource: 'owner', engine: 'codex', accountId: null, model: null, permission: 'cli', engineSessionId: 'thread-1',
+    }).id;
+    expect(statusOf(h, live)).toBe('idle');
+
+    const { cards, columns } = h.open().view();
+
+    expect(Object.keys(cards).sort()).toEqual([live, stored].sort());
+    expect(Object.values(cards).map((card) => card.status)).toEqual(['stopped', 'stopped']);
+    expect(cards[stored]).toMatchObject({ title: 'Older', engineSessionId: 'thread-1', workdir: null });
+    expect(columns).toEqual(h.store.read().columns);
+  });
+
+  it('follows the hook events', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    h.changes.length = 0;
+
+    await send(h, id, 'prompt', { prompt: 'Fix the login bug' });
+    expect(statusOf(h, id)).toBe('working');
+    await send(h, id, 'permission');
+    expect(statusOf(h, id)).toBe('needs-you');
+    await send(h, id, 'tool-done', { cwd: '/work/tree' });
+    expect(statusOf(h, id)).toBe('working');
+    expect(cardOf(h, id).workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
+    expect(h.branchOf).toHaveBeenCalledWith('/work/tree');
+    await send(h, id, 'turn-end');
+    expect(statusOf(h, id)).toBe('unread');
+    h.sessions.seen(id);
+    expect(statusOf(h, id)).toBe('idle');
+    h.sessions.exited(id);
+    expect(statusOf(h, id)).toBe('stopped');
+
+    const seen = h.changes.map((board) => board.cards[id]!.status).filter((status, i, all) => status !== all[i - 1]);
+    expect(seen).toEqual(['working', 'needs-you', 'working', 'unread', 'idle', 'stopped']);
+  });
+
+  it("names the card after the first prompt but not over the owner's name", async () => {
+    const h = setup();
+    const named = await startCard(h);
+    const renamed = await startCard(h);
+    const blank = await startCard(h);
+    h.store.updateCard(renamed, { title: 'Release 2', titleSource: 'owner' });
+
+    await send(h, named, 'prompt', { prompt: '\n  \nFix the login bug\nand the logout one' });
+    await send(h, renamed, 'prompt', { prompt: 'Something else' });
+    await send(h, blank, 'prompt', { prompt: ' \n\t' });
+
+    expect(cardOf(h, named)).toMatchObject({ title: 'Fix the login bug', titleSource: 'prompt' });
+    expect(cardOf(h, renamed)).toMatchObject({ title: 'Release 2', titleSource: 'owner' });
+    expect(cardOf(h, blank)).toMatchObject({ title: 'claude', titleSource: 'default' });
+
+    await send(h, named, 'prompt', { prompt: 'A second task' });
+    expect(cardOf(h, named).title).toBe('Fix the login bug');
+  });
+
+  it('marks an opencode card unread after the quiet period', async () => {
+    const h = setup({ quietMs: 50 });
+    const opencode = await startCard(h, 'opencode');
+    const codex = await startCard(h, 'codex');
+    const claude = await startCard(h, 'claude');
+    const [opencodePty, , claudePty] = h.ptys;
+    h.changes.length = 0;
+
+    h.sessions.output(opencode);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(statusOf(h, opencode)).toBe('idle');
+    expect(h.changes).toEqual([]);
+
+    await type(h, opencode, 'fix it');
+    expect(statusOf(h, opencode)).toBe('idle');
+    await type(h, opencode, '\r');
+    expect(statusOf(h, opencode)).toBe('working');
+    expect(opencodePty!.writes).toEqual(['fix it', '\r']);
+
+    h.sessions.output(opencode);
+    await vi.advanceTimersByTimeAsync(30);
+    h.sessions.output(opencode);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(statusOf(h, opencode)).toBe('working');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(statusOf(h, opencode)).toBe('unread');
+    expect(h.changes.map((board) => board.cards[opencode]!.status)).toEqual(['working', 'unread']);
+
+    await type(h, codex, '\r');
+    expect(statusOf(h, codex)).toBe('working');
+    await type(h, claude, '\r');
+    expect(statusOf(h, claude)).toBe('idle');
+    expect(claudePty!.writes).toEqual(['\r']);
+    await send(h, claude, 'prompt');
+    h.sessions.output(codex);
+    h.sessions.output(claude);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(statusOf(h, codex)).toBe('working');
+    expect(statusOf(h, claude)).toBe('working');
+    await send(h, codex, 'turn-end');
+    expect(statusOf(h, codex)).toBe('unread');
+  });
+
+  it('stores the session id codex reports', async () => {
+    const h = setup();
+    const startedAt = Date.now();
+    const reported = await startCard(h, 'codex');
+    const searched = await startCard(h, 'codex');
+    const opencode = await startCard(h, 'opencode');
+    const claude = await startCard(h, 'claude');
+    const pinned = cardOf(h, claude).engineSessionId;
+
+    await send(h, reported, 'turn-end', { sessionId: 'thread-1' });
+    expect(cardOf(h, reported).engineSessionId).toBe('thread-1');
+    expect(h.store.read().cards[reported]!.engineSessionId).toBe('thread-1');
+
+    await send(h, claude, 'prompt', { sessionId: 'someone-else' });
+    expect(cardOf(h, claude).engineSessionId).toBe(pinned);
+    await send(h, reported, 'prompt', { prompt: 'x' });
+    expect(h.findSessionId).not.toHaveBeenCalled();
+
+    h.findSessionId.mockResolvedValueOnce('thread-2').mockResolvedValueOnce('ses_3');
+    await send(h, searched, 'prompt', { prompt: 'x' });
+    await type(h, opencode, '\r');
+    expect(h.findSessionId.mock.calls).toEqual([
+      [expect.objectContaining({ id: searched, engine: 'codex' }), startedAt],
+      [expect.objectContaining({ id: opencode, engine: 'opencode' }), startedAt],
+    ]);
+    expect(cardOf(h, searched).engineSessionId).toBe('thread-2');
+    expect(cardOf(h, opencode).engineSessionId).toBe('ses_3');
+    expect(h.store.read().cards[searched]!.engineSessionId).toBe('thread-2');
+
+    await send(h, searched, 'prompt', { prompt: 'again' });
+    expect(h.findSessionId).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops a card with SIGTERM and frees its terminal slot', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    await send(h, id, 'prompt', { prompt: 'work' });
+    const sessionId = cardOf(h, id).engineSessionId;
+    h.changes.length = 0;
+
+    await h.sessions.stop(id);
+
+    expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+    expect(h.terminals.snapshot()).toEqual([]);
+    expect(statusOf(h, id)).toBe('stopped');
+    expect(h.store.read().cards[id]!.engineSessionId).toBe(sessionId);
+    expect(h.changes.at(-1)!.cards[id]!.status).toBe('stopped');
+  });
+
+  it('stops the process before deleting the card', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    let cardAtKill: boolean | undefined;
+    h.ptys[0]!.onKill = () => {
+      cardAtKill = Object.hasOwn(h.store.read().cards, id);
+    };
+
+    await h.sessions.deleteCard(id);
+
+    expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+    expect(cardAtKill).toBe(true);
+    expect(h.store.read().cards[id]).toBeUndefined();
+    expect(h.sessions.view().cards[id]).toBeUndefined();
+    expect(h.sessions.view().columns.flatMap((column) => column.cardIds)).not.toContain(id);
+    expect(h.terminals.snapshot()).toEqual([]);
+    expect(h.changes.at(-1)!.cards[id]).toBeUndefined();
+  });
+
+  it('resumes a stopped card in a fresh terminal under the permission it was started with', async () => {
+    const h = setup();
+    h.settings.save('project', { permission: 'edits' });
+    const id = await startCard(h);
+    const sessionId = cardOf(h, id).engineSessionId;
+    h.ptys[0]!.exit(0);
+    h.sessions.exited(id);
+    expect(statusOf(h, id)).toBe('stopped');
+    h.settings.save('project', { permission: 'all' });
+
+    await h.sessions.resume(id, 90, 20);
+
+    expect(h.ptys).toHaveLength(2);
+    expect(h.ptys[1]).toMatchObject({
+      file: '/fake/claude',
+      args: ['--resume', sessionId, '--permission-mode', 'acceptEdits', '--settings', join(h.runDir, `board-${id}.settings.json`)],
+      options: { cols: 90, rows: 20 },
+    });
+    expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
+    expect(cardOf(h, id)).toMatchObject({ status: 'idle', permission: 'edits', engineSessionId: sessionId });
+  });
+
+  it('starts the session even when linking the shared config fails', async () => {
+    const h = setup();
+    const account = addAccount(h, 'claude');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
+    vi.mocked(linkSharedConfig).mockImplementationOnce(() => {
+      throw new Error('EACCES: permission denied');
+    });
+
+    const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: account, model: null }, 80, 24);
+
+    expect(h.ptys).toHaveLength(1);
+    expect(statusOf(h, id)).toBe('idle');
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+});
