@@ -3,7 +3,7 @@ export const MAX_TERMINALS = 8;
 // The agent's interactive claude runs in this terminal; there is at most one.
 export const AGENT_TERMINAL_ID = 'agent';
 
-export type TerminalKind = 'shell' | 'agent';
+export type TerminalKind = 'shell' | 'agent' | 'board';
 
 export interface TerminalInfo {
   id: string;

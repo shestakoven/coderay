@@ -1,0 +1,75 @@
+import type { EngineId } from './engines';
+
+export type CardEngine = EngineId | 'shell';
+
+export type PermissionChoice = 'cli' | 'edits' | 'all';
+
+export type CardStatus = 'working' | 'needs-you' | 'unread' | 'idle' | 'stopped';
+
+export type TitleSource = 'default' | 'prompt' | 'owner';
+
+export interface CardRecord {
+  id: string;
+  title: string;
+  titleSource: TitleSource;
+  engine: CardEngine;
+  accountId: string | null;
+  model: string | null;
+  permission: PermissionChoice;
+  engineSessionId: string | null;
+  createdAt: number;
+}
+
+export interface CardView extends CardRecord {
+  status: CardStatus;
+  workdir: { path: string; branch: string | null } | null;
+}
+
+export interface BoardColumn {
+  id: string;
+  name: string;
+  cardIds: string[];
+}
+
+export interface BoardView {
+  columns: BoardColumn[];
+  cards: Record<string, CardView>;
+}
+
+export interface LaunchSettings {
+  permission?: PermissionChoice;
+  defaultAccounts?: Partial<Record<EngineId, string | null>>;
+}
+
+export interface LaunchSettingsView {
+  ide: LaunchSettings;
+  project: LaunchSettings;
+  effective: { permission: PermissionChoice; defaultAccounts: Partial<Record<EngineId, string | null>> };
+}
+
+export const DEFAULT_COLUMNS: readonly string[] = ['To do', 'In progress', 'Review', 'Done'];
+export const MAX_COLUMNS = 12;
+export const MAX_CARDS = 200;
+export const MAX_BOARD_SESSIONS = 24;
+export const MAX_COLUMN_NAME = 40;
+export const MAX_CARD_TITLE = 80;
+
+export type BoardClientMessage =
+  | { type: 'board.column.add'; name: string }
+  | { type: 'board.column.rename'; columnId: string; name: string }
+  | { type: 'board.column.move'; columnId: string; toIndex: number }
+  | { type: 'board.column.delete'; columnId: string }
+  | { type: 'board.card.move'; cardId: string; columnId: string; toIndex: number }
+  | { type: 'board.card.rename'; cardId: string; title: string }
+  | { type: 'board.card.delete'; cardId: string }
+  | { type: 'board.card.seen'; cardId: string }
+  | { type: 'board.session.new'; requestId: string; columnId: string; engine: CardEngine; accountId: string | null; model: string | null; cols: number; rows: number }
+  | { type: 'board.session.resume'; requestId: string; cardId: string; cols: number; rows: number }
+  | { type: 'board.session.stop'; cardId: string }
+  | { type: 'launch.settings.save'; requestId: string; level: 'ide' | 'project'; settings: LaunchSettings };
+
+export type BoardServerMessage =
+  | { type: 'board.snapshot'; board: BoardView }
+  | { type: 'board.session.started'; requestId: string; cardId: string }
+  | { type: 'board.error'; requestId: string | null; message: string }
+  | { type: 'launch.settings'; view: LaunchSettingsView };
