@@ -10,7 +10,7 @@ const NOTIFY_ARG = 'notify=["/usr/bin/node","/app/hook/board-notify.mjs","/run/b
 const ROOT = '/work/project';
 
 const commands: CardCommands = {
-  claude: { command: '/bin/claude', args: [] },
+  claude: { command: '/usr/bin/node', args: ['/fake/claude.js'] },
   codex: { command: '/usr/bin/node', args: ['/fake/codex.js'] },
   opencode: { command: '/usr/bin/node', args: ['/fake/opencode.js'] },
   shell: '/bin/zsh',
@@ -27,15 +27,15 @@ function launch(over: Partial<CardRecord>, extra: Partial<CardLaunchInput> = {})
 describe('cardLaunch', () => {
   it('new claude', () => {
     expect(launch({ engine: 'claude', engineSessionId: SESSION })).toMatchObject({
-      kind: 'board', title: 'claude', file: '/bin/claude', cwd: ROOT, args: ['--session-id', SESSION, '--settings', SETTINGS],
+      kind: 'board', title: 'claude', file: '/usr/bin/node', cwd: ROOT, args: ['/fake/claude.js', '--session-id', SESSION, '--settings', SETTINGS],
     });
   });
 
   it('resumed claude', () => {
     const result = launch({ engine: 'claude', engineSessionId: SESSION, model: 'opus', permission: 'edits' }, { resume: true });
     expect(result).toMatchObject({
-      kind: 'board', title: 'claude', file: '/bin/claude', cwd: ROOT,
-      args: ['--resume', SESSION, '--model', 'opus', '--permission-mode', 'acceptEdits', '--settings', SETTINGS],
+      kind: 'board', title: 'claude', file: '/usr/bin/node', cwd: ROOT,
+      args: ['/fake/claude.js', '--resume', SESSION, '--model', 'opus', '--permission-mode', 'acceptEdits', '--settings', SETTINGS],
     });
   });
 
@@ -45,6 +45,20 @@ describe('cardLaunch', () => {
       kind: 'board', title: 'codex', file: '/usr/bin/node', cwd: ROOT,
       args: ['/fake/codex.js', 'resume', SESSION, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG],
     });
+  });
+
+  it("a codex card under an account keeps the account's flags, a System card has none", () => {
+    const home = accountHome('codex', '/accounts/codex/work');
+    const flags = [...home.args];
+    expect(flags).not.toEqual([]);
+
+    const resumed = launch({ engine: 'codex', engineSessionId: SESSION, model: 'gpt-5.1', permission: 'edits' }, { resume: true, home });
+    expect(resumed.args).toEqual([
+      '/fake/codex.js', 'resume', SESSION, ...flags, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG,
+    ]);
+    expect(launch({ engine: 'codex' }, { home }).args).toEqual(['/fake/codex.js', ...flags, '-c', NOTIFY_ARG]);
+    expect(launch({ engine: 'codex' }).args).toEqual(['/fake/codex.js', '-c', NOTIFY_ARG]);
+    expect(resumed.baseEnv?.CODEX_HOME).toBe('/accounts/codex/work');
   });
 
   it('resumed opencode', () => {
@@ -60,7 +74,7 @@ describe('cardLaunch', () => {
 
   it('permission choices map per engine', () => {
     const argsFor: Record<EngineId, (permission: string[]) => string[]> = {
-      claude: (permission) => ['--session-id', SESSION, ...permission, '--settings', SETTINGS],
+      claude: (permission) => ['/fake/claude.js', '--session-id', SESSION, ...permission, '--settings', SETTINGS],
       codex: (permission) => ['/fake/codex.js', ...permission, '-c', NOTIFY_ARG],
       opencode: (permission) => ['/fake/opencode.js', ...permission],
     };
@@ -97,6 +111,10 @@ describe('cardLaunch', () => {
     const { baseEnv } = launch({ engine: 'claude', engineSessionId: SESSION }, { home: accountHome('claude', dir) });
 
     expect([baseEnv?.CLAUDE_CONFIG_DIR, baseEnv?.CLAUDECODE, baseEnv?.ANTHROPIC_API_KEY, baseEnv?.PATH]).toEqual([dir, undefined, undefined, process.env.PATH]);
+
+    vi.stubEnv('OPENAI_API_KEY', 'sk-core');
+    const profile = launch({ engine: 'opencode' }, { home: accountHome('opencode', '/profiles/work') }).baseEnv;
+    expect([profile?.XDG_DATA_HOME, profile?.OPENAI_API_KEY]).toEqual(['/profiles/work/data', undefined]);
   });
 
   it('refuses to resume without a session id', () => {
