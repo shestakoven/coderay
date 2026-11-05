@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MAX_CARDS, MAX_COLUMNS } from '@ide/protocol';
 import type { CardRecord } from '@ide/protocol';
 import { BoardError, BoardStore } from '../../src/board/board-store';
 import { tempDir } from '../helpers';
@@ -103,6 +104,8 @@ describe('BoardStore', () => {
     expect(() => store.renameColumn('a', '')).toThrow(BoardError);
     expect(() => store.renameColumn('a', 'x'.repeat(41))).toThrow(BoardError);
     expect(store.read().columns.map((c) => c.name)).toEqual(['Column a']);
+    store.renameColumn('a', '  Inbox  ');
+    expect(store.read().columns.map((c) => c.name)).toEqual(['Inbox']);
 
     const trimmed = store.addColumn('  Backlog  ');
     const longest = store.addColumn('y'.repeat(40));
@@ -120,5 +123,63 @@ describe('BoardStore', () => {
     expect(cut.title).toHaveLength(80);
     expect(store.read().cards[card.id]).toMatchObject({ title: `${'p'.repeat(79)}…`, titleSource: 'prompt' });
     expect(store.updateCard(card.id, { title: 'Fix the login\nthen add tests', titleSource: 'prompt' }).title).toBe('Fix the login');
+  });
+
+  it('moves a column and clamps negative indexes', () => {
+    const { path, store } = setup();
+    seed(path, ['a', 'b', 'c']);
+    const ids = () => store.read().columns.map((c) => c.id);
+
+    store.moveColumn('c', 0);
+    expect(ids()).toEqual(['c', 'a', 'b']);
+    store.moveColumn('c', 99);
+    expect(ids()).toEqual(['a', 'b', 'c']);
+    store.moveColumn('a', -1);
+    expect(ids()).toEqual(['a', 'b', 'c']);
+
+    for (const title of ['one', 'two', 'three']) store.addCard('a', input(title));
+    const [first, second, third] = order(store, 'a');
+    store.moveCard(third!, 'a', -1);
+    expect(order(store, 'a')).toEqual([third, first, second]);
+  });
+
+  it('deletes a card from its column and the board', () => {
+    const { path, store } = setup();
+    seed(path, ['a']);
+    const keep = store.addCard('a', input('keep'));
+    const drop = store.addCard('a', input('drop'));
+
+    store.deleteCard(drop.id);
+    expect(order(store, 'a')).toEqual([keep.id]);
+    expect(Object.keys(store.read().cards)).toEqual([keep.id]);
+  });
+
+  it('enforces the column and card limits', () => {
+    const { path, store } = setup();
+    seed(path, Array.from({ length: MAX_COLUMNS - 1 }, (_, i) => `c${i}`));
+    store.addColumn('Last allowed');
+    expect(() => store.addColumn('One too many')).toThrow(BoardError);
+    expect(store.read().columns).toHaveLength(MAX_COLUMNS);
+
+    for (let i = 0; i < MAX_CARDS; i++) store.addCard('c0', input(`card ${i}`));
+    expect(() => store.addCard('c0', input('one too many'))).toThrow(BoardError);
+    expect(Object.keys(store.read().cards)).toHaveLength(MAX_CARDS);
+  });
+
+  it('updates the engine session id of a card', () => {
+    const { path, store } = setup();
+    seed(path, ['a']);
+    const card = store.addCard('a', input('Fix login'));
+
+    expect(store.updateCard(card.id, { engineSessionId: 'session-1' })).toEqual({ ...card, engineSessionId: 'session-1' });
+    expect(store.read().cards[card.id]).toEqual({ ...card, engineSessionId: 'session-1' });
+    expect(store.updateCard(card.id, { engineSessionId: null }).engineSessionId).toBeNull();
+  });
+
+  it('writes the board file readable only by its owner and leaves no temporary file', () => {
+    const { path, store } = setup();
+    store.addColumn('Backlog');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dirname(path))).toEqual(['board.json']);
   });
 });
