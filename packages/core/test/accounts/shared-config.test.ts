@@ -1,6 +1,6 @@
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { linkSharedConfig } from '../../src/accounts/shared-config';
 import { tempDir } from '../helpers';
 
@@ -17,6 +17,21 @@ function write(path: string, content: string): void {
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const isLink = (path: string): boolean => stat(path)?.isSymbolicLink() ?? false;
+
+// Every path under root with its type, modification time and content: any write inside changes it.
+function snapshot(root: string): string[] {
+  const lines = [`${root} ${lstatSync(root).mtimeMs}`];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const info = lstatSync(path);
+      lines.push(`${path} ${info.isDirectory() ? 'dir' : 'file'} ${info.mtimeMs}${info.isFile() ? ` ${readFileSync(path, 'utf8')}` : ''}`);
+      if (info.isDirectory()) walk(path);
+    }
+  };
+  walk(root);
+  return lines;
+}
 
 describe('linkSharedConfig', () => {
   it("links the owner's config into a new account home", () => {
@@ -100,5 +115,62 @@ describe('linkSharedConfig', () => {
     expect(readlinkSync(link)).toBe(source);
     expect(readFileSync(join(link, 'opencode.json'), 'utf8')).toBe('{"model":"x"}');
     expect(readFileSync(join(link, 'agent', 'plan.md'), 'utf8')).toBe('plan');
+  });
+
+  it('links exactly the listed entries and no logins or histories', () => {
+    const { userHome, accountDir } = setup();
+    const claude = ['settings.json', 'CLAUDE.md', 'skills', 'plugins', 'agents', 'commands', 'output-styles', 'hooks', 'keybindings.json'];
+    const codex = ['config.toml', 'AGENTS.md', 'prompts', 'skills'];
+    for (const [dir, listed, others] of [['.claude', claude, ['.credentials.json', 'history.jsonl', 'projects']], ['.codex', codex, ['auth.json', 'history.jsonl', 'sessions']]] as const) {
+      for (const name of [...listed, ...others]) write(join(userHome, dir, name, 'entry'), name);
+    }
+
+    const claudeHome = join(accountDir, 'claude');
+    const codexHome = join(accountDir, 'codex');
+    expect(linkSharedConfig('claude', claudeHome, userHome).linked.slice().sort()).toEqual(claude.slice().sort());
+    expect(linkSharedConfig('codex', codexHome, userHome).linked.slice().sort()).toEqual(codex.slice().sort());
+    expect(readdirSync(claudeHome).sort()).toEqual(claude.slice().sort());
+    expect(readdirSync(codexHome).sort()).toEqual(codex.slice().sort());
+  });
+
+  it('does nothing when the owner has no config', () => {
+    const { userHome, accountDir } = setup();
+    for (const engine of ['claude', 'codex', 'opencode'] as const) {
+      expect(linkSharedConfig(engine, accountDir, userHome)).toEqual({ linked: [], kept: [] });
+    }
+    expect(readdirSync(accountDir)).toEqual([]);
+    expect(readdirSync(userHome)).toEqual([]);
+  });
+
+  it('never writes inside the owner config', () => {
+    const { userHome, accountDir } = setup();
+    const opencodeDir = tempDir('ide-shared-opencode-');
+    write(join(userHome, '.claude', 'settings.json'), 'owner');
+    write(join(userHome, '.claude', 'CLAUDE.md'), 'rules');
+    write(join(userHome, '.claude', 'skills', 'review', 'SKILL.md'), 'review');
+    mkdirSync(join(userHome, '.claude', 'plugins'));
+    write(join(userHome, '.config', 'opencode', 'opencode.json'), '{}');
+    write(join(accountDir, 'CLAUDE.md'), 'mine');
+    const elsewhere = join(userHome, 'elsewhere');
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(accountDir, 'plugins'));
+    const before = snapshot(userHome);
+
+    linkSharedConfig('claude', accountDir, userHome);
+    linkSharedConfig('claude', accountDir, userHome);
+    linkSharedConfig('opencode', opencodeDir, userHome);
+    linkSharedConfig('opencode', opencodeDir, userHome);
+
+    expect(snapshot(userHome)).toEqual(before);
+  });
+
+  it("defaults the owner's home to the OS home", () => {
+    const { userHome, accountDir } = setup();
+    write(join(userHome, '.claude', 'settings.json'), 'owner');
+    vi.stubEnv('HOME', userHome);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+
+    expect(linkSharedConfig('claude', accountDir)).toEqual({ linked: ['settings.json'], kept: [] });
+    expect(readlinkSync(join(accountDir, 'settings.json'))).toBe(join(userHome, '.claude', 'settings.json'));
   });
 });
