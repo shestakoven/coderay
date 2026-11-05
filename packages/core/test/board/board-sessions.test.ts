@@ -145,12 +145,13 @@ afterEach(() => {
 });
 
 describe('BoardSessions', () => {
-  it("starts a claude card with a pinned session id and the project's default account", async () => {
+  it('starts a claude card with a pinned session id and the account it was given', async () => {
     const h = setup();
     const account = addAccount(h, 'claude');
-    h.settings.save('project', { permission: 'edits', defaultAccounts: { claude: account } });
+    const otherDefault = addAccount(h, 'claude');
+    h.settings.save('project', { permission: 'edits', defaultAccounts: { claude: otherDefault } });
 
-    const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: null, model: 'opus' }, 120, 40);
+    const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: account, model: 'opus' }, 120, 40);
 
     const card = cardOf(h, id);
     expect(card).toMatchObject({
@@ -172,18 +173,17 @@ describe('BoardSessions', () => {
     expect(links()).toEqual([['claude', h.accounts.claude.homeDir(account)]]);
   });
 
-  it("falls back to the engine's active account, then to System", async () => {
+  it('null starts under System even when the project has a default and the engine an active account', async () => {
     const h = setup();
-    const active = addAccount(h, 'codex');
-    h.accounts.codex.setActive(active);
+    const account = addAccount(h, 'codex');
+    h.accounts.codex.setActive(account);
+    h.settings.save('project', { defaultAccounts: { codex: account } });
 
-    const codex = await startCard(h, 'codex');
-    const opencode = await startCard(h, 'opencode');
+    const id = await startCard(h, 'codex');
 
-    expect(cardOf(h, codex).accountId).toBe(active);
-    expect(h.ptys[0]!.options.env.CODEX_HOME).toBe(h.accounts.codex.homeDir(active));
-    expect(cardOf(h, opencode).accountId).toBeNull();
-    expect(links()).toEqual([['codex', h.accounts.codex.homeDir(active)]]);
+    expect(cardOf(h, id).accountId).toBeNull();
+    expect(h.ptys[0]!.options.env.CODEX_HOME).not.toBe(h.accounts.codex.homeDir(account));
+    expect(links()).toEqual([]);
   });
 
   it('refuses a start whose CLI or account is gone', async () => {
