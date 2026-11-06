@@ -345,7 +345,7 @@ describe('scheme pane', () => {
     const reviewed = opened(withReview);
     expect([reviewed.pane() !== undefined, tabOf(reviewed)]).toEqual([true, ['Review']]);
     expect(opened(answered).pane()).toBeUndefined();
-    const pill = (mounted: ReturnType<typeof mountView>) => mounted.screen.all((host) => host.props.role === 'status').map((host) => textOf(host).trim());
+    const pill = (mounted: ReturnType<typeof mountView>) => mounted.screen.all((host) => classesOf(host).includes('bsess-chip')).map((host) => textOf(host).trim());
     expect([pill(planned), pill(reviewed)]).toEqual([['Needs you · plan ready'], ['Needs you · review']]);
 
     // The board hands the memory back when the card is shown again: closed stays closed, a new proposal opens it.

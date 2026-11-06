@@ -34,7 +34,7 @@ async function startSession(page: Page): Promise<void> {
 test('a new claude session runs in the terminal and moves through its statuses', async ({ page }) => {
   await open(page, 'multi-turn', { FAKE_CLAUDE_TUI_SLOW_MS: '4000' });
   await startSession(page);
-  await expect(page.getByRole('status')).toHaveText('Idle');
+  await expect(page.locator('.bsess-chip')).toHaveText('Idle');
 
   await page.locator('.bsess-term .xterm').click();
   await page.keyboard.type('hello from the board');
