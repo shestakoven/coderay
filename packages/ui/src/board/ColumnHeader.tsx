@@ -5,14 +5,21 @@ import { useDismiss } from '../project/use-dismiss';
 export type ColumnTone = 'needs-you' | 'working' | 'idle';
 
 /** How a name field closed: by a key, which keeps focus in the header, or by focus leaving it, which must not pull focus back. */
-type Via = 'key' | 'blur';
+export type Via = 'key' | 'blur';
 
 export const PlusIcon = () => (
   <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
 );
 
 /** A name field that saves on Enter or blur and cancels on Escape; an empty name cancels. */
-function NameInput({ initial, label, onSave, onCancel }: { initial: string; label: string; onSave: (name: string, via: Via) => void; onCancel: (via: Via) => void }) {
+export function NameInput({ initial, label, maxLength = MAX_COLUMN_NAME, className = 'bname-input', onSave, onCancel }: {
+  initial: string;
+  label: string;
+  maxLength?: number;
+  className?: string;
+  onSave: (name: string, via: Via) => void;
+  onCancel: (via: Via) => void;
+}) {
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -38,10 +45,10 @@ function NameInput({ initial, label, onSave, onCancel }: { initial: string; labe
   return (
     <input
       ref={ref}
-      className="bname-input"
+      className={className}
       aria-label={label}
       value={value}
-      maxLength={MAX_COLUMN_NAME}
+      maxLength={maxLength}
       spellCheck={false}
       onChange={(event) => setValue(event.currentTarget.value)}
       onKeyDown={onKeyDown}

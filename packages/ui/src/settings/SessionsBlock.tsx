@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  ENGINE_NAMES, type AccountView, type BoardClientMessage, type EngineAccountsView, type EngineId, type LaunchSettings, type LaunchSettingsView, type PermissionChoice,
+  CODEX_EDITS_NOTE, ENGINE_NAMES, type AccountView, type BoardClientMessage, type EngineAccountsView, type EngineId, type LaunchSettings, type LaunchSettingsView, type PermissionChoice,
 } from '@ide/protocol';
 import { BLOCKS } from './categories';
 import { Setting } from './controls';
@@ -147,6 +147,7 @@ export function SessionsBlock({ launch, accounts, send, error }: {
               {project.permission === undefined && <span className="sw-field-help">Now: {permissionText(ide.permission ?? 'cli')}</span>}
             </label>
           </div>
+          {(ide.permission === 'edits' || project.permission === 'edits') && <p className="sw-field-help">{CODEX_EDITS_NOTE}</p>}
           <p className="sw-field-help">Running sessions keep the mode they started with.</p>
         </div>
         {accounts.length > 0 && (

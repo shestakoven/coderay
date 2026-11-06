@@ -43,7 +43,7 @@
   --canvas: var(--terminal);
   --accent: var(--needs-you);
   --accent-hover: oklch(0.76 0.12 261);
-  --selection: color-mix(in oklch, var(--needs-you) 28%, var(--surface));
+  --selection: color-mix(in srgb, var(--needs-you) 24%, var(--surface));
   --added: var(--working);
   --modified: var(--off-plan);
   --warn: var(--off-plan);

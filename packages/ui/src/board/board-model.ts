@@ -1,7 +1,7 @@
 import type { BoardView, CardEngine, CardView } from '@ide/protocol';
 
-/** Engine names as their CLIs spell them, on cards and in the session header. */
-export const ENGINE_NAMES: Record<CardEngine, string> = { claude: 'claude', codex: 'codex', opencode: 'opencode', shell: 'Terminal' };
+/** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
+export const ENGINE_NAMES: Record<CardEngine, string> = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', shell: 'Terminal' };
 
 export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 
@@ -38,6 +38,13 @@ export function filterCounts(board: BoardView): Record<BoardFilter, number> {
 const CHIP_TEXT: Record<ChipTone, string> = { 'needs-you': 'Needs you', working: 'Working', unread: 'Unread', idle: 'Idle', stopped: 'Stopped', failed: 'Failed' };
 
 export const statusChip = (card: CardView): { text: string; tone: ChipTone } => ({ text: CHIP_TEXT[card.status], tone: card.status });
+
+/** Whether the card's CLI is running: false once it has stopped or failed to start. */
+export const isLive = (card: CardView): boolean => card.status !== 'stopped' && card.status !== 'failed';
+
+/** The confirm a card's Delete asks first. */
+export const deleteQuestion = (card: CardView): { title: string; body?: string } =>
+  isLive(card) ? { title: `Delete "${card.title}"?`, body: 'Its session stops.' } : { title: `Delete "${card.title}"?` };
 
 function locate(board: BoardView, cardId: string): { column: number; index: number } | null {
   for (let column = 0; column < board.columns.length; column += 1) {

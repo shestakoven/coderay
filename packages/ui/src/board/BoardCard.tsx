@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import type { CardView } from '@ide/protocol';
+import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { MAX_CARD_TITLE, type CardView, type ModelInfo } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
 import { ENGINE_NAMES, statusChip } from './board-model';
+import { NameInput, type Via } from './ColumnHeader';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
 export interface DragLook {
@@ -18,19 +19,29 @@ const BranchIcon = () => (
   </svg>
 );
 
-export function BoardCard({ card, account, held, drag, wantFocus, hintId, onKeyDown, onPointerDown, onClick }: {
+const isMenuKey = (event: KeyboardEvent): boolean => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
+
+export function BoardCard({ card, models, account, held, drag, wantFocus, hintId, renaming, menuOpen, onKeyDown, onPointerDown, onClick, onMenu, onRenamed }: {
   card: CardView;
+  models: ModelInfo[];
   account: string | null;
   held: boolean;
   drag: DragLook | null;
   /** True for the one render after the board asked for focus on this card, including the render that mounts it in another column. */
   wantFocus: boolean;
   hintId: string;
+  renaming: boolean;
+  menuOpen: boolean;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
   onClick: () => void;
+  /** Opens the card's menu under the anchor, or at the pointer for a right-click. */
+  onMenu: (anchor: HTMLElement, point?: { x: number; y: number }) => void;
+  /** The rename field closed: with the new title, or null when it was cancelled. */
+  onRenamed: (title: string | null, via: Via) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (wantFocus) ref.current?.focus();
   });
@@ -38,14 +49,29 @@ export function BoardCard({ card, account, held, drag, wantFocus, hintId, onKeyD
   const chip = statusChip(card);
   const branch = card.workdir?.branch ?? null;
   const meta = [<span key="engine">{ENGINE_NAMES[card.engine]}</span>];
-  if (card.model) meta.push(<span key="model">{modelLabel(card.model)}</span>);
+  if (card.model) meta.push(<span key="model">{modelLabel(card.model, models)}</span>);
   if (account) meta.push(<span key="account" className="bcard-account" title={account}>{account}</span>);
   if (branch) meta.push(<span key="branch" className="bcard-branch" title={branch}><BranchIcon /><span className="bmono">{branch}</span></span>);
 
   const style: CSSProperties | undefined = drag
     ? { left: drag.left, top: drag.top, width: drag.width, transform: `translate3d(${drag.dx}px, ${drag.dy}px, 0)` }
     : undefined;
-  const className = ['bcard', `s-${chip.tone}`, held && 'is-held', drag && 'is-dragging'].filter(Boolean).join(' ');
+  const className = ['bcard', `s-${chip.tone}`, held && 'is-held', drag && 'is-dragging', menuOpen && 'has-menu'].filter(Boolean).join(' ');
+
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget && isMenuKey(event)) {
+      event.preventDefault();
+      event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      onMenu(more.current ?? event.currentTarget);
+      return;
+    }
+    onKeyDown(event);
+  };
+  const contextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    if (renaming) return;
+    event.preventDefault();
+    onMenu(event.currentTarget, { x: event.clientX, y: event.clientY });
+  };
 
   return (
     <div
@@ -57,15 +83,49 @@ export function BoardCard({ card, account, held, drag, wantFocus, hintId, onKeyD
       tabIndex={0}
       aria-roledescription="session card"
       aria-describedby={hintId}
-      onKeyDown={onKeyDown}
+      onKeyDown={keyDown}
       onPointerDown={onPointerDown}
       onClick={onClick}
+      onContextMenu={contextMenu}
     >
       <div className="bcard-title">
         <span className={`bdot ${chip.tone}`} aria-hidden="true" />
-        <span className="bcard-text">{card.title}</span>
+        {renaming ? (
+          <NameInput
+            initial={card.title}
+            label="Session title"
+            maxLength={MAX_CARD_TITLE}
+            className="bcard-input"
+            onSave={(title, via) => onRenamed(title, via)}
+            onCancel={(via) => onRenamed(null, via)}
+          />
+        ) : (
+          <span className="bcard-text">{card.title}</span>
+        )}
       </div>
+      {!renaming && !drag && (
+        // The card's own keys (Shift+F10, F2, Delete) reach the menu without a second tab stop, so the button is for the pointer only.
+        <button
+          ref={more}
+          type="button"
+          className="bcard-more"
+          tabIndex={-1}
+          aria-hidden="true"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          data-menu-anchor=""
+          title="More actions"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onMenu(event.currentTarget);
+          }}
+        >
+          <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path className="bdots" d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
+        </button>
+      )}
       <span className={`bchip ${chip.tone}`}>{chip.text}</span>
+      {card.failure && <span className="bcard-why" title={card.failure}>{card.failure}</span>}
       <div className="bcard-meta">
         {meta.flatMap((part, index) => (index === 0 ? [part] : [<span key={`sep${index}`} className="bsep" aria-hidden="true">·</span>, part]))}
       </div>

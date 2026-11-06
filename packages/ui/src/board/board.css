@@ -190,7 +190,10 @@
   animation: bmenu-in var(--dur-fast) var(--ease-out);
 }
 
-.board .bmenu-item {
+.bmenu .bmenu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
   height: 28px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-control);
@@ -198,9 +201,25 @@
   color: var(--fg-2);
 }
 
-.board .bmenu-item:hover:not(:disabled), .board .bmenu-item:focus-visible { background: var(--border-strong); color: var(--fg); }
-.board .bmenu-item.danger:not(:disabled) { color: var(--missing-text); }
-.board .bmenu-item:disabled { color: var(--muted); cursor: default; }
+.bmenu .bmenu-item:hover:not(:disabled), .bmenu .bmenu-item:focus-visible { background: var(--border-strong); color: var(--fg); }
+.bmenu .bmenu-item.danger:not(:disabled) { color: var(--missing-text); }
+.bmenu .bmenu-item:disabled { color: var(--muted); cursor: default; }
+
+/* A card's menu floats at its anchor or at the pointer, placed by CardMenu. */
+.bmenu.bcard-menu { position: fixed; right: auto; min-width: 184px; }
+
+.bmenu-key {
+  margin-left: auto;
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+.bmenu-sep {
+  height: 1px;
+  margin: var(--space-1) 2px;
+  background: var(--border-strong);
+}
 
 .bcol-body {
   display: flex;
@@ -213,6 +232,7 @@
 /* Cards */
 
 .bcard {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -253,8 +273,41 @@
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  padding-right: 20px;
   font-size: var(--fs-body);
   line-height: 1.4;
+}
+
+.board .bcard-more {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bcard:hover .bcard-more, .bcard:focus-within .bcard-more, .bcard.has-menu .bcard-more { opacity: 1; }
+.board .bcard-more:hover, .bcard.has-menu .bcard-more { background: var(--raised); color: var(--fg); }
+
+.bcard-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  margin: -3px 0 -3px -5px;
+  padding: 0 4px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  user-select: text;
 }
 
 .bcard-text {
@@ -280,6 +333,7 @@
 .bdot.unread { background: var(--fg); }
 .bdot.idle { background: none; border: 1.5px solid var(--muted); }
 .bdot.stopped { background: var(--border-strong); }
+.bdot.failed { background: var(--missing); }
 
 .bchip {
   align-self: flex-start;
@@ -295,6 +349,16 @@
 .bchip.working { background: color-mix(in oklch, var(--working) var(--tint), transparent); color: var(--working-text); }
 .bchip.unread { color: var(--fg); }
 .bchip.idle, .bchip.stopped { color: var(--muted); }
+.bchip.failed { background: color-mix(in oklch, var(--missing) var(--tint), transparent); color: var(--missing-text); }
+
+.bcard-why {
+  margin-top: -4px;
+  overflow: hidden;
+  font-size: var(--fs-small);
+  color: var(--missing-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 .bcard-meta {
   display: flex;
@@ -385,7 +449,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bmenu { animation-name: bfade-in; }
-  .bcard, .board .bfilter, .board .bbtn, .board .bicon, .board .bghost { transition-property: opacity; }
+  .bcard, .board .bfilter, .board .bbtn, .board .bicon, .board .bghost, .board .bcard-more { transition-property: opacity; }
 }
 
 /* New session dialog */
@@ -584,6 +648,21 @@
 .bdialog .bdbtn.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: transparent; }
 .bdialog .bdbtn.primary:active:not(:disabled) { background: var(--fg-2); }
 .bdialog .bdbtn:disabled { opacity: 1; color: var(--muted); background: none; border-color: var(--border); cursor: default; }
+.bdialog .bdbtn.danger { font-weight: 600; color: var(--missing-text); background: color-mix(in oklch, var(--missing) var(--tint), transparent); border-color: color-mix(in oklch, var(--missing) 45%, transparent); }
+.bdialog .bdbtn.danger:hover:not(:disabled) { background: color-mix(in oklch, var(--missing) 22%, transparent); border-color: color-mix(in oklch, var(--missing) 65%, transparent); }
+.bdialog .bdbtn.danger:active:not(:disabled) { background: color-mix(in oklch, var(--missing) 9%, transparent); }
+
+/* Confirm before an action that cannot be undone */
+.bdialog.bconfirm {
+  top: 24vh;
+  gap: var(--space-3);
+  width: min(380px, calc(100vw - 2 * var(--space-6)));
+  margin-left: calc(min(380px, calc(100vw - 2 * var(--space-6))) / -2);
+}
+
+.bconfirm .bdialog-title { overflow-wrap: anywhere; }
+.bconfirm-body { margin: 0; color: var(--fg-2); }
+.bconfirm .bdialog-foot { justify-content: flex-end; margin-top: var(--space-2); }
 
 /* Session view: slim header over the card's terminal */
 .bsess {
@@ -643,15 +722,50 @@
 .bsess-slash { color: var(--border-strong); }
 
 .bsess-title {
+  display: flex;
   min-width: 0;
   max-width: 48ch;
   margin: 0;
-  overflow: hidden;
   font-size: var(--fs-title);
   font-weight: 600;
   line-height: 1.4;
+}
+
+.bsess .bsess-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 32px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .bsess-title-btn:hover, .bsess .bsess-title-btn[aria-expanded='true'] { background: var(--raised); }
+.bsess .bsess-title-btn:active { background: var(--surface); }
+.bsess-title-btn .bico { color: var(--muted); }
+
+.bsess-title-text {
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.bsess-input {
+  width: min(48ch, 40vw);
+  height: 30px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
 }
 
 .bsess .bsess-chip {
@@ -797,6 +911,6 @@
   .bdialog { animation-name: bfade-in; }
   .bsess-stopped { animation-name: bfade-in; }
   .bengine-mark::after { transform: none; }
-  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary { transition-property: opacity; }
+  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-title-btn { transition-property: opacity; }
   .bspin { animation: none; border-color: var(--primary-fg); opacity: 0.6; }
 }

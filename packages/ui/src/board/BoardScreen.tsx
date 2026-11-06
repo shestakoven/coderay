@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { MAX_COLUMNS, type BoardClientMessage, type BoardView, type CardView } from '@ide/protocol';
+import { MAX_COLUMNS, type BoardClientMessage, type BoardView, type CardView, type ModelInfo } from '@ide/protocol';
 import { BoardCard, type DragLook } from './BoardCard';
-import { AddColumn, ColumnHeader, PlusIcon, type ColumnTone } from './ColumnHeader';
+import { CardMenu, type MenuClose } from './CardMenu';
+import { AddColumn, ColumnHeader, PlusIcon, type ColumnTone, type Via } from './ColumnHeader';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
-  FILTERS, filterCards, filterCounts, filteredMove, insertionIndex, moveCardIn, neighbourCard, placeOf, type ArrowKey, type BoardFilter, type CardPlace,
+  deleteQuestion, FILTERS, filterCards, filterCounts, filteredMove, insertionIndex, moveCardIn, neighbourCard, placeOf, type ArrowKey, type BoardFilter, type CardPlace,
 } from './board-model';
 import { useSettle } from './use-settle';
 import './board.css';
@@ -13,8 +15,16 @@ export interface BoardScreenProps {
   send: (message: BoardClientMessage) => void;
   onOpen: (cardId: string) => void;
   onNewSession: (columnId: string) => void;
+  /** The model catalog, so cards name their model; without an entry a model shows as its id. */
+  models: ModelInfo[];
   /** The account a card runs under, as its meta line names it; null leaves it out. */
   accountLabel?: (card: CardView) => string | null;
+}
+
+interface OpenMenu {
+  cardId: string;
+  anchor: HTMLElement;
+  point?: { x: number; y: number };
 }
 
 interface Held {
@@ -62,8 +72,11 @@ function whereIs(board: BoardView, place: CardPlace): string {
   return column ? `${column.name}, position ${place.toIndex + 1} of ${column.cardIds.length}` : '';
 }
 
-export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }: BoardScreenProps) {
+export function BoardScreen({ board, send, onOpen, onNewSession, models, accountLabel }: BoardScreenProps) {
   const [filter, setFilter] = useState<BoardFilter>('all');
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
   // A move sent to the core shows at once and holds until the next snapshot replaces the board.
   const [pending, setPending] = useState<{ base: BoardView; cardId: string; place: CardPlace } | null>(null);
@@ -225,8 +238,42 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
   }, [heldId]);
 
   const onPointerDown = (cardId: string) => (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || holding || dragRef.current) return;
+    if (event.button !== 0 || holding || dragRef.current || renaming === cardId) return;
     pointer.start(cardId, event);
+  };
+
+  const openMenu = (cardId: string) => (anchor: HTMLElement, point?: { x: number; y: number }) => {
+    if (holding || dragging) return;
+    // The … button closes the menu it opened; a right-click always opens a fresh one at the pointer.
+    setMenu((open) => (open?.cardId === cardId && open.anchor === anchor && !point ? null : { cardId, anchor, point }));
+  };
+
+  const closeMenu = (reason: MenuClose) => {
+    const cardId = menu?.cardId;
+    setMenu(null);
+    if (cardId && (reason === 'escape' || reason === 'tab')) requestFocus('card', cardId);
+  };
+
+  const renamed = (cardId: string) => (title: string | null, via: Via) => {
+    const card = settled.cards[cardId];
+    if (title !== null && card && title !== card.title) send({ type: 'board.card.rename', cardId, title });
+    setRenaming(null);
+    if (via === 'key') requestFocus('card', cardId);
+  };
+
+  const confirmDelete = (cardId: string) => {
+    // The card stays until the next snapshot drops it, so focus moves on to its neighbour at once.
+    const next = neighbourCard(shown, cardId, 'ArrowDown') ?? neighbourCard(shown, cardId, 'ArrowUp');
+    const columnId = placeOf(shown, cardId)?.columnId;
+    send({ type: 'board.card.delete', cardId });
+    setConfirming(null);
+    if (next) requestFocus('card', next);
+    else if (columnId) requestFocus('name', columnId);
+  };
+
+  const cancelDelete = (cardId: string) => {
+    setConfirming(null);
+    requestFocus('card', cardId);
   };
 
   const onKey = (cardId: string) => (event: KeyboardEvent<HTMLDivElement>) => {
@@ -253,7 +300,14 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
       requestFocus('card', cardId);
       return;
     }
-    if (key === ' ') {
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (key === 'F2' && plain) {
+      event.preventDefault();
+      setRenaming(cardId);
+    } else if ((key === 'Delete' || key === 'Backspace') && plain) {
+      event.preventDefault();
+      setConfirming(cardId);
+    } else if (key === ' ') {
       event.preventDefault();
       const origin = placeOf(settled, cardId);
       if (!origin || dragging) return;
@@ -270,7 +324,7 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
   };
 
   const onCardClick = (cardId: string) => () => {
-    if (suppressClick.current || holding) return;
+    if (suppressClick.current || holding || renaming === cardId) return;
     onOpen(cardId);
   };
 
@@ -285,6 +339,8 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
 
   const columns = shown.columns.length;
   const style = { '--board-cols': columns } as CSSProperties;
+  const menuCard = menu ? settled.cards[menu.cardId] : undefined;
+  const confirmCard = confirming ? settled.cards[confirming] : undefined;
 
   return (
     <div className={dragging ? 'board is-dragging' : 'board'}>
@@ -321,14 +377,19 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
                 <BoardCard
                   key={id}
                   card={card}
+                  models={models}
                   account={accountLabel?.(card) ?? null}
                   held={holding?.cardId === id}
                   drag={dragging?.cardId === id ? dragging.look : null}
                   wantFocus={wanted?.kind === 'card' && wanted.id === id}
                   hintId={`${hints}-card`}
+                  renaming={renaming === id}
+                  menuOpen={menu?.cardId === id}
                   onKeyDown={onKey(id)}
                   onPointerDown={onPointerDown(id)}
                   onClick={onCardClick(id)}
+                  onMenu={openMenu(id)}
+                  onRenamed={renamed(id)}
                 />
               );
             };
@@ -361,7 +422,30 @@ export function BoardScreen({ board, send, onOpen, onNewSession, accountLabel }:
           {columns < MAX_COLUMNS && <AddColumn send={send} />}
         </div>
       </div>
-      <span id={`${hints}-card`} className="bsr">Enter opens the session. Space picks the card up, arrow keys move it.</span>
+      {menuCard && menu && (
+        <CardMenu
+          card={menuCard}
+          anchor={menu.anchor}
+          point={menu.point}
+          onRename={() => setRenaming(menuCard.id)}
+          onStop={() => {
+            send({ type: 'board.session.stop', cardId: menuCard.id });
+            requestFocus('card', menuCard.id);
+          }}
+          onDelete={() => setConfirming(menuCard.id)}
+          onClose={closeMenu}
+        />
+      )}
+      {confirmCard && (
+        <ConfirmDialog
+          {...deleteQuestion(confirmCard)}
+          confirm="Delete"
+          danger
+          onConfirm={() => confirmDelete(confirmCard.id)}
+          onCancel={() => cancelDelete(confirmCard.id)}
+        />
+      )}
+      <span id={`${hints}-card`} className="bsr">Enter opens the session. Space picks the card up, arrow keys move it. F2 renames it, Delete deletes it, Shift+F10 opens its menu.</span>
       <span id={`${hints}-column`} className="bsr">Enter or F2 renames the column.</span>
       <div className="bsr" aria-live="assertive">{announcement}</div>
     </div>

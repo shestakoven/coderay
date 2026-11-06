@@ -41,6 +41,9 @@ interface Entry {
   term: Terminal;
   fit: FitAddon;
   host: HTMLElement | null;
+  // Until the first fit in a host: the screen the core holds, replayed at the host's size, and the input typed meanwhile (null once fitted).
+  replay: string | null;
+  typed: string[] | null;
 }
 
 export const newTerminalId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
@@ -83,14 +86,15 @@ export class TerminalHub {
   }
 
   output(id: string, data: string): void {
-    this.entries.get(id)?.term.write(data);
+    const entry = this.entries.get(id);
+    if (entry) this.write(entry, data);
   }
 
   exited(id: string, code: number | null): void {
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.tab = { ...entry.tab, exited: true };
-    entry.term.write(`\r\n\x1b[2m[process exited${code === null ? '' : ` with code ${code}`}]\x1b[0m\r\n`);
+    this.write(entry, `\r\n\x1b[2m[process exited${code === null ? '' : ` with code ${code}`}]\x1b[0m\r\n`);
     this.changed();
   }
 
@@ -126,6 +130,7 @@ export class TerminalHub {
     if (`${entry.term.cols}x${entry.term.rows}` !== before || !entry.tab.exited) {
       this.send({ type: 'terminal.resize', id, cols: entry.term.cols, rows: entry.term.rows });
     }
+    if (entry.typed) this.ready(entry);
   }
 
   focus(id: string): void {
@@ -150,19 +155,36 @@ export class TerminalHub {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
-    term.onData((data) => {
-      this.send({ type: 'terminal.input', id: info.id, data });
-    });
+    const tab: TerminalTab = { id: info.id, kind: info.kind, title: info.title, exited: info.exited, generation: this.generation };
+    const entry: Entry = { tab, term, fit, host: null, replay: info.scrollback || null, typed: [] };
+    term.onData((data) => this.input(entry, data));
     // xterm sends a plain CR for Shift+Enter; claude reads Meta+Enter (ESC CR) as a new line. A board card's terminal is titled by its engine.
     if (info.kind === 'agent' || (info.kind === 'board' && info.title === 'claude')) {
       term.attachCustomKeyEventHandler((event) => {
         if (event.key !== 'Enter' || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return true;
-        if (event.type === 'keydown') this.send({ type: 'terminal.input', id: info.id, data: '\x1b\r' });
+        if (event.type === 'keydown') this.input(entry, '\x1b\r');
         return false;
       });
     }
-    if (info.scrollback) term.write(info.scrollback);
-    this.entries.set(info.id, { tab: { id: info.id, kind: info.kind, title: info.title, exited: info.exited, generation: this.generation }, term, fit, host: null });
+    this.entries.set(info.id, entry);
+  }
+
+  private write(entry: Entry, data: string): void {
+    if (entry.replay === null) entry.term.write(data);
+    else entry.replay += data;
+  }
+
+  private input(entry: Entry, data: string): void {
+    if (entry.typed) entry.typed.push(data);
+    else this.send({ type: 'terminal.input', id: entry.tab.id, data });
+  }
+
+  private ready(entry: Entry): void {
+    if (entry.replay !== null) entry.term.write(entry.replay);
+    const typed = entry.typed?.join('') ?? '';
+    entry.replay = null;
+    entry.typed = null;
+    if (typed) this.send({ type: 'terminal.input', id: entry.tab.id, data: typed });
   }
 
   private changed(): void {

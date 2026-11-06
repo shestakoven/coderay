@@ -113,7 +113,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     if (id !== null && saves.current.delete(id) && live.current.settingsOpen) return;
     const mine = id !== null && starts.current.has(id);
     if (id !== null) starts.current.delete(id);
-    // A resume's failure belongs to the open session's stopped bar; the rest show over the board.
+    // A resume's or restart's failure belongs to the open session's stopped bar; the rest show over the board.
     if (mine || id === null || live.current.openId === null) setNotice(next.message);
   }, []);
 
@@ -329,7 +329,6 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
       starts.current.delete(requestId);
     }
   };
-  const columnOf = (cardId: string): string | null => board?.columns.find((column) => column.cardIds.includes(cardId))?.id ?? null;
   const back = useCallback(() => {
     focusCard.current = live.current.openId;
     setOpenId(null);
@@ -438,7 +437,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
         <div className="pb-main">
           <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (
-              <BoardScreen board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} accountLabel={accountLabel} />
+              <BoardScreen board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} models={models} accountLabel={accountLabel} />
             ) : (
               <div className="pb-wait" aria-busy="true">
                 <div className="pb-wait-cols" aria-hidden="true">
@@ -460,10 +459,6 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 onBack={back}
                 permissionLabel={PERMISSION_LABELS[openCard.permission]}
                 tab={tabs.find((entry) => entry.id === openCard.id) ?? null}
-                onStartAgain={columnOf(openCard.id) ? () => {
-                  const columnId = columnOf(openCard.id);
-                  if (columnId) start(columnId, { engine: openCard.engine, accountId: openCard.accountId, model: openCard.model });
-                } : undefined}
                 error={error}
                 models={models}
               />

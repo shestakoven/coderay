@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import type { CardEngine, EngineAccountsView, EngineId, EngineStatus, LaunchSettingsView, ModelInfo } from '@ide/protocol';
+import { ENGINE_NAMES } from './board-model';
 import './board.css';
 
 export interface SessionPick {
@@ -26,11 +27,8 @@ export interface NewSessionDialogProps {
   onCancel: () => void;
 }
 
-// The dialog names the products; cards and the session header use the CLI names (ENGINE_NAMES).
-const PRODUCT_NAMES: Record<CardEngine, string> = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', shell: 'Terminal' };
-
 const AGENT_ENGINES: readonly EngineId[] = ['claude', 'codex', 'opencode'];
-const CARD_ENGINES = Object.keys(PRODUCT_NAMES);
+const CARD_ENGINES = Object.keys(ENGINE_NAMES);
 const LAST_PICK_KEY = 'ide.board.lastPick.';
 
 /** The engine and model the project's last new session ran with. */
@@ -198,7 +196,7 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
                   onClick={() => pick(id)}
                 >
                   <span className="bengine-mark" aria-hidden="true" />
-                  <span className="bengine-name">{PRODUCT_NAMES[id]}</span>
+                  <span className="bengine-name">{ENGINE_NAMES[id]}</span>
                   {hint && <span className="bengine-hint">{hint}</span>}
                 </button>
               );
