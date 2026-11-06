@@ -20,8 +20,15 @@ const over = (tag: string): string => `${tag}\n${`${'y'.repeat(99)}\n`.repeat(53
 
 const sorted = (files: SpanFile[]): SpanFile[] => [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 const file = (path: string, op: SpanFile['op'], added: number, removed: number, over: Partial<SpanFile> = {}): SpanFile =>
-  ({ path, op, added, removed, binary: false, tooLarge: false, ...over });
+  ({ path, op, added, removed, binary: false, tooLarge: false, ...over }) as SpanFile;
 const want = (...files: SpanFile[]): SpanFile[] => sorted(files);
+// Which workdir an entry came from is checked on its own; the other tests compare paths, operations and counts.
+type Stamped = SpanFile & { workdir?: string };
+const plain = (files: SpanFile[]): SpanFile[] => sorted(files).map((entry) => {
+  const { workdir: _from, ...counts } = entry as Stamped;
+  return counts;
+});
+const from = (entry: SpanFile, workdir: string): Stamped => ({ ...entry, workdir });
 
 interface Tree {
   workdir: Workdir;
@@ -41,7 +48,7 @@ function treeAt(root: string, shadow: ShadowRepo, top = root, relation: Workdir[
     workdir,
     start: (now = 1) => recordSpan(run, shadow, workdir, root, now),
     raw,
-    files: async (base) => sorted(await raw(base)),
+    files: async (base) => plain(await raw(base)),
     diff: (base, path) => spanDiff(run, shadow, base, workdir, root, path),
   };
 }
@@ -221,22 +228,40 @@ describe('review span', () => {
     sh(root, 'worktree', 'add', '-q', '--detach', worktree);
     const trees: Record<string, Tree> = { [root]: treeAt(root, shadow), [worktree]: treeAt(root, shadow, worktree, 'worktree') };
     const review = async (spans: Record<string, SpanBase>): Promise<SpanFile[]> =>
-      sorted(mergeSpans(await Promise.all(Object.values(spans).map((span) => trees[span.workdir]!.raw(span)))));
+      plain(mergeSpans(await Promise.all(Object.values(spans).map((span) => trees[span.workdir]!.raw(span)))));
 
     let spans: Record<string, SpanBase> = { [root]: await trees[root]!.start(1) };
     await put(root, { 'src/a.ts': lines('a1', 'A2') });
     spans[worktree] = await trees[worktree]!.start(2);
     expect(await review(spans)).toEqual([file('src/a.ts', '~', 1, 1)]);
 
-    spans = { [worktree]: await trees[worktree]!.start(3) };
+    spans = { [root]: await trees[root]!.start(3), [worktree]: await trees[worktree]!.start(3) };
     expect(await review(spans)).toEqual([]);
     await put(worktree, { 'src/b.ts': lines('b1', 'B2') });
-    expect(await review(spans)).toEqual([file('src/b.ts', '~', 1, 1)]);
+    await put(root, { 'src/a.ts': lines('a1', 'A3') });
+    expect(await review(spans)).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
+  });
 
-    spans[root] = await trees[root]!.start(4);
-    expect(await trees[root]!.files(spans[root]!)).toEqual([]);
-    await put(root, { 'src/b.ts': lines('b1', 'b2', 'b3') });
-    expect(await trees[root]!.files(spans[root]!)).toEqual([file('src/b.ts', '~', 1, 0)]);
+  it('a file changed in two spans reports the span with more changed lines', async () => {
+    const root = await makeRepo({ 'src/a.ts': lines('one', 'two'), 'src/b.ts': lines('b1') });
+    const shadow = await shadowRepo();
+    const worktree = tempDir('span-wt-');
+    sh(root, 'worktree', 'add', '-q', '--detach', worktree);
+    const main = treeAt(root, shadow);
+    const side = treeAt(root, shadow, worktree, 'worktree');
+    const mainBase = await main.start(1);
+    const sideBase = await side.start(2);
+    await put(root, { 'src/a.ts': lines('one', 'TWO') });
+    await put(worktree, { 'src/a.ts': lines('one', 'TWO', 'three', 'four'), 'src/b.ts': lines('B1') });
+
+    const rootFiles = await main.raw(mainBase);
+    const sideFiles = sorted(await side.raw(sideBase));
+    expect(rootFiles).toEqual([from(file('src/a.ts', '~', 1, 1), root)]);
+    expect(sideFiles).toEqual([from(file('src/a.ts', '~', 3, 1), worktree), from(file('src/b.ts', '~', 1, 1), worktree)]);
+
+    const winner = [from(file('src/a.ts', '~', 3, 1), worktree), from(file('src/b.ts', '~', 1, 1), worktree)];
+    expect(sorted(mergeSpans([rootFiles, sideFiles]))).toEqual(winner);
+    expect(sorted(mergeSpans([sideFiles, rootFiles]))).toEqual(winner);
   });
 
   it('a project that is a subfolder of its repo uses root-relative paths', async () => {
@@ -418,8 +443,8 @@ describe('mergeSpans', () => {
     const onlySecond = file('src/c.ts', '-', 0, 1);
 
     const merged = want(large, onlyFirst, onlySecond);
-    expect(sorted(mergeSpans([[small, onlyFirst], [large, onlySecond]]))).toEqual(merged);
-    expect(sorted(mergeSpans([[large, onlySecond], [small, onlyFirst]]))).toEqual(merged);
+    expect(plain(mergeSpans([[small, onlyFirst], [large, onlySecond]]))).toEqual(merged);
+    expect(plain(mergeSpans([[large, onlySecond], [small, onlyFirst]]))).toEqual(merged);
     expect(mergeSpans([[onlyFirst]])).toEqual([onlyFirst]);
     expect(mergeSpans([])).toEqual([]);
   });

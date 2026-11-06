@@ -1,4 +1,4 @@
-import { utimesSync } from 'node:fs';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardEngine } from '@ide/protocol';
@@ -38,6 +38,8 @@ const PLAN = {
 };
 
 interface Rig {
+  /** Called with whatever the card's terminal is sent. */
+  hooks: { onInput?: (data: string) => void };
   sessions: BoardSessions;
   control: BoardControl;
   store: CardControlStore;
@@ -53,7 +55,9 @@ async function rig(options: { root?: string; home?: string; shadow?: ShadowRepo 
   const root = options.root ?? (await makeRepo(FILES));
   const home = options.home ?? tempDir('ide-span-home-');
   const shadow = options.shadow ?? (await ShadowRepo.open(tempDir('ide-span-shadow-')));
-  const terminals = { open: vi.fn(), input: vi.fn(), close: vi.fn(async () => {}) } as unknown as TerminalService;
+  const hooks: Rig['hooks'] = {};
+  const input = vi.fn((_id: string, data: string) => hooks.onInput?.(data));
+  const terminals = { open: vi.fn(), input, close: vi.fn(async () => {}) } as unknown as TerminalService;
   const board = new BoardStore({ path: join(home, 'board.json') });
   const store = new CardControlStore({ path: join(home, 'board-control.json') });
   const clock = { now: 1_000 };
@@ -67,7 +71,7 @@ async function rig(options: { root?: string; home?: string; shadow?: ShadowRepo 
     root, store, sessions, indexed: () => new Set(Object.keys(FILES)), edges: () => [], indexReady: () => true, now: () => clock.now,
     shadow: () => Promise.resolve(shadow),
   });
-  return { sessions, control, store, clock, columnId: board.read().columns[0]!.id, root, home, shadow };
+  return { hooks, sessions, control, store, clock, columnId: board.read().columns[0]!.id, root, home, shadow };
 }
 
 async function settle(): Promise<void> {
@@ -88,9 +92,31 @@ async function send(h: Rig, cardId: string, signal: StatusSignal, extra: Partial
 }
 
 const spansOf = (h: Rig, id: string) => h.store.read(id).spans;
-const file = (path: string, op: SpanFile['op'], added: number, removed: number): SpanFile => ({ path, op, added, removed, binary: false, tooLarge: false });
+const file = (path: string, op: SpanFile['op'], added: number, removed: number): SpanFile =>
+  ({ path, op, added, removed, binary: false, tooLarge: false }) as SpanFile;
 const headOf = (cwd: string): string => sh(cwd, 'rev-parse', 'HEAD').trim();
-const byPath = (files: SpanFile[]): SpanFile[] => [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+// What a span entry says about the workdir it came from is checked on its own; the other tests compare the counts.
+type Stamped = SpanFile & { workdir?: string };
+const byPath = (files: SpanFile[]): SpanFile[] =>
+  [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((entry) => {
+    const { workdir: _from, ...counts } = entry as Stamped;
+    return counts;
+  });
+const changed = async (h: Rig, id: string): Promise<SpanFile[]> => byPath(await h.control.changedFiles(id));
+const from = (entry: SpanFile, workdir: string): Stamped => ({ ...entry, workdir });
+
+async function approve(h: Rig, id: string): Promise<void> {
+  const plan = h.control.control(id).plan!;
+  await h.control.answerPlan(id, plan.id, plan.revision, { kind: 'approve', notes: [] });
+  await settle();
+  await h.control.changedFiles(id);
+}
+
+// A pending plan the agent has stopped on, so the owner can answer it.
+async function planPending(h: Rig, id: string): Promise<void> {
+  await h.control.toolsFor(id).propose(PLAN);
+  await send(h, id, 'turn-end');
+}
 
 // The card's agent moves into a linked worktree and the hook reports it.
 async function moveTo(h: Rig, id: string, top: string, signal: StatusSignal = 'tool-done', cwd = top): Promise<void> {
@@ -124,18 +150,18 @@ describe('BoardControl spans', () => {
     expect(spansOf(h, id)).toEqual({
       [h.root]: { workdir: h.root, head, dirty: { 'src/b.ts': hashOf(h.root, 'src/b.ts'), 'src/scratch.ts': hashOf(h.root, 'src/scratch.ts') }, at: 7_000 },
     });
-    expect(await h.control.changedFiles(id)).toEqual([]);
+    expect(await changed(h, id)).toEqual([]);
 
     await put(h.root, { 'src/a.ts': "import { b } from './b';\nexport const a = b;\nexport const more = 1;\n" });
-    expect(await h.control.changedFiles(id)).toEqual([file('src/a.ts', '~', 1, 0)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 0)]);
 
     h.clock.now = 9_000;
     await h.sessions.stop(id);
-    await h.sessions.restart(id, 100, 30);
+    await h.sessions.resume(id, 100, 30);
     h.sessions.connected(id);
     await h.control.changedFiles(id);
     expect(spansOf(h, id)[h.root]!.at).toBe(7_000);
-    expect(await h.control.changedFiles(id)).toEqual([file('src/a.ts', '~', 1, 0)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 0)]);
   });
 
   it('approval replaces every span', async () => {
@@ -145,23 +171,149 @@ describe('BoardControl spans', () => {
     const tree = newWorktree(h.root, ['--detach']);
     h.clock.now = 3_000;
     await moveTo(h, id, tree);
-    await h.control.changedFiles(id);
+    await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 0;\n" });
     expect(Object.keys(spansOf(h, id)).sort()).toEqual([h.root, tree].sort());
-    expect(await h.control.changedFiles(id)).toEqual([file('src/c.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
 
-    await h.control.toolsFor(id).propose(PLAN);
-    await send(h, id, 'turn-end');
+    await planPending(h, id);
     h.clock.now = 5_000;
-    const plan = h.control.control(id).plan!;
-    h.control.answerPlan(id, plan.id, plan.revision, { kind: 'approve', notes: [] });
-    await settle();
+    await approve(h, id);
 
-    expect(await h.control.changedFiles(id)).toEqual([]);
-    expect(Object.keys(spansOf(h, id))).toEqual([tree]);
-    expect(spansOf(h, id)[tree]).toMatchObject({ workdir: tree, head: headOf(tree), dirty: {}, at: 5_000 });
+    expect(await changed(h, id)).toEqual([]);
+    expect(spansOf(h, id)).toEqual({
+      [h.root]: { workdir: h.root, head: headOf(h.root), dirty: { 'src/c.ts': hashOf(h.root, 'src/c.ts') }, at: 5_000 },
+      [tree]: { workdir: tree, head: headOf(tree), dirty: { 'src/a.ts': hashOf(tree, 'src/a.ts') }, at: 5_000 },
+    });
 
     await put(tree, { 'src/b.ts': 'export const b = 5;\n' });
-    expect(await h.control.changedFiles(id)).toEqual([file('src/b.ts', '~', 1, 1)]);
+    await put(h.root, { 'src/c.ts': 'export const c = 3;\n' });
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
+  });
+
+  it('a hand-typed answer in a worktree starts fresh spans for the root and the worktree', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    await put(h.root, { 'src/c.ts': 'export const c = 2;\n' });
+    const tree = newWorktree(h.root, ['--detach']);
+    await moveTo(h, id, tree);
+    await put(tree, { 'src/b.ts': 'export const b = 4;\n' });
+    await planPending(h, id);
+    h.clock.now = 6_000;
+
+    await send(h, id, 'prompt', { prompt: 'Looks fine, go ahead' });
+
+    expect(h.control.control(id).plan).toMatchObject({ status: 'answered' });
+    expect(await changed(h, id)).toEqual([]);
+    expect(spansOf(h, id)).toEqual({
+      [h.root]: { workdir: h.root, head: headOf(h.root), dirty: { 'src/c.ts': hashOf(h.root, 'src/c.ts') }, at: 6_000 },
+      [tree]: { workdir: tree, head: headOf(tree), dirty: { 'src/b.ts': hashOf(tree, 'src/b.ts') }, at: 6_000 },
+    });
+  });
+
+  it('a worktree merged back in one step after an approval still shows its files in the root span', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    const tree = newWorktree(h.root, ['-b', 'feature']);
+    await moveTo(h, id, tree);
+    await planPending(h, id);
+    h.clock.now = 5_000;
+    await approve(h, id);
+
+    await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 3;\n", 'src/new.ts': 'one\ntwo\nthree\n' });
+    sh(tree, 'add', '-A');
+    sh(tree, 'commit', '-q', '-m', 'work in the worktree');
+    sh(h.root, 'merge', '--no-ff', '-q', '-m', 'merge feature', 'feature');
+    sh(h.root, 'worktree', 'remove', tree);
+    await moveTo(h, id, h.root);
+
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 3, 0)]);
+  });
+
+  it('after an approval in a worktree, a worktree created later starts from the root span head', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    const first = newWorktree(h.root, ['-b', 'one']);
+    await moveTo(h, id, first);
+    await planPending(h, id);
+    h.clock.now = 5_000;
+    await approve(h, id);
+    const rootHead = headOf(h.root);
+
+    const second = newWorktree(h.root, ['-b', 'two']);
+    await put(second, { 'src/a.ts': "import { b } from './b';\nexport const a = 4;\n" });
+    sh(second, 'add', '-A');
+    sh(second, 'commit', '-q', '-m', 'first step');
+    await put(second, { 'src/b.ts': 'export const b = 2;\nexport const b2 = 3;\n', 'notes.md': 'todo\n' });
+    h.clock.now = 7_000;
+    await moveTo(h, id, second, 'turn-end');
+    await h.control.changedFiles(id);
+
+    expect(spansOf(h, id)[second]).toEqual({ workdir: second, head: rootHead, dirty: {}, at: 7_000 });
+    expect(await changed(h, id)).toEqual([file('notes.md', '+', 1, 0), file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 2, 1)]);
+  });
+
+  it('a resume keeps the spans, a restart into a new conversation starts fresh ones', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    await put(h.root, { 'src/c.ts': 'export const c = 2;\n' });
+    const tree = newWorktree(h.root, ['-b', 'feature']);
+    h.clock.now = 3_000;
+    await moveTo(h, id, tree);
+    await put(tree, { 'src/b.ts': 'export const b = 4;\n' });
+    const before = spansOf(h, id);
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
+
+    h.clock.now = 6_000;
+    await h.sessions.stop(id);
+    await h.sessions.resume(id, 100, 30);
+    h.sessions.connected(id);
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
+    expect(spansOf(h, id)).toEqual(before);
+
+    h.clock.now = 9_000;
+    await h.sessions.stop(id);
+    await h.sessions.restart(id, 100, 30);
+    h.sessions.connected(id);
+
+    expect(await changed(h, id)).toEqual([]);
+    expect(spansOf(h, id)).toEqual({
+      [h.root]: { workdir: h.root, head: headOf(h.root), dirty: { 'src/c.ts': hashOf(h.root, 'src/c.ts') }, at: 9_000 },
+      [tree]: { workdir: tree, head: headOf(tree), dirty: { 'src/b.ts': hashOf(tree, 'src/b.ts') }, at: 9_000 },
+    });
+    await put(tree, { 'src/b.ts': 'export const b = 6;\n' });
+    await put(h.root, { 'src/c.ts': 'export const c = 3;\n' });
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
+  });
+
+  it('a button approval takes its span before the answer is typed', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    await planPending(h, id);
+    const edited = 'export const c = 9;\n';
+    // The agent reacts the instant the answer is pasted.
+    h.hooks.onInput = (data) => {
+      if (data.startsWith('\x1b[200~')) writeFileSync(join(h.root, 'src/c.ts'), edited);
+    };
+
+    await approve(h, id);
+    await vi.waitFor(() => expect(readFileSync(join(h.root, 'src/c.ts'), 'utf8')).toBe(edited), { timeout: 5000 });
+
+    expect(await changed(h, id)).toEqual([file('src/c.ts', '~', 1, 1)]);
+  });
+
+  it('a file changed in two spans reports the span that counted it', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    const tree = newWorktree(h.root, ['--detach']);
+    await moveTo(h, id, tree);
+    const a = (...extra: string[]): string => ['import { b } from \'./b\';', 'export const a = 1;', ...extra, ''].join('\n');
+    await put(h.root, { 'src/a.ts': a() });
+    await put(tree, { 'src/a.ts': a('export const x = 1;', 'export const y = 2;') });
+
+    expect(await h.control.changedFiles(id)).toEqual([from(file('src/a.ts', '~', 3, 1), tree)]);
+
+    await put(h.root, { 'src/a.ts': a('export const p = 1;', 'export const q = 2;', 'export const r = 3;', 'export const s = 4;') });
+    expect(await h.control.changedFiles(id)).toEqual([from(file('src/a.ts', '~', 5, 1), h.root)]);
   });
 
   it('a workdir the agent returns to keeps its first span', async () => {
@@ -180,7 +332,7 @@ describe('BoardControl spans', () => {
     await h.control.changedFiles(id);
 
     expect(Object.values(spansOf(h, id)).map((span) => [span.workdir, span.at]).sort()).toEqual([[h.root, 1_500], [tree, 3_000]].sort());
-    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1), file('src/c.ts', '~', 1, 1)]);
   });
 
   it('a hand-typed answer also starts a fresh span', async () => {
@@ -189,17 +341,17 @@ describe('BoardControl spans', () => {
     await put(h.root, { 'src/a.ts': "import { b } from './b';\nexport const a = b + 1;\n" });
     await h.control.toolsFor(id).propose(PLAN);
     await send(h, id, 'turn-end');
-    expect(await h.control.changedFiles(id)).toEqual([file('src/a.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1)]);
     h.clock.now = 6_000;
 
     await send(h, id, 'prompt', { prompt: 'Looks fine, go ahead' });
 
     expect(h.control.control(id).plan).toMatchObject({ status: 'answered', decidedAt: 6_000 });
-    expect(await h.control.changedFiles(id)).toEqual([]);
+    expect(await changed(h, id)).toEqual([]);
     expect(spansOf(h, id)[h.root]).toMatchObject({ at: 6_000, dirty: { 'src/a.ts': hashOf(h.root, 'src/a.ts') } });
 
     await put(h.root, { 'src/b.ts': 'export const b = 9;\n' });
-    expect(await h.control.changedFiles(id)).toEqual([file('src/b.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/b.ts', '~', 1, 1)]);
   });
 
   it('spans persist across a BoardControl re-create from the store', async () => {
@@ -208,12 +360,12 @@ describe('BoardControl spans', () => {
     const id = await startCard(first);
     await put(first.root, { 'src/a.ts': "import { b } from './b';\nexport const a = b;\nexport const more = 1;\n", 'src/scratch.ts': 'draft\nmore\n' });
     const expected = [file('src/a.ts', '~', 1, 0), file('src/scratch.ts', '~', 1, 0)];
-    expect(byPath(await first.control.changedFiles(id))).toEqual(expected);
+    expect(await changed(first, id)).toEqual(expected);
 
     const again = await rig({ root: first.root, home: first.home, shadow: first.shadow });
 
     expect(spansOf(again, id)).toEqual(spansOf(first, id));
-    expect(byPath(await again.control.changedFiles(id))).toEqual(expected);
+    expect(await changed(again, id)).toEqual(expected);
   });
 
   it('a worktree first seen after the span started uses the span\'s root head as its base', async () => {
@@ -234,7 +386,7 @@ describe('BoardControl spans', () => {
     await h.control.changedFiles(id);
 
     expect(spansOf(h, id)[tree]).toEqual({ workdir: tree, head: rootHead, dirty: {}, at: 4_000 });
-    expect(byPath(await h.control.changedFiles(id))).toEqual([
+    expect(await changed(h, id)).toEqual([
       file('notes.md', '+', 1, 0),
       file('src/a.ts', '~', 1, 1),
       file('src/b.ts', '~', 2, 1),
@@ -250,13 +402,13 @@ describe('BoardControl spans', () => {
     await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 3;\n", 'src/new.ts': 'one\ntwo\n' });
     sh(tree, 'add', '-A');
     sh(tree, 'commit', '-q', '-m', 'work in the worktree');
-    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
 
     sh(h.root, 'merge', '--no-ff', '-q', '-m', 'merge feature', 'feature');
     sh(h.root, 'worktree', 'remove', tree);
 
     expect(Object.keys(spansOf(h, id))).toHaveLength(2);
-    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
   });
 
   it('a worktree that already existed takes its own head and dirty files at first sight', async () => {
@@ -281,10 +433,10 @@ describe('BoardControl spans', () => {
     expect(spansOf(h, id)[tree]).toEqual({
       workdir: tree, head: headOf(tree), dirty: { 'src/b.ts': hashOf(tree, 'src/b.ts'), 'notes.md': hashOf(tree, 'notes.md') }, at: startedAt + 60_000,
     });
-    expect(await h.control.changedFiles(id)).toEqual([]);
+    expect(await changed(h, id)).toEqual([]);
 
     await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 2;\n", 'src/b.ts': 'export const b = 5;\n' });
-    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
   });
 
   it('a worktree that does not descend from the span\'s root head keeps its own base', async () => {
@@ -306,9 +458,9 @@ describe('BoardControl spans', () => {
     await h.control.changedFiles(id);
 
     expect(spansOf(h, id)[tree]).toEqual({ workdir: tree, head: older, dirty: { 'src/a.ts': hashOf(tree, 'src/a.ts') }, at: 4_000 });
-    expect(await h.control.changedFiles(id)).toEqual([]);
+    expect(await changed(h, id)).toEqual([]);
 
     await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 1;\n", 'src/b.ts': 'export const b = 2;\n' });
-    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
+    expect(await changed(h, id)).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
   });
 });

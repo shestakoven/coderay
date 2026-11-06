@@ -4,7 +4,7 @@ import { compareReview, type OtherReport } from '../../src/board/review-compare'
 import type { SpanFile } from '../../src/board/review-span';
 
 const file = (path: string, over: Partial<SpanFile> = {}): SpanFile =>
-  ({ path, op: '~', added: 1, removed: 0, binary: false, tooLarge: false, ...over });
+  ({ path, op: '~', added: 1, removed: 0, binary: false, tooLarge: false, ...over }) as SpanFile;
 
 const part = (path: string, kind: PlanPartKind): PlanPartView => ({ path, role: 'does a thing', kind, closest: null, alreadyExists: kind !== 'new' });
 
