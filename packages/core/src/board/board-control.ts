@@ -5,6 +5,7 @@ import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
 import type { CardControl, CardPlanStatus, CardPlanView, FileEdge, PlanAnswerInput } from '@ide/protocol';
 import { projectPrefix } from '../gate/worktrees';
 import { createRun, type GitRun } from '../git/git-run';
+import type { ShadowRepo } from '../history/shadow';
 import { planAnswerText, typedLength } from './answer-text';
 import { PROPOSE_REPLY, proposeSchema, type CardTools } from './board-mcp';
 import type { BoardSessions } from './board-sessions';
@@ -13,6 +14,7 @@ import type { BoardEvent } from './card-status';
 import type { CardControlRecord, CardControlStore, PlanProposal } from './card-control-store';
 import { editedSince, fingerprint } from './dirty-fingerprint';
 import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
+import { mergeSpans, recordSpan, spanFiles, type SpanFile } from './review-span';
 import { toRootRelative, workdirOf, worktreeOutside, type Workdir } from './workdir';
 
 export interface BoardControlOptions {
@@ -25,8 +27,8 @@ export interface BoardControlOptions {
   git?: (cwd: string) => GitRun;
   now?: () => number;
   newId?: () => string;
-  /** The owner approved the card's plan, with a button or by answering it in the terminal. */
-  onApproved?: (cardId: string) => void;
+  /** Keeps the content of the files dirty when a span starts; without it no span is recorded. */
+  shadow?: () => Promise<ShadowRepo>;
 }
 
 const WORKING = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
@@ -83,6 +85,10 @@ export class BoardControl {
   private readonly removed = new Set<string>();
   // Counts each card's new conversations: a proposal checked across one belongs to the conversation that ended.
   private readonly conversations = new Map<string, number>();
+  // Each card's spans are taken one after another, so a fresh span never races one still being taken.
+  private readonly spanJobs = new Map<string, Promise<void>>();
+  // The cwd each card last reported: its workdir is worked out once per move, not once per hook.
+  private readonly lastCwd = new Map<string, string>();
 
   constructor(options: BoardControlOptions) {
     this.options = options;
@@ -145,6 +151,18 @@ export class BoardControl {
     return record.plans.findLast((plan) => !fromEarlier(record, plan) && (plan.status === 'approved' || plan.status === 'answered')) ?? null;
   }
 
+  /** What changed in the card's spans, merged across its workdirs; a span whose workdir is gone is left out. */
+  async changedFiles(cardId: string): Promise<SpanFile[]> {
+    await this.spanJobs.get(cardId);
+    const spans = Object.values(this.options.store.read(cardId).spans);
+    if (spans.length === 0 || this.options.shadow === undefined) return [];
+    const shadow = await this.options.shadow();
+    return mergeSpans(await Promise.all(spans.map(async (span) => {
+      const workdir = await this.stillThere(span.workdir);
+      return workdir === null ? [] : spanFiles(this.git(workdir.top), shadow, span, workdir, this.options.root);
+    })));
+  }
+
   /** Checks again each pending plan proposed before the index was ready, once it is. */
   recheckPlans(): void {
     if (!this.options.indexReady()) return;
@@ -170,6 +188,8 @@ export class BoardControl {
     this.removed.add(cardId);
     this.watching.delete(cardId);
     this.editChecks.delete(cardId);
+    this.spanJobs.delete(cardId);
+    this.lastCwd.delete(cardId);
     this.options.store.remove(cardId);
   }
 
@@ -178,8 +198,7 @@ export class BoardControl {
     if (!parsed.success) throw new Error(parsed.error.issues.map((issue) => issue.message).join(' '));
     const { title, summary, parts, links = [] } = parsed.data;
     const { root } = this.options;
-    const card = this.options.sessions.record(cardId);
-    const workdir = (await workdirOf(root, card?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
+    const workdir = await this.workdirNow(cardId);
     const proposal: PlanProposal = { parts, links, workdir };
     const conversation = this.conversations.get(cardId) ?? 0;
     const check = await this.check(proposal);
@@ -269,7 +288,14 @@ export class BoardControl {
     this.watching.set(cardId, taking);
   }
 
+  private async workdirNow(cardId: string): Promise<Workdir> {
+    const { root } = this.options;
+    return (await workdirOf(root, this.options.sessions.record(cardId)?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
+  }
+
   private heard(cardId: string, event: BoardEvent): void {
+    if (event.signal === 'start') this.firstSpan(cardId);
+    if (event.cwd !== undefined) this.sawCwd(cardId, event.cwd);
     if (event.signal === 'prompt' && event.typed === false) this.answeredInTerminal(cardId);
     else if (event.signal === 'turn-end') void this.checkEdits(cardId);
     else if (event.signal === 'start' && event.resumed === false) this.newConversation(cardId);
@@ -305,12 +331,62 @@ export class BoardControl {
 
   private decided(cardId: string, status: CardPlanStatus): void {
     this.emit(cardId);
-    if (status !== 'approved' && status !== 'answered') return;
-    try {
-      this.options.onApproved?.(cardId);
-    } catch (error) {
+    if (status === 'approved' || status === 'answered') this.freshSpan(cardId);
+  }
+
+  private firstSpan(cardId: string): void {
+    const at = this.now();
+    this.spanJob(cardId, async (shadow) => {
+      if (Object.keys(this.options.store.read(cardId).spans).length > 0) return;
+      const workdir = await workdirOf(this.options.root, this.options.root, this.git);
+      if (workdir !== null) await this.takeSpan(cardId, shadow, workdir, at, 'add');
+    });
+  }
+
+  private sawCwd(cardId: string, cwd: string): void {
+    if (this.lastCwd.get(cardId) === cwd) return;
+    this.lastCwd.set(cardId, cwd);
+    const at = this.now();
+    this.spanJob(cardId, async (shadow) => {
+      const workdir = await workdirOf(this.options.root, cwd, this.git);
+      if (workdir !== null && !Object.hasOwn(this.options.store.read(cardId).spans, workdir.top)) await this.takeSpan(cardId, shadow, workdir, at, 'add');
+    }, () => {
+      if (this.lastCwd.get(cardId) === cwd) this.lastCwd.delete(cardId);
+    });
+  }
+
+  // Edits from before the owner's decision never count: one span starts over in the workdir the agent is in now.
+  private freshSpan(cardId: string): void {
+    const at = this.now();
+    this.lastCwd.delete(cardId);
+    this.spanJob(cardId, async (shadow) => this.takeSpan(cardId, shadow, await this.workdirNow(cardId), at, 'replace'));
+  }
+
+  private async takeSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, mode: 'add' | 'replace'): Promise<void> {
+    const span = workdir.relation === 'gitless' ? null : await recordSpan(this.git(workdir.top), shadow, workdir, this.options.root, at);
+    if (this.removed.has(cardId) || (span === null && mode === 'add')) return;
+    const record = this.options.store.read(cardId);
+    const kept = mode === 'add' ? record.spans : {};
+    this.options.store.write(cardId, { ...record, spans: span === null ? kept : { ...kept, [span.workdir]: span } });
+  }
+
+  private spanJob(cardId: string, job: (shadow: ShadowRepo) => Promise<void>, failed?: () => void): void {
+    const { shadow } = this.options;
+    if (shadow === undefined) return;
+    const next = (this.spanJobs.get(cardId) ?? Promise.resolve()).then(async () => {
+      if (!this.removed.has(cardId)) await job(await shadow());
+    }).catch((error: unknown) => {
+      failed?.();
       console.error(`board: could not start the span of card ${cardId}: ${String(error)}`);
-    }
+    });
+    this.spanJobs.set(cardId, next);
+  }
+
+  // A workdir removed since its span began (a worktree merged back) has nothing left to read; its commits show in the root's span.
+  private async stillThere(top: string): Promise<Workdir | null> {
+    if (!(await stat(top).then((found) => found.isDirectory(), () => false))) return null;
+    const workdir = await workdirOf(this.options.root, top, this.git);
+    return workdir !== null && workdir.top === top && workdir.relation !== 'gitless' ? workdir : null;
   }
 
   private async checkEdits(cardId: string): Promise<void> {

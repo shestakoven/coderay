@@ -19,6 +19,8 @@ export interface RunOptions {
   readOnly?: boolean;
   // Exit codes besides 0 that are an answer, not a failure (`diff --no-index` exits 1 on a difference).
   okCodes?: number[];
+  // Set after the inherited GIT_* are dropped, so a caller can point git at a scratch index of its own.
+  env?: Record<string, string>;
 }
 
 export type GitRun = (args: string[], options?: RunOptions) => Promise<string>;
@@ -36,7 +38,7 @@ function environment(readOnly: boolean): NodeJS.ProcessEnv {
 
 export function createRun(cwd: string, bin = 'git'): GitRun {
   return (args, options = {}) => new Promise((resolve, reject) => {
-    const child = spawn(bin, ['--literal-pathspecs', ...args], { cwd, env: environment(options.readOnly === true), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, ['--literal-pathspecs', ...args], { cwd, env: { ...environment(options.readOnly === true), ...options.env }, stdio: ['pipe', 'pipe', 'pipe'] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;

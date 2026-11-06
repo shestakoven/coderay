@@ -299,6 +299,8 @@ try {
     indexed: () => new Set(indexer?.files().map((file) => file.path) ?? []),
     edges: () => snapshot?.fileEdges ?? [],
     indexReady: () => snapshot !== undefined,
+    // Cards start only on a client's request, once the runtime below exists.
+    shadow: () => rt.shadow(),
   });
   // The board the clients were last sent; it names the cards whose terminals belong to the board.
   let board = boards.view();

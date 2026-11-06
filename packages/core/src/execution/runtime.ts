@@ -64,6 +64,8 @@ export interface ExecutionRuntime {
   diff: DiffService;
   history: HistoryService;
   baselines: Baselines;
+  /** The shadow repository once start() opened it; rejected with the reason it could not be opened. */
+  shadow(): Promise<ShadowRepo>;
   start(): Promise<void>;
   attach(session: AgentSession): void;
   close(): Promise<void>;
@@ -88,6 +90,14 @@ export function createExecutionRuntime(o: ExecutionRuntimeOptions): ExecutionRun
       return typeof value === 'function' ? value.bind(opened) : value;
     },
   });
+  let shadowOpened!: (repo: ShadowRepo) => void;
+  let shadowFailed!: (error: unknown) => void;
+  const shadowReady = new Promise<ShadowRepo>((resolve, reject) => {
+    shadowOpened = resolve;
+    shadowFailed = reject;
+  });
+  // Nobody may be waiting when the open fails: whoever asks later gets the reason.
+  shadowReady.catch(() => undefined);
   const sessionId = (): string | null => session?.sessionId() ?? null;
   const attached = (): AgentSession => {
     if (!session) throw new Error('no agent session is attached');
@@ -374,6 +384,7 @@ export function createExecutionRuntime(o: ExecutionRuntimeOptions): ExecutionRun
       if (closing) return;
       lastScanWall = Date.now();
       opened = await ShadowRepo.open(o.shadowDir);
+      shadowOpened(opened);
       // Its blobs are put back by hashing every file again.
       if (opened.fresh) scanCache.stats.clear();
       if (closing) return;
@@ -388,6 +399,7 @@ export function createExecutionRuntime(o: ExecutionRuntimeOptions): ExecutionRun
       });
       await watcher.start();
     } catch (error) {
+      shadowFailed(error);
       await watcher.stop();
       if (closing) return;
       failure = describe(error);
@@ -417,6 +429,7 @@ export function createExecutionRuntime(o: ExecutionRuntimeOptions): ExecutionRun
     diff,
     history,
     baselines,
+    shadow: () => shadowReady,
     unavailable: () => failure,
     agentBusy: () => busyReason(session, gate.plans.plans()),
     canLeave() {
@@ -490,6 +503,7 @@ export function createExecutionRuntime(o: ExecutionRuntimeOptions): ExecutionRun
         // The agent stops first, while its last writes are still watched and judged.
         await session?.close().catch((error) => console.error('execution: could not stop the agent', error));
         closing = true;
+        shadowFailed(new Error('CodeRay is closing.'));
         history.close();
         settle();
         await starting;

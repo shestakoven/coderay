@@ -82,7 +82,7 @@ function operationOf(gitDir: string): GitStatus['operation'] {
   return null;
 }
 
-async function diffOf(run: GitRun, tail: string[]): Promise<FileDiff> {
+export async function diffOf(run: GitRun, tail: string[]): Promise<FileDiff> {
   const flags = ['--no-color', '--no-ext-diff', '--no-textconv'];
   const read = { readOnly: true, okCodes: [1] };
   const [numstat] = (await run(['diff', ...flags, '--numstat', ...tail], read)).split('\n');
