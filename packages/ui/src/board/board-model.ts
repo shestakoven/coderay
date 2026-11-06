@@ -87,3 +87,23 @@ export function placeOf(board: BoardView, cardId: string): CardPlace | null {
   const at = locate(board, cardId);
   return at ? { columnId: board.columns[at.column]!.id, toIndex: at.index } : null;
 }
+
+/**
+ * The index on the board for a slot among the cards a filter shows: before the shown card at `shownIndex`, or right after the last shown one.
+ * Both lists are one column's cards without the card being moved.
+ */
+export function insertionIndex(allIds: readonly string[], shownIds: readonly string[], shownIndex: number): number {
+  const before = shownIds[shownIndex];
+  if (before !== undefined) return Math.max(0, allIds.indexOf(before));
+  const last = shownIds[shownIds.length - 1];
+  return last === undefined ? 0 : allIds.indexOf(last) + 1;
+}
+
+/** keyboardMove over the cards the filter shows, mapped back to a place on the whole board. */
+export function filteredMove(board: BoardView, filter: BoardFilter, cardId: string, key: ArrowKey): CardPlace | null {
+  const shown = filterCards(board, filter);
+  const place = keyboardMove(shown, cardId, key);
+  if (!place || filter === 'all') return place;
+  const without = (view: BoardView) => (view.columns.find((column) => column.id === place.columnId)?.cardIds ?? []).filter((id) => id !== cardId);
+  return { columnId: place.columnId, toIndex: insertionIndex(without(board), without(shown), place.toIndex) };
+}

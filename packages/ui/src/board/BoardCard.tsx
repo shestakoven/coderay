@@ -12,37 +12,34 @@ export interface DragLook {
   dy: number;
 }
 
-const engineLabel = (card: CardView): string => {
-  const engine = card.engine === 'shell' ? 'Terminal' : card.engine;
-  return card.model ? `${engine} · ${modelLabel(card.model)}` : engine;
-};
-
 const BranchIcon = () => (
   <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true">
     <circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4" />
   </svg>
 );
 
-export function BoardCard({ card, account, held, drag, focusToken, onKeyDown, onPointerDown, onClick }: {
+export function BoardCard({ card, account, held, drag, wantFocus, hintId, onKeyDown, onPointerDown, onClick }: {
   card: CardView;
   account: string | null;
   held: boolean;
   drag: DragLook | null;
-  /** Grows each time the board wants focus on this card; it focuses on a change and when it mounts with one, as after moving to another column. */
-  focusToken: number;
+  /** True for the one render after the board asked for focus on this card, including the render that mounts it in another column. */
+  wantFocus: boolean;
+  hintId: string;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
   onClick: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (focusToken > 0) ref.current?.focus();
-  }, [focusToken]);
+    if (wantFocus) ref.current?.focus();
+  });
 
   const chip = statusChip(card);
   const branch = card.workdir?.branch ?? null;
-  const meta = [<span key="engine">{engineLabel(card)}</span>];
-  if (account) meta.push(<span key="account" className="bcard-account">{account}</span>);
+  const meta = [<span key="engine">{card.engine === 'shell' ? 'Terminal' : card.engine}</span>];
+  if (card.model) meta.push(<span key="model">{modelLabel(card.model)}</span>);
+  if (account) meta.push(<span key="account" className="bcard-account" title={account}>{account}</span>);
   if (branch) meta.push(<span key="branch" className="bcard-branch" title={branch}><BranchIcon /><span className="bmono">{branch}</span></span>);
 
   const style: CSSProperties | undefined = drag
@@ -59,6 +56,7 @@ export function BoardCard({ card, account, held, drag, focusToken, onKeyDown, on
       role="button"
       tabIndex={0}
       aria-roledescription="session card"
+      aria-describedby={hintId}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onClick={onClick}

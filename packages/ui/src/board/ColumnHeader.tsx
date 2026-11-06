@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { MAX_COLUMN_NAME, type BoardClientMessage, type BoardColumn } from '@ide/protocol';
 import { useDismiss } from '../project/use-dismiss';
 
 export type ColumnTone = 'needs-you' | 'working' | 'idle';
+
+/** How a name field closed: by a key, which keeps focus in the header, or by focus leaving it, which must not pull focus back. */
+type Via = 'key' | 'blur';
 
 export const PlusIcon = () => (
   <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
 );
 
 /** A name field that saves on Enter or blur and cancels on Escape; an empty name cancels. */
-function NameInput({ initial, label, onSave, onCancel }: { initial: string; label: string; onSave: (name: string) => void; onCancel: () => void }) {
+function NameInput({ initial, label, onSave, onCancel }: { initial: string; label: string; onSave: (name: string, via: Via) => void; onCancel: (via: Via) => void }) {
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -17,19 +20,19 @@ function NameInput({ initial, label, onSave, onCancel }: { initial: string; labe
     ref.current?.focus();
     ref.current?.select();
   }, []);
-  const finish = (save: boolean, text: string) => {
+  const finish = (save: boolean, text: string, via: Via) => {
     if (done.current) return;
     done.current = true;
     const name = text.trim();
-    if (save && name !== '') onSave(name);
-    else onCancel();
+    if (save && name !== '') onSave(name, via);
+    else onCancel(via);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      finish(event.key === 'Enter', event.currentTarget.value);
+      finish(event.key === 'Enter', event.currentTarget.value, 'key');
     }
   };
   return (
@@ -42,7 +45,7 @@ function NameInput({ initial, label, onSave, onCancel }: { initial: string; labe
       spellCheck={false}
       onChange={(event) => setValue(event.currentTarget.value)}
       onKeyDown={onKeyDown}
-      onBlur={(event) => finish(true, event.currentTarget.value)}
+      onBlur={(event) => finish(true, event.currentTarget.value, 'blur')}
     />
   );
 }
@@ -91,19 +94,25 @@ function ColumnMenu({ name, first, last, only, onRename, onMove, onDelete, onClo
   );
 }
 
-export function ColumnHeader({ column, index, count, tone, columns, send }: {
+export function ColumnHeader({ column, index, count, tone, columns, focusName, hintId, send, onDelete }: {
   column: BoardColumn;
   index: number;
   count: number;
   tone: ColumnTone;
   columns: number;
+  /** True for the one render after the board asked for focus on this column's name, as after deleting the column next to it. */
+  focusName: boolean;
+  hintId: string;
   send: (message: BoardClientMessage) => void;
+  onDelete: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const refocus = useRef(false);
+  // The index a Move left or right left from: once the column has moved, focus goes back to its menu button, which the move took away.
+  const movedFrom = useRef<number | null>(null);
 
   useEffect(() => {
     if (editing || !refocus.current) return;
@@ -111,13 +120,21 @@ export function ColumnHeader({ column, index, count, tone, columns, send }: {
     title.current?.focus();
   }, [editing]);
 
+  useLayoutEffect(() => {
+    if (focusName) title.current?.focus();
+    if (movedFrom.current !== null && movedFrom.current !== index) {
+      movedFrom.current = null;
+      trigger.current?.focus();
+    }
+  });
+
   const closeMenu = useCallback((reason: 'escape' | 'outside' | 'pick') => {
     setMenu(false);
-    if (reason === 'escape') trigger.current?.focus();
+    if (reason !== 'outside') trigger.current?.focus();
   }, []);
 
-  const stopEditing = () => {
-    refocus.current = true;
+  const stopEditing = (via: Via) => {
+    refocus.current = via === 'key';
     setEditing(false);
   };
 
@@ -134,14 +151,14 @@ export function ColumnHeader({ column, index, count, tone, columns, send }: {
         <NameInput
           initial={column.name}
           label="Column name"
-          onSave={(name) => {
+          onSave={(name, via) => {
             if (name !== column.name) send({ type: 'board.column.rename', columnId: column.id, name });
-            stopEditing();
+            stopEditing(via);
           }}
           onCancel={stopEditing}
         />
       ) : (
-        <h2 ref={title} className="bcol-name" tabIndex={0} title="Double-click to rename" onDoubleClick={() => setEditing(true)} onKeyDown={onTitleKey}>
+        <h2 ref={title} className="bcol-name" tabIndex={0} title="Double-click to rename" aria-describedby={hintId} onDoubleClick={() => setEditing(true)} onKeyDown={onTitleKey}>
           {column.name}
         </h2>
       )}
@@ -166,8 +183,11 @@ export function ColumnHeader({ column, index, count, tone, columns, send }: {
             last={index === columns - 1}
             only={columns === 1}
             onRename={() => setEditing(true)}
-            onMove={(step) => send({ type: 'board.column.move', columnId: column.id, toIndex: index + step })}
-            onDelete={() => send({ type: 'board.column.delete', columnId: column.id })}
+            onMove={(step) => {
+              movedFrom.current = index;
+              send({ type: 'board.column.move', columnId: column.id, toIndex: index + step });
+            }}
+            onDelete={onDelete}
             onClose={closeMenu}
           />
         )}
@@ -178,23 +198,34 @@ export function ColumnHeader({ column, index, count, tone, columns, send }: {
 
 export function AddColumn({ send }: { send: (message: BoardClientMessage) => void }) {
   const [adding, setAdding] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (adding || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [adding]);
+  const stop = (via: Via) => {
+    refocus.current = via === 'key';
+    setAdding(false);
+  };
   if (adding) {
     return (
       <div className="badd-col editing">
         <NameInput
           initial=""
           label="New column name"
-          onSave={(name) => {
+          onSave={(name, via) => {
             send({ type: 'board.column.add', name });
-            setAdding(false);
+            stop(via);
           }}
-          onCancel={() => setAdding(false)}
+          onCancel={stop}
         />
       </div>
     );
   }
   return (
-    <button type="button" className="bghost badd-col" onClick={() => setAdding(true)}>
+    <button ref={button} type="button" className="bghost badd-col" onClick={() => setAdding(true)}>
       <PlusIcon />
       Add column
     </button>
