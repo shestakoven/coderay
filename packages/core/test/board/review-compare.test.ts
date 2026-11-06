@@ -45,10 +45,10 @@ describe('compareReview', () => {
       view('assets/logo.png', 'off-plan', { op: '+', added: 0, binary: true }),
       view('src/off.ts', 'off-plan', { added: 3, removed: 3 }),
       view('src/quiet.ts', 'unreported', { added: 2 }),
-      expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0, binary: false, tooLarge: false, alsoChangedBy: null }),
       view('src/alpha.ts', 'as-planned', { added: 5, removed: 2 }),
       view('src/beta.ts', 'as-planned', { added: 0, tooLarge: true }),
       view('src/fresh.ts', 'as-planned', { op: '+', added: 10 }),
+      expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0, binary: false, tooLarge: false, alsoChangedBy: null }),
       view('src/skipped.ts', 'not-changed', { added: 0, removed: 0 }),
     ]);
   });
@@ -61,8 +61,8 @@ describe('compareReview', () => {
 
     expect(result).toEqual([
       view('src/stray.ts', 'unreported', { op: '+', added: 2 }),
-      expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0 }),
       view('src/mine.ts', 'no-plan', { added: 4, removed: 1 }),
+      expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0 }),
     ]);
   });
 

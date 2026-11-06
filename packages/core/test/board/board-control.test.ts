@@ -61,10 +61,15 @@ interface Harness {
   changes: string[];
   columnId: string;
   root: string;
+  home: string;
+  shadowRepo: ShadowRepo | null;
 }
 
 interface SetupOptions {
   root?: string;
+  // Handed over to start the same core again over the files it left.
+  home?: string;
+  shadowRepo?: ShadowRepo;
   ready?: boolean;
   ids?: 'counted' | 'random';
   git?: (cwd: string) => GitRun;
@@ -75,8 +80,8 @@ interface SetupOptions {
 
 async function setup(options: SetupOptions = {}): Promise<Harness> {
   const root = options.root ?? (await makeRepo(FILES));
-  const home = tempDir('ide-board-control-home-');
-  const shadow = options.shadow ? await ShadowRepo.open(tempDir('ide-board-control-shadow-')) : null;
+  const home = options.home ?? tempDir('ide-board-control-home-');
+  const shadow = options.shadowRepo ?? (options.shadow ? await ShadowRepo.open(tempDir('ide-board-control-shadow-')) : null);
   const input = vi.fn<(id: string, data: string) => void>();
   const terminals = { open: vi.fn(), input, close: vi.fn(async () => {}) } as unknown as TerminalService;
   const board = new BoardStore({ path: join(home, 'board.json') });
@@ -99,7 +104,7 @@ async function setup(options: SetupOptions = {}): Promise<Harness> {
   });
   const changes: string[] = [];
   control.onChange((cardId) => changes.push(cardId));
-  return { sessions, control, store, input, index, clock, changes, columnId: board.read().columns[0]!.id, root };
+  return { sessions, control, store, input, index, clock, changes, columnId: board.read().columns[0]!.id, root, home, shadowRepo: shadow };
 }
 
 async function settle(): Promise<void> {
@@ -839,6 +844,39 @@ function countingGit() {
   };
 }
 
+// A git whose first `diff --name-status` returns its answer only after `release()`: the file list it read is out of date by then.
+function gatedGit() {
+  const state = { armed: false, held: false, inFlight: 0, open: Promise.resolve(), release: () => {} };
+  return {
+    git: (cwd: string): GitRun => {
+      const run = createRun(cwd);
+      return async (args, options) => {
+        state.inFlight += 1;
+        try {
+          const out = await run(args, options);
+          if (state.armed && args.includes('--name-status')) {
+            state.armed = false;
+            state.held = true;
+            await state.open;
+          }
+          return out;
+        } finally {
+          state.inFlight -= 1;
+        }
+      };
+    },
+    hold(): void {
+      state.armed = true;
+      state.open = new Promise<void>((resolve) => {
+        state.release = resolve;
+      });
+    },
+    release: (): void => state.release(),
+    held: (): boolean => state.held,
+    inFlight: (): number => state.inFlight,
+  };
+}
+
 describe('BoardControl reviews', () => {
   it('a review is checked against the span and the plan', async () => {
     const h = await setup({ shadow: true });
@@ -860,9 +898,9 @@ describe('BoardControl reviews', () => {
       files: [
         view('src/policy/policy.ts', 'off-plan', '~', 1, 1),
         view('notes.txt', 'unreported', '+', 1, 0),
-        expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0, binary: false, tooLarge: false, alsoChangedBy: null }),
         view('src/a.ts', 'as-planned', '~', 2, 1),
         view('src/c.ts', 'as-planned', '+', 3, 0),
+        expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0, binary: false, tooLarge: false, alsoChangedBy: null }),
         view('src/b.ts', 'not-changed', '~', 0, 0),
       ],
     });
@@ -1016,7 +1054,7 @@ describe('BoardControl reviews', () => {
   it('ask why types the prepared question', async () => {
     const h = await setup({ shadow: true });
     const { id, review } = await askable(h);
-    expect(review.files.map((file) => [file.path, file.kind])).toEqual([['notes.txt', 'unreported'], ['src/ghost.ts', 'reported-unchanged'], ['src/a.ts', 'no-plan']]);
+    expect(review.files.map((file) => [file.path, file.kind])).toEqual([['notes.txt', 'unreported'], ['src/a.ts', 'no-plan'], ['src/ghost.ts', 'reported-unchanged']]);
 
     respond(h, id, { kind: 'ask-why', path: 'notes.txt' }, review);
     await vi.advanceTimersByTimeAsync(100);
@@ -1211,6 +1249,98 @@ describe('BoardControl reviews', () => {
     expect(files.slice(0, 2).map((file) => [file.path, file.kind])).toEqual([['gen/f500.ts', 'unreported'], ['gen/f501.ts', 'unreported']]);
     expect(files.at(-1)!.path).toBe('gen/f497.ts');
     expect(h.control.control(id).filesChanged).toBe(502);
+  });
+
+  it('a review closed by a restart ends there, so a later change of another card is not dropped', async () => {
+    const h = await setup({ shadow: true });
+    const first = await startSpanned(h, 'claude');
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await show(h, first, ['src/a.ts']);
+    await send(h, first, 'turn-end');
+    h.clock.now = 2_000;
+    await restart(h, first);
+    expect(h.control.pending(first)).toBe(false);
+    h.clock.now = 3_000;
+    const second = await startSpanned(h, 'codex');
+    await put(h.root, { 'src/a.ts': `${A_EDITED}export const again = 3;\n` });
+
+    await show(h, second, []);
+
+    expect(reviewOf(h, second).files).toEqual([view('src/a.ts', 'unreported', '~', 1, 0)]);
+  });
+
+  it('the diff of an accepted review still reads from the spans it was counted against after a core restart', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await show(h, id, ['src/a.ts']);
+    await send(h, id, 'turn-end');
+    h.clock.now = 8_000;
+    respond(h, id, ACCEPT);
+    await vi.waitFor(() => expect(spanStart(h, id)).toBe(8_000), { timeout: 5000 });
+
+    const again = await setup({ root: h.root, home: h.home, shadowRepo: h.shadowRepo! });
+
+    expect(reviewOf(again, id)).toMatchObject({ status: 'accepted' });
+    expect(await again.control.diff(id, 'src/a.ts')).toMatchObject({ added: 2, removed: 1 });
+  });
+
+  it('a slow earlier count does not overwrite a newer one', async () => {
+    const gate = gatedGit();
+    const h = await setup({ shadow: true, git: gate.git });
+    const id = await startSpanned(h);
+    const filesChanged = (): number | null => h.control.control(id).filesChanged;
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    gate.hold();
+    await send(h, id, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(gate.held()).toBe(true), { timeout: 5000 });
+    await put(h.root, { 'src/b.ts': B_EDITED });
+    await send(h, id, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(filesChanged()).toBe(2), { timeout: 5000 });
+
+    gate.release();
+    await vi.waitFor(() => expect(gate.inFlight()).toBe(0), { timeout: 5000 });
+    await settle();
+
+    expect(filesChanged()).toBe(2);
+  });
+
+  it('a review starts at the span its files were counted against, even when a span job ends meanwhile', async () => {
+    const gate = gatedGit();
+    const h = await setup({ shadow: true, git: gate.git });
+    const id = await startSpanned(h);
+    await propose(h, id, { ...REVIEWED_PLAN, parts: [REVIEWED_PLAN.parts[0]!] });
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    gate.hold();
+    const showing = show(h, id, ['src/a.ts']);
+    await vi.waitFor(() => expect(gate.held()).toBe(true), { timeout: 5000 });
+    h.clock.now = 5_000;
+    await send(h, id, 'prompt', { prompt: 'Go ahead' });
+    await vi.waitFor(() => expect(spanStart(h, id)).toBe(5_000), { timeout: 5000 });
+
+    gate.release();
+    await showing;
+
+    expect(reviewOf(h, id).files.map((file) => file.path)).toEqual(['src/a.ts']);
+    expect(reviewOf(h, id).spanFrom).toBe(1_000);
+  });
+
+  it('real changes keep their place in the list when the agent reports many unchanged paths', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED, 'src/b.ts': B_EDITED, 'src/policy/policy.ts': POLICY_EDITED, 'notes.txt': lines('todo'), 'other.txt': lines('more') });
+    const real = ['src/a.ts', 'src/b.ts', 'src/policy/policy.ts'];
+    const ghosts = Array.from({ length: 497 }, (_, i) => `gen/ghost${String(i).padStart(3, '0')}.ts`);
+
+    await show(h, id, [...real, ...ghosts]);
+
+    const { files } = reviewOf(h, id);
+    expect(files).toHaveLength(500);
+    expect(files.filter((file) => file.kind === 'unreported').map((file) => file.path)).toEqual(['notes.txt', 'other.txt']);
+    expect(files.filter((file) => file.kind === 'no-plan').map((file) => file.path).sort()).toEqual([...real].sort());
+    expect(h.control.control(id).filesChanged).toBe(5);
   });
 
   it('a gitless project gets an empty gitless review', async () => {

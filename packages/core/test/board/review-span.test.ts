@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FileDiff } from '@ide/protocol';
@@ -340,6 +340,25 @@ describe('review span', () => {
       hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, lines: [{ op: 'add', text: 'n1' }, { op: 'add', text: 'n2' }] }],
     });
     expect(await tree.diff(base, 'src/same.ts')).toEqual({ binary: false, truncated: false, missing: false, added: 0, removed: 0, hunks: [] });
+  });
+
+  it('a file dirty at the start whose folder became a link to a place outside is not read through the link', async () => {
+    const root = await makeRepo({ 'lib/a.ts': lines('one', 'two'), 'keep.ts': lines('k') });
+    const shadow = await shadowRepo();
+    const tree = treeAt(root, shadow);
+    await put(root, { 'lib/a.ts': lines('one', 'two', 'three') });
+    const base = await tree.start();
+    const outside = tempDir('span-outside-');
+    await put(outside, { 'a.ts': numbered(7, 'TOPSECRET') });
+    await rm(join(root, 'lib'), { recursive: true });
+    await symlink(outside, join(root, 'lib'));
+
+    const entries = await tree.raw(base);
+    const diff = await tree.diff(base, 'lib/a.ts');
+
+    expect(entries.find((entry) => entry.path === 'lib/a.ts')?.added ?? 0).toBe(0);
+    expect(JSON.stringify(diff)).not.toContain('TOPSECRET');
+    expect((await shadow.diff(null, hashOf(outside, 'a.ts'))).missing).toBe(true);
   });
 
   it('a binary file is flagged with no line counts', async () => {

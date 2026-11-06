@@ -302,7 +302,7 @@ describe('BoardControl spans', () => {
     expect(await changed(h, id)).toEqual([file('src/c.ts', '~', 1, 1)]);
   });
 
-  it('an approval is not typed once the agent got busy while its span was taken', async () => {
+  it('a prompt typed by hand while an approval waits for its span answers the plan instead of the approval', async () => {
     const h = await rig();
     const id = await startCard(h);
     await planPending(h, id);
@@ -316,7 +316,8 @@ describe('BoardControl spans', () => {
     await settle();
 
     expect(typed).toEqual([]);
-    expect(h.control.control(id).plan).toMatchObject({ id: plan.id, status: 'pending', decidedAt: null });
+    expect(h.control.control(id).plan).toMatchObject({ id: plan.id, status: 'answered', decidedAt: expect.any(Number) });
+    expect(h.control.pending(id)).toBe(false);
   });
 
   it('a file changed in two spans reports the span that counted it', async () => {

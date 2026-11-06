@@ -337,7 +337,7 @@ describe('unparsedResult', () => {
     const card = { cardId: 7 };
 
     expect(result({ type: 'board.review.answer', requestId: 'req-1', ...card, reviewId: 'x', answer: { kind: 'accept' } }))
-      .toEqual({ type: 'board.control.result', requestId: 'req-1', error: unreadable });
+      .toEqual({ type: 'board.control.result', requestId: 'req-1', error: 'That answer could not be read.' });
     expect(result({ type: 'board.review.refresh', requestId: 'req-2', ...card }))
       .toEqual({ type: 'board.control.result', requestId: 'req-2', error: unreadable });
     expect(result({ type: 'board.review.diff', requestId: 'req-3', ...card, path: 'src/a.ts' }))
