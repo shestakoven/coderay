@@ -242,6 +242,23 @@ describe('BoardControl spans', () => {
     ]);
   });
 
+  it('a span whose workdir is gone is skipped and its merged files show in the root span', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    const tree = newWorktree(h.root, ['-b', 'feature']);
+    await moveTo(h, id, tree);
+    await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 3;\n", 'src/new.ts': 'one\ntwo\n' });
+    sh(tree, 'add', '-A');
+    sh(tree, 'commit', '-q', '-m', 'work in the worktree');
+    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
+
+    sh(h.root, 'merge', '--no-ff', '-q', '-m', 'merge feature', 'feature');
+    sh(h.root, 'worktree', 'remove', tree);
+
+    expect(Object.keys(spansOf(h, id))).toHaveLength(2);
+    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/new.ts', '+', 2, 0)]);
+  });
+
   it('a worktree that already existed takes its own head and dirty files at first sight', async () => {
     const root = await makeRepo(FILES);
     const tree = newWorktree(root, ['-b', 'feature']);
