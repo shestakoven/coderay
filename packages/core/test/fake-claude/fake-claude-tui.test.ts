@@ -95,6 +95,26 @@ function recordingHooks() {
   return { settingsPath, payloads, names: () => payloads().map((payload) => payload.hook_event_name) };
 }
 
+// One /ask turn: what had run while the question was open, and what had run and been told once `answer` was typed.
+async function answerQuestion(answer: string) {
+  const hooks = recordingHooks();
+  const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);
+  await fake.until('the fake is ready', () => fake.screen().includes('FAKE CLAUDE INTERACTIVE'));
+  fake.type('/ask\r');
+  await fake.until('the question on the screen', () => fake.screen().includes('Allow Bash? (y/n)'));
+  await fake.until('the Notification hook has run', () => hooks.names().includes('Notification'));
+  const whileAsking = hooks.names();
+  const notification = hooks.payloads()[1];
+
+  fake.type(`${answer}\r`);
+  await fake.until('the turn has ended', () => {
+    const afterQuestion = fake.screen().slice(fake.screen().indexOf('Allow Bash? (y/n)'));
+    return hooks.names().includes('Stop') && afterQuestion.endsWith('> ');
+  });
+  const stop = hooks.payloads().find((payload) => payload.hook_event_name === 'Stop');
+  return { whileAsking, notification, finished: hooks.names(), stopMessage: stop?.last_assistant_message };
+}
+
 describe('the interactive fake claude', () => {
   it('connects to the mcp config and proposes a plan', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -112,18 +132,31 @@ describe('the interactive fake claude', () => {
   });
 
   it('a permission question fires the notification hook', async () => {
+    const allowed = await answerQuestion('y');
+    const denied = await answerQuestion('n');
+
+    expect(allowed.whileAsking).toEqual(['UserPromptSubmit', 'Notification']);
+    expect(allowed.notification).toMatchObject({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 'tui-session' });
+    expect(allowed.finished).toEqual(['UserPromptSubmit', 'Notification', 'Stop']);
+    expect(denied.finished).toEqual(['UserPromptSubmit', 'Notification', 'Stop']);
+    // A Stop given before the answer could not tell the two apart.
+    expect(allowed.stopMessage).not.toBe(denied.stopMessage);
+  });
+
+  it('accepts a bracketed paste and echoes it as the typed message', async () => {
     const hooks = recordingHooks();
     const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);
     await fake.until('the fake is ready', () => fake.screen().includes('FAKE CLAUDE INTERACTIVE'));
+    const message = 'rename the helper\nand fix its callers';
 
-    fake.type('/ask\r');
-    await fake.until('the question on the screen', () => fake.screen().includes('Allow Bash? (y/n)'));
-    await fake.until('the Notification hook has run', () => hooks.names().includes('Notification'));
-    expect(hooks.names()).toEqual(['UserPromptSubmit', 'Notification']);
-    expect(hooks.payloads()[1]).toMatchObject({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 'tui-session' });
-
-    fake.type('y\r');
+    fake.type('\x1b[200~rename the ');
+    await fake.until('the first part of the paste on the screen', () => fake.screen().includes('> rename the '));
+    fake.type('helper\nand fix its callers\x1b[201~');
+    await fake.until('the whole paste on the screen', () => fake.screen().includes('> rename the helper\r\nand fix its callers'));
+    fake.type('\r');
     await fake.until('the turn has ended', () => hooks.names().includes('Stop'));
-    expect(hooks.names()).toEqual(['UserPromptSubmit', 'Notification', 'Stop']);
+
+    expect(hooks.payloads()[0]).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt: message });
+    expect(hooks.payloads()[1]).toMatchObject({ hook_event_name: 'Stop', last_assistant_message: `fake answer to: ${message}` });
   });
 });
