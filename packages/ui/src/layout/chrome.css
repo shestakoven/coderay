@@ -1,7 +1,7 @@
 /* Window chrome: project tabs, menus, palette, toasts, panel tabs, status toggles. Loaded after styles.css. */
 :root {
   --chrome: var(--bg);
-  --tab-on: #141516;
+  --tab-on: var(--terminal);
   --hair: rgba(255, 255, 255, 0.08);
   --ghost: rgba(255, 255, 255, 0.055);
   --ghost-2: rgba(255, 255, 255, 0.1);
@@ -58,7 +58,7 @@
 .pbar-gear { position: relative; align-self: center; margin-left: 8px; width: 28px; height: 28px; border-radius: var(--r-1); display: grid; place-items: center; color: var(--muted); transition: background 0.12s, color 0.12s; }
 .pbar-branch { align-self: center; margin-left: 8px; }
 .pbar-gear:hover { background: var(--raised); color: var(--fg); }
-.pbar-gear b { position: absolute; top: 0; right: 0; min-width: 14px; height: 14px; border-radius: 7px; background: var(--warn); color: #1e1f22; font-size: calc(10px * var(--fs-scale, 1)); line-height: 14px; font-weight: 600; text-align: center; }
+.pbar-gear b { position: absolute; top: 0; right: 0; min-width: 14px; height: 14px; border-radius: 7px; background: var(--warn); color: var(--primary-fg); font-size: calc(10px * var(--fs-scale, 1)); line-height: 14px; font-weight: 600; text-align: center; }
 .pbar-title { align-self: center; font-weight: 600; color: var(--fg); }
 
 /* ---- project identity ---- */
@@ -97,7 +97,7 @@
 .ppal-in { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 18px; color: var(--muted); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06); }
 .ppal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: calc(15px * var(--fs-scale, 1)); }
 .ppal-in input::placeholder { color: #757a82; }
-.ppal-list { max-height: 392px; overflow: auto; padding: 6px; scrollbar-width: thin; scrollbar-color: #4a4d52 transparent; }
+.ppal-list { max-height: 392px; overflow: auto; padding: 6px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 .ppal-g { padding: 10px 10px 5px; color: var(--muted); font-size: var(--fs-xs); font-weight: 500; }
 .ppal-row { --ring: var(--surface); display: flex; align-items: center; gap: 11px; width: 100%; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: calc(13px * var(--fs-scale, 1)); text-align: left; }
 .ppal-row.sel { background: var(--selection); --ring: var(--selection); }
@@ -147,7 +147,7 @@
 .pbtn.primary kbd, .pbtn.danger kbd { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
 
 /* ---- tooltips ---- */
-.ptip { position: fixed; z-index: 1000; pointer-events: none; display: flex; align-items: center; gap: 4px; max-width: 320px; padding: 6px 10px; border-radius: 7px; background: #3d4045; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.07); font-size: var(--fs-sm); color: var(--fg); opacity: 0; transform: translateY(-2px); transition: opacity 0.09s, transform 0.09s; }
+.ptip { position: fixed; z-index: 1000; pointer-events: none; display: flex; align-items: center; gap: 4px; max-width: 320px; padding: 6px 10px; border-radius: 7px; background: var(--border-strong); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.07); font-size: var(--fs-sm); color: var(--fg); opacity: 0; transform: translateY(-2px); transition: opacity 0.09s, transform 0.09s; }
 .ptip.on { opacity: 1; transform: none; }
 .ptip > div:not(:last-child) { margin-right: 8px; }
 .ptip small { display: block; margin-top: 2px; color: #a9adb4; font-size: var(--fs-xs); white-space: pre-line; }

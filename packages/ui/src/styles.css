@@ -2,30 +2,57 @@
 
 :root {
   color-scheme: dark;
-  --font-ui: 'IBM Plex Sans', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
-  --r-1: 4px;
-  --r-2: 8px;
-  --bg: #1e1f22;
-  --canvas: #141414;
-  --surface: #2b2d30;
-  --raised: #393b40;
-  --border: #393b40;
-  --fg: #dfe1e5;
-  --muted: #868a91;
-  --accent: #3574f0;
-  --accent-hover: #548af7;
-  --selection: #2e436e;
-  --added: #73c991;
-  --modified: #e2c08d;
-  --warn: #f2c55c;
-  --error: #f75464;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --fs-caption: 11px; --fs-small: 12px; --fs-body: 13px; --fs-title: 14px; --fs-heading: 17px; --fs-term: 12.5px;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --radius-control: 6px; --radius-card: 10px;
+  --shadow-float: 0 8px 24px oklch(0 0 0 / 0.45);
+
+  --terminal: oklch(0.161 0.004 48);
+  --bg: oklch(0.180 0.004 48);
+  --sidebar: oklch(0.198 0.004 49);
+  --surface: oklch(0.215 0.004 49);
+  --raised: oklch(0.250 0.006 56);
+  --border: oklch(0.259 0.006 56);
+  --border-strong: oklch(0.333 0.009 53);
+  --fg: oklch(0.930 0.007 68);
+  --fg-2: oklch(0.823 0.009 68);
+  --muted: oklch(0.670 0.011 68);
+  --primary: var(--fg);
+  --primary-fg: oklch(0.188 0.005 68);
+
+  --needs-you: oklch(0.704 0.143 261);
+  --needs-you-text: oklch(0.820 0.083 264);
+  --working: oklch(0.757 0.110 149);
+  --working-text: oklch(0.820 0.084 150);
+  --off-plan: oklch(0.792 0.118 83);
+  --off-plan-text: oklch(0.848 0.091 85);
+  --missing: oklch(0.685 0.145 16);
+  --missing-text: oklch(0.786 0.096 14);
+  --tint: 13%;
+
+  --dur-fast: 120ms; --dur-normal: 180ms; --dur-pane: 220ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  --r-1: var(--radius-control);
+  --r-2: var(--radius-card);
+  --canvas: var(--terminal);
+  --accent: var(--needs-you);
+  --accent-hover: oklch(0.76 0.12 261);
+  --selection: color-mix(in oklch, var(--needs-you) 28%, var(--surface));
+  --added: var(--working);
+  --modified: var(--off-plan);
+  --warn: var(--off-plan);
+  --error: var(--missing);
   --panel: var(--surface);
   --line: var(--border);
   --text: var(--fg);
-  --ok: var(--added);
-  --plan: var(--accent);
-  --plan-soft: rgba(53, 116, 240, 0.16);
+  --ok: var(--working);
+  --plan: var(--needs-you);
+  --plan-soft: color-mix(in oklch, var(--needs-you) 16%, transparent);
   font-family: var(--font-ui);
   font-size: calc(13px * var(--fs-scale, 1));
 }
@@ -222,7 +249,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .oop-popover { width: 380px; background: var(--surface); border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; font-size: calc(12px * var(--fs-scale, 1)); display: flex; flex-direction: column; gap: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6); color: var(--text); font-family: ui-sans-serif, system-ui, sans-serif; }
 .oop-head code { word-break: break-all; }
-.oop-tag { background: var(--warn); color: #1e1f22; border-radius: 3px; padding: 0 5px; font-weight: 700; font-size: calc(11px * var(--fs-scale, 1)); }
+.oop-tag { background: var(--warn); color: var(--primary-fg); border-radius: 3px; padding: 0 5px; font-weight: 700; font-size: calc(11px * var(--fs-scale, 1)); }
 .oop-diff { margin: 0; background: var(--bg); border-radius: 5px; padding: 5px 7px; font-size: calc(11px * var(--fs-scale, 1)); max-height: 200px; overflow: auto; }
 .oop-diff .del { color: var(--error); }
 .oop-diff .add { color: var(--ok); }
@@ -301,7 +328,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .activity button:hover { background: var(--raised); color: var(--fg); }
 .activity button.on { background: var(--selection); color: var(--fg); }
 .activity-gap { flex: 1; }
-.with-badge b { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; border-radius: 7px; background: var(--warn); color: #1e1f22; font-size: calc(10px * var(--fs-scale, 1)); line-height: 14px; }
+.with-badge b { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; border-radius: 7px; background: var(--warn); color: var(--primary-fg); font-size: calc(10px * var(--fs-scale, 1)); line-height: 14px; }
 .seg { display: flex; gap: 2px; margin: 8px 10px; padding: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; flex: none; }
 .seg button { flex: 1; border: 0; background: none; color: var(--muted); padding: 3px 8px; border-radius: var(--r-1); font: inherit; }
 .seg button.on { background: var(--raised); color: var(--fg); }
