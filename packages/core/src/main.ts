@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  AGENT_TERMINAL_ID, ENGINE_NAMES, parseModelId, type BackgroundAiStatus, type ChatPick, type ClientMessage,
+  AGENT_TERMINAL_ID, ENGINE_NAMES, parseModelId, type BackgroundAiStatus, type BoardClientMessage, type ChatPick, type ClientMessage,
   type EngineAccountsView, type EngineId, type EngineStatus, type MapSnapshot, type ModelInfo, type ServerMessage,
 } from '@ide/protocol';
 import { AccountLogin } from './accounts/account-login';
@@ -17,6 +17,10 @@ import { codexCommand } from './agent/codex/command';
 import { opencodeCommand } from './agent/opencode/command';
 import { hideSecrets } from './agent/codex/secrets';
 import type { Engine } from './agent/engines/registry';
+import { boardEventRoute } from './board/board-event-route';
+import { BoardSessions } from './board/board-sessions';
+import { BoardStore } from './board/board-store';
+import { LaunchSettingsStore } from './board/launch-settings';
 import { createExecutionRuntime } from './execution/runtime';
 import { GitService } from './git/git-service';
 import { computeFileEdges, unresolvedImports } from './graph/edges';
@@ -225,8 +229,15 @@ recent.add(root);
 try {
   const store = openStore(projectDir(home, root));
   const policy = new PolicyStore({ home, root });
-  const terminals = new TerminalService({ root });
+  const shell = process.env.SHELL ?? '/bin/zsh';
+  const terminals = new TerminalService({ root, shell });
+  const boardStore = new BoardStore({ path: join(projectDir(home, root), 'board.json') });
+  const launchSettings = new LaunchSettingsStore({ home, root });
   let server: RunningServer | undefined;
+  const listeningPort = (): number => {
+    if (!server) throw new Error('CodeRay core is not listening yet');
+    return server.port;
+  };
   let snapshot: MapSnapshot | undefined;
   let session: AgentSession | undefined;
   let indexer: Indexer | undefined;
@@ -241,6 +252,30 @@ try {
     ...(opencodeAccounts ? { opencode: opencodeAccounts } : {}),
   };
   const accounts = accountStores.claude!;
+  const boardSecret = randomBytes(24).toString('base64url');
+  const boards = new BoardSessions({
+    root,
+    store: boardStore,
+    settings: launchSettings,
+    terminals,
+    accounts: accountStores,
+    commands: { claude: { command: values.claude, args: [] }, ...(codex ? { codex } : {}), ...(opencode ? { opencode } : {}), shell },
+    runDir: runDir(home),
+    // Read when a card starts, which only a client of the listening server can ask for.
+    hookTarget: { secret: boardSecret, get url() { return `http://127.0.0.1:${listeningPort()}/board-event`; } },
+  });
+  // The board the clients were last sent; it names the cards whose terminals belong to the board.
+  let board = boards.view();
+  const publishBoard = (view = boards.view()): void => {
+    board = view;
+    server?.broadcast({ type: 'board.snapshot', board: view });
+  };
+  boards.onChange(publishBoard);
+  const isCard = (id: string): boolean => Object.hasOwn(board.cards, id);
+  terminals.onMessage((message) => {
+    if (message.type === 'terminal.output') boards.output(message.id);
+    else if (message.type === 'terminal.exit') boards.exited(message.id);
+  });
   const login = new AccountLogin({
     engines: {
       claude: { store: accounts, flow: claudeLogin(values.claude) },
@@ -277,10 +312,7 @@ try {
     search: values['no-agent-search']
       ? undefined
       : async (query, limit) => (mapService ? mapService.search(query, limit) : { ok: false, error: 'The project map is not ready yet.' }),
-    port: () => {
-      if (!server) throw new Error('CodeRay core is not listening yet');
-      return server.port;
-    },
+    port: listeningPort,
     shadowDir: join(projectDir(home, root), 'shadow.git'),
     provider: models,
     files: () => indexer?.files() ?? [],
@@ -535,6 +567,57 @@ try {
   if (models.choice().mode === 'off' && models.onboarded()) models.refresh();
   else refreshEngines();
 
+  const handleBoard = async (message: BoardClientMessage, reply: Reply): Promise<void> => {
+    try {
+      switch (message.type) {
+        case 'board.session.new': {
+          const { requestId, columnId, engine, accountId, model, cols, rows } = message;
+          const cardId = await boards.start(columnId, { engine, accountId, model }, cols, rows);
+          reply({ type: 'board.session.started', requestId, cardId });
+          return;
+        }
+        case 'board.session.resume':
+          await boards.resume(message.cardId, message.cols, message.rows);
+          reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
+          return;
+        case 'board.session.stop':
+          await boards.stop(message.cardId);
+          return;
+        case 'board.card.delete':
+          await boards.deleteCard(message.cardId);
+          return;
+        case 'board.card.seen':
+          boards.seen(message.cardId);
+          return;
+        case 'launch.settings.save':
+          launchSettings.save(message.level, message.settings);
+          server?.broadcast({ type: 'launch.settings', view: launchSettings.view() });
+          return;
+        case 'board.column.add':
+          boardStore.addColumn(message.name);
+          break;
+        case 'board.column.rename':
+          boardStore.renameColumn(message.columnId, message.name);
+          break;
+        case 'board.column.move':
+          boardStore.moveColumn(message.columnId, message.toIndex);
+          break;
+        case 'board.column.delete':
+          boardStore.deleteColumn(message.columnId);
+          break;
+        case 'board.card.move':
+          boardStore.moveCard(message.cardId, message.columnId, message.toIndex);
+          break;
+        case 'board.card.rename':
+          boardStore.updateCard(message.cardId, { title: message.title, titleSource: 'owner' });
+          break;
+      }
+      publishBoard();
+    } catch (error) {
+      reply({ type: 'board.error', requestId: 'requestId' in message ? message.requestId : null, message: (error as Error).message });
+    }
+  };
+
   const handle = async (message: ClientMessage, reply: Reply): Promise<void> => {
     switch (message.type) {
       case 'chat.send':
@@ -612,6 +695,8 @@ try {
         await answerProviders(message, profiles, reply);
         return;
       case 'terminal.open':
+        // A card's terminal opens and closes with its session: board.session.resume, board.session.stop, board.card.delete.
+        if (isCard(message.id)) return;
         if (message.kind === 'agent') {
           await watching;
           const launch = await agent.terminalLaunch();
@@ -628,18 +713,34 @@ try {
         return;
       case 'terminal.input':
         if (message.id === AGENT_TERMINAL_ID) agent.terminalTyped(message.data);
-        terminals.input(message.id, message.data);
+        if (isCard(message.id)) boards.input(message.id, message.data);
+        else terminals.input(message.id, message.data);
         return;
       case 'terminal.resize':
         terminals.resize(message.id, message.cols, message.rows);
         return;
       case 'terminal.close':
+        if (isCard(message.id)) return;
         if (message.id !== AGENT_TERMINAL_ID) {
           void terminals.close(message.id);
           return;
         }
         await terminals.close(message.id);
         agent.terminalClosed();
+        return;
+      case 'board.column.add':
+      case 'board.column.rename':
+      case 'board.column.move':
+      case 'board.column.delete':
+      case 'board.card.move':
+      case 'board.card.rename':
+      case 'board.card.delete':
+      case 'board.card.seen':
+      case 'board.session.new':
+      case 'board.session.resume':
+      case 'board.session.stop':
+      case 'launch.settings.save':
+        await handleBoard(message, reply);
         return;
       case 'fs.list':
         reply({ type: 'fs.list.result', requestId: message.requestId, ...listDirectories(message.path, homedir()) });
@@ -700,7 +801,7 @@ try {
     staticDir: values.ui ? resolve(values.ui) : undefined,
     allowedOrigins: values['allow-origin'],
     snapshot: () => snapshot ?? null,
-    routes: rt.gate.routes,
+    routes: [...rt.gate.routes, boardEventRoute({ secret: boardSecret, onEvent: (event) => boards.event(event) })],
     greeting: () => [
       { type: 'project.info', info: { root, name: projectName, home: homedir(), recent: recent.list() } },
       { type: 'map.progress', progress: progress.get() },
@@ -712,6 +813,8 @@ try {
       { type: 'history.snapshot', history: rt.history.snapshot() },
       ...gitGreeting(),
       { type: 'terminal.snapshot', terminals: terminals.snapshot() },
+      { type: 'board.snapshot', board: boards.view() },
+      { type: 'launch.settings', view: launchSettings.view() },
     ],
     onClientMessage: (message, reply) => {
       if (closing) {
@@ -758,6 +861,8 @@ try {
     // The agent, in the chat or in its terminal, stops before the watcher, so its last writes are still judged.
     await terminals.close(AGENT_TERMINAL_ID);
     agent.terminalClosed();
+    // Each card's stop waits for a resume still in flight, whose new process closeAll would miss.
+    const stoppingBoards = Promise.allSettled(Object.keys(boards.view().cards).map((cardId) => boards.stop(cardId)));
     const closingTerminals = terminals.closeAll();
     step = 'the agent and the watcher';
     await rt.close();
@@ -776,6 +881,7 @@ try {
     await indexer?.stop();
     step = 'the terminals';
     await closingTerminals;
+    await stoppingBoards;
     step = 'the server';
     await running.close();
     step = 'the successor';

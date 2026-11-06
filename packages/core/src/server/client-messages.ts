@@ -1,9 +1,10 @@
 import {
-  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CHAT_IMAGES, MAX_REVIEW_GRAPH_FILES, parseModelId,
-  type BackgroundAiChoice, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type LoginMethod, type Policy, type PromptAnswer,
+  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME,
+  MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type LoginMethod, type Policy, type PromptAnswer,
   type ReviewGraphFile, type WatchdogAnswer,
 } from '@ide/protocol';
 import { isAccountId } from '../accounts/account-store';
+import { parseLaunchSettings } from '../board/launch-settings';
 import { BLOB_ID } from '../images/blob-store';
 import { isRecord } from '../json';
 import { MAX_TERMINAL_INPUT, TERMINAL_ID } from '../terminal/terminal-service';
@@ -23,7 +24,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const {
     type, text, requestId, answer, level, name, entry, previousName, entryHash, fileHashes, policy, hashes, planId, version, promptId, eventId, path, before,
     after, revertId, changeIds, stepKey, confirm, id, ids, modelChoice, effort, cols, rows, kind, data, images, title, parent, url, code, paths, side, message, key, files,
-    engine, method, apiKey, providerID, choice, onboarded,
+    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings,
   } = value;
   switch (type) {
     case 'chat.send':
@@ -91,6 +92,22 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isBoundedString(id, MAX_ID_LENGTH) ? { type, id } : null;
     case 'hub.order':
       return Array.isArray(ids) && ids.length <= MAX_HUB_IDS && ids.every((item) => isBoundedString(item, MAX_ID_LENGTH)) ? { type, ids } : null;
+    case 'board.column.add':
+      return isBoundedString(name, MAX_COLUMN_NAME) ? { type, name } : null;
+    case 'board.column.rename':
+      return isBoardId(columnId) && isBoundedString(name, MAX_COLUMN_NAME) ? { type, columnId, name } : null;
+    case 'board.column.move':
+      return isBoardId(columnId) && isIndex(toIndex) ? { type, columnId, toIndex } : null;
+    case 'board.column.delete':
+      return isBoardId(columnId) ? { type, columnId } : null;
+    case 'board.card.move':
+      return isBoardId(cardId) && isBoardId(columnId) && isIndex(toIndex) ? { type, cardId, columnId, toIndex } : null;
+    case 'board.card.rename':
+      return isBoardId(cardId) && isBoundedString(title, MAX_CARD_TITLE) ? { type, cardId, title } : null;
+    case 'board.card.delete':
+    case 'board.card.seen':
+    case 'board.session.stop':
+      return isBoardId(cardId) ? { type, cardId } : null;
   }
   if (typeof requestId !== 'string') return null;
   switch (type) {
@@ -162,6 +179,17 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return typeof planId === 'string' && typeof stepKey === 'string' ? { type, requestId, planId, stepKey } : null;
     case 'step.rollback':
       return typeof planId === 'string' && typeof stepKey === 'string' && isConfirmList(confirm) ? { type, requestId, planId, stepKey, confirm } : null;
+    case 'board.session.new':
+      return isBoardId(columnId) && isCardEngine(engine) && (accountId === null || isAccountId(accountId)) && (model === null || isBoundedString(model, MAX_ID_LENGTH))
+        && isSize(cols) && isSize(rows)
+        ? { type, requestId, columnId, engine, accountId, model, cols, rows }
+        : null;
+    case 'board.session.resume':
+      return isBoardId(cardId) && isSize(cols) && isSize(rows) ? { type, requestId, cardId, cols, rows } : null;
+    case 'launch.settings.save': {
+      const parsed = parseLaunchSettings(settings);
+      return isLevel(level) && typeof parsed !== 'string' ? { type, requestId, level, settings: parsed } : null;
+    }
     case 'git.init':
     case 'git.branches':
       return { type, requestId };
@@ -265,6 +293,15 @@ const isInteger = (value: unknown): value is number => Number.isInteger(value);
 const isBoundedString = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
 
 const isTerminalId = (value: unknown): value is string => typeof value === 'string' && TERMINAL_ID.test(value);
+
+const isBoardId = (value: unknown): value is string => isBoundedString(value, MAX_ID_LENGTH);
+
+const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+const isSize = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+
+const CARD_ENGINES: readonly unknown[] = [...ENGINE_IDS, 'shell'];
+const isCardEngine = (value: unknown): value is CardEngine => CARD_ENGINES.includes(value);
 
 const isHashOrNull = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
