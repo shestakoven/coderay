@@ -2,16 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
+import { MAX_TYPED } from '@ide/protocol';
 import type { BoardView, CardEngine, CardRecord, CardStatus, EngineId } from '@ide/protocol';
 import { AccountStore } from '../../src/accounts/account-store';
 import { linkSharedConfig } from '../../src/accounts/shared-config';
 import { BoardSessions } from '../../src/board/board-sessions';
-import { BoardStore } from '../../src/board/board-store';
+import { BoardError, BoardStore } from '../../src/board/board-store';
 import type { CardCommands } from '../../src/board/card-launch';
 import type { BoardEvent, StatusSignal } from '../../src/board/card-status';
 import { LaunchSettingsStore } from '../../src/board/launch-settings';
 import { TerminalService, type PtyProcess, type PtySpawnOptions } from '../../src/terminal/terminal-service';
+import { isolateGit, makeRepo, sh } from '../git/fixture';
 import { tempDir } from '../helpers';
+
+isolateGit();
 
 vi.mock('../../src/accounts/shared-config', () => ({ linkSharedConfig: vi.fn() }));
 
@@ -83,9 +87,9 @@ interface Harness {
   root: string;
 }
 
-function setup(options: { commands?: CardCommands; quietMs?: number; onTokenDropped?: (cardId: string) => void } = {}): Harness {
+function setup(options: { commands?: CardCommands; quietMs?: number; onTokenDropped?: (cardId: string) => void; root?: string } = {}): Harness {
   const home = tempDir('ide-board-sessions-home-');
-  const root = tempDir('ide-board-sessions-root-');
+  const root = options.root ?? tempDir('ide-board-sessions-root-');
   const runDir = join(home, 'run');
   const ptys: FakePty[] = [];
   const terminals = new TerminalService({
@@ -228,7 +232,11 @@ describe('BoardSessions', () => {
   });
 
   it('follows the hook events', async () => {
-    const h = setup();
+    const root = await makeRepo({ 'a.ts': 'a' });
+    const tree = tempDir('ide-board-tree-');
+    sh(root, 'worktree', 'add', '--detach', tree);
+    const h = setup({ root });
+    h.branchOf.mockImplementation(async (cwd) => (cwd === tree ? 'feat/tree' : null));
     const id = await startCard(h);
     h.changes.length = 0;
 
@@ -238,14 +246,16 @@ describe('BoardSessions', () => {
     expect(statusOf(h, id)).toBe('working');
     await send(h, id, 'permission');
     expect(statusOf(h, id)).toBe('needs-you');
-    await send(h, id, 'tool-done', { cwd: '/work/tree' });
+    await send(h, id, 'tool-done', { cwd: tree });
     expect(statusOf(h, id)).toBe('working');
-    expect(cardOf(h, id).workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
-    expect(h.branchOf).toHaveBeenCalledWith('/work/tree');
-    expect(h.changes.at(-1)!.cards[id]!.workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
+    await vi.waitFor(() => expect(cardOf(h, id).workdir).toEqual({ path: tree, branch: 'feat/tree' }), { timeout: 5000 });
+    expect(h.branchOf).toHaveBeenCalledWith(tree);
+    expect(h.changes.at(-1)!.cards[id]!.workdir).toEqual({ path: tree, branch: 'feat/tree' });
     const heard = h.changes.length;
-    await send(h, id, 'tool-done', { cwd: '/work/tree' });
-    expect(h.changes).toHaveLength(heard);
+    await send(h, id, 'tool-done', { cwd: tree });
+    await send(h, id, 'tool-done', { cwd: root });
+    await vi.waitFor(() => expect(cardOf(h, id).workdir).toEqual({ path: root, branch: null }), { timeout: 5000 });
+    expect(h.changes).toHaveLength(heard + 1);
     await send(h, id, 'turn-end');
     expect(statusOf(h, id)).toBe('unread');
     h.sessions.seen(id);
@@ -1063,5 +1073,141 @@ describe('BoardSessions', () => {
     const fresh = claudeToken();
     expect(fresh).toMatch(CARD_TOKEN);
     expect([fresh === tokens[0], h.sessions.cardOfToken(fresh), h.sessions.cardOfToken(tokens[0]!)]).toEqual([false, claude, null]);
+  });
+
+  it('a cd into a subfolder keeps the root as workdir', async () => {
+    const root = await makeRepo({ 'packages/core/a.ts': 'a' });
+    const sub = join(root, 'packages', 'core');
+    const h = setup({ root });
+    h.branchOf.mockImplementation(async (cwd) => (cwd === root ? 'main' : null));
+    const id = await startCard(h);
+
+    await send(h, id, 'tool-done', { cwd: sub });
+    await vi.waitFor(() => expect(cardOf(h, id).workTop).toBe(root), { timeout: 5000 });
+
+    expect(h.store.read().cards[id]!.workTop).toBe(root);
+    expect(cardOf(h, id).workdir).toEqual({ path: root, branch: 'main' });
+    expect(h.branchOf).toHaveBeenCalledWith(root);
+    expect(h.branchOf).not.toHaveBeenCalledWith(sub);
+  });
+
+  it('a cwd in another repo is ignored', async () => {
+    const root = await makeRepo({ 'a.ts': 'a', 'sub/b.ts': 'b' });
+    const tree = tempDir('ide-board-tree-');
+    sh(root, 'worktree', 'add', '--detach', tree);
+    const away = await makeRepo({ 'c.ts': 'c' });
+    const h = setup({ root });
+    const id = await startCard(h);
+
+    await send(h, id, 'tool-done', { cwd: tree });
+    await vi.waitFor(() => expect(cardOf(h, id).workTop).toBe(tree), { timeout: 5000 });
+    h.changes.length = 0;
+    await send(h, id, 'tool-done', { cwd: away });
+    await send(h, id, 'tool-done', { cwd: join(root, 'sub') });
+    await vi.waitFor(() => expect(cardOf(h, id).workTop).toBe(root), { timeout: 5000 });
+
+    expect(h.changes.map((board) => board.cards[id]!.workTop)).toEqual([root]);
+    expect(h.store.read().cards[id]!.workTop).toBe(root);
+    expect(h.branchOf).not.toHaveBeenCalledWith(away);
+  });
+
+  describe('typeMessage', () => {
+    const PASTE = (text: string): string => `\x1b[200~${text}\x1b[201~`;
+    const written = (pty: FakePty): string => pty.writes.join('');
+    const thrown = (run: () => void): unknown => {
+      try {
+        run();
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    };
+
+    it('pastes then submits', async () => {
+      const h = setup();
+      const codex = await startCard(h, 'codex');
+      const claude = await startCard(h, 'claude');
+      const byHand = await startCard(h, 'codex');
+      const [codexPty, claudePty] = h.ptys;
+      const prompts: [string, boolean | undefined][] = [];
+      h.sessions.onSignal((cardId, event) => {
+        if (event.signal === 'prompt') prompts.push([cardId, event.typed]);
+      });
+      const text = 'Plan approved. Go ahead.';
+
+      h.sessions.typeMessage(codex, text);
+      h.sessions.typeMessage(claude, text);
+      expect(written(codexPty!)).toBe(PASTE(text));
+      expect(written(claudePty!)).toBe(PASTE(text));
+      await vi.advanceTimersByTimeAsync(29);
+      expect(written(codexPty!)).toBe(PASTE(text));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written(codexPty!)).toBe(`${PASTE(text)}\r`);
+      expect(written(claudePty!)).toBe(`${PASTE(text)}\r`);
+
+      expect(prompts).toEqual([[codex, true]]);
+      await type(h, byHand, '\r');
+      expect(prompts).toEqual([[codex, true], [byHand, false]]);
+    });
+
+    it('strips controls and refuses over the limit', async () => {
+      const h = setup();
+      const id = await startCard(h, 'claude');
+      const pty = h.ptys[0]!;
+
+      h.sessions.typeMessage(id, 'a\x1b[201~b\x07c\r\nd\te\x00');
+      await vi.advanceTimersByTimeAsync(30);
+      const cleaned = `${PASTE('a[201~bc\nd\te')}\r`;
+      expect(written(pty)).toBe(cleaned);
+
+      h.sessions.typeMessage(id, 'a'.repeat(MAX_TYPED));
+      const error = thrown(() => h.sessions.typeMessage(id, 'a'.repeat(MAX_TYPED + 1)));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(error).toBeInstanceOf(BoardError);
+      expect((error as Error).message).toBe('Too long to type: 8001 of 8000 characters.');
+      expect(written(pty)).toBe(`${cleaned}${PASTE('a'.repeat(MAX_TYPED))}\r`);
+    });
+
+    it('refuses a card that is not running', async () => {
+      const h = setup();
+      const stopped = await startCard(h, 'claude');
+      const pty = h.ptys[0]!;
+      h.sessions.exited(stopped, 0);
+      const stored = h.store.addCard(h.columnId, {
+        title: 'Older', titleSource: 'default', engine: 'codex', accountId: null, model: null, permission: 'cli', engineSessionId: null,
+      }).id;
+      const before = pty.writes.length;
+
+      for (const id of [stopped, stored, 'f'.repeat(16)]) {
+        const error = thrown(() => h.sessions.typeMessage(id, 'Plan approved. Go ahead.'));
+        expect(error).toBeInstanceOf(BoardError);
+        expect((error as Error).message).toBe('That session is not running.');
+      }
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(pty.writes).toHaveLength(before);
+      expect(h.ptys).toHaveLength(1);
+    });
+
+    it('a claude hook prompt matching the typed text within 10 s is typed', async () => {
+      const h = setup();
+      const id = await startCard(h, 'claude');
+      const typed: (boolean | undefined)[] = [];
+      h.sessions.onSignal((_cardId, event) => {
+        if (event.signal === 'prompt') typed.push(event.typed);
+      });
+
+      h.sessions.typeMessage(id, 'Plan approved. Go ahead.');
+      await vi.advanceTimersByTimeAsync(9_900);
+      await send(h, id, 'prompt', { prompt: 'Plan approved.' });
+      await send(h, id, 'prompt', { prompt: 'Something else' });
+      expect(typed).toEqual([true, false]);
+
+      h.sessions.typeMessage(id, 'Changes accepted.');
+      await vi.advanceTimersByTimeAsync(10_100);
+      await send(h, id, 'prompt', { prompt: 'Changes accepted.' });
+      expect(typed).toEqual([true, false, false]);
+    });
   });
 });
