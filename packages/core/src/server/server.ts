@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MAX_CLIENT_FRAME_BYTES, type ClientMessage, type MapSnapshot, type ServerMessage } from '@ide/protocol';
-import { parseClientMessage } from './client-messages';
+import { parseClientMessage, unparsedResult } from './client-messages';
 
 export interface HttpRoute {
   path: string;
@@ -101,7 +101,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     socket.on('message', (data, isBinary) => {
       const message = isBinary ? null : parseClientMessage(String(data));
       if (!message) {
-        reply({ type: 'error', message: 'invalid client message' });
+        reply((isBinary ? null : unparsedResult(String(data))) ?? { type: 'error', message: 'invalid client message' });
         return;
       }
       try {

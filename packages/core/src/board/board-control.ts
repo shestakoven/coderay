@@ -81,6 +81,8 @@ export class BoardControl {
   private readonly editChecks = new Map<string, number>();
   private readonly rechecking = new Set<string>();
   private readonly removed = new Set<string>();
+  // Counts each card's new conversations: a proposal checked across one belongs to the conversation that ended.
+  private readonly conversations = new Map<string, number>();
 
   constructor(options: BoardControlOptions) {
     this.options = options;
@@ -109,13 +111,22 @@ export class BoardControl {
     const plan = cardPlan(record);
     if (plan === null || plan.id !== planId || plan.revision !== revision) throw new BoardError(REPLACED);
     if (plan.status !== 'pending') throw new BoardError(ANSWERED);
+    if (answer.kind === 'notes' && answer.notes.length === 0) throw new BoardError('Add a note first.');
     const length = typedLength(answer, null);
     if (length > MAX_TYPED) throw new BoardError(`Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`);
     // Typed into an open permission prompt, the answer would approve a tool call the owner never saw.
     if (status === 'needs-you') throw new BoardError(ASKING);
     if (status === 'working') throw new BoardError(WORKING);
-    this.options.sessions.typeMessage(cardId, planAnswerText(answer));
-    this.decide(cardId, record, plan.id, answer.kind === 'approve' ? 'approved' : 'notes');
+    // Stored first: a decision that cannot be kept types nothing.
+    const decision = answer.kind === 'approve' ? 'approved' : 'notes';
+    this.store(cardId, record, plan.id, decision);
+    try {
+      this.options.sessions.typeMessage(cardId, planAnswerText(answer));
+    } catch (error) {
+      this.options.store.write(cardId, record);
+      throw error;
+    }
+    this.decided(cardId, decision);
   }
 
   control(cardId: string): CardControl {
@@ -170,8 +181,10 @@ export class BoardControl {
     const card = this.options.sessions.record(cardId);
     const workdir = (await workdirOf(root, card?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
     const proposal: PlanProposal = { parts, links, workdir };
+    const conversation = this.conversations.get(cardId) ?? 0;
     const check = await this.check(proposal);
     if (this.removed.has(cardId)) throw new Error('This card is no longer on the board.');
+    if ((this.conversations.get(cardId) ?? 0) !== conversation) throw new Error(EARLIER);
     const record = this.options.store.read(cardId);
     const plan: CardPlanView = {
       id: this.newId(),
@@ -264,6 +277,7 @@ export class BoardControl {
 
   // The new conversation never saw the earlier plans: an answer typed into it would answer nothing, an approval there approves nothing here.
   private newConversation(cardId: string): void {
+    this.conversations.set(cardId, (this.conversations.get(cardId) ?? 0) + 1);
     let record = this.options.store.read(cardId);
     const plan = cardPlan(record);
     const closesPlan = plan?.status === 'pending';
@@ -280,11 +294,16 @@ export class BoardControl {
   private answeredInTerminal(cardId: string): void {
     const record = this.options.store.read(cardId);
     const plan = cardPlan(record);
-    if (plan?.status === 'pending') this.decide(cardId, record, plan.id, 'answered');
+    if (plan?.status !== 'pending') return;
+    this.store(cardId, record, plan.id, 'answered');
+    this.decided(cardId, 'answered');
   }
 
-  private decide(cardId: string, record: CardControlRecord, planId: string, status: CardPlanStatus): void {
+  private store(cardId: string, record: CardControlRecord, planId: string, status: CardPlanStatus): void {
     this.options.store.write(cardId, withoutProposal(withPlan(record, planId, { status, decidedAt: this.now() }), planId));
+  }
+
+  private decided(cardId: string, status: CardPlanStatus): void {
     this.emit(cardId);
     if (status !== 'approved' && status !== 'answered') return;
     try {
@@ -295,21 +314,25 @@ export class BoardControl {
   }
 
   private async checkEdits(cardId: string): Promise<void> {
-    const plan = cardPlan(this.options.store.read(cardId));
-    if (plan === null || plan.status !== 'pending' || plan.gitless) return;
+    const started = this.now();
+    const at = this.options.store.read(cardId);
+    const plan = cardPlan(at);
+    const proposal = plan === null ? undefined : at.proposals?.[plan.id];
+    if (plan === null || plan.status !== 'pending' || plan.gitless || proposal === undefined) return;
     const turn = (this.editChecks.get(cardId) ?? 0) + 1;
     this.editChecks.set(cardId, turn);
     try {
       await this.watching.get(cardId);
-      const { fingerprint: before, proposals } = this.options.store.read(cardId);
-      const proposal = proposals?.[plan.id];
-      if (before === null || proposal === undefined) return;
+      const before = this.options.store.read(cardId).fingerprint;
+      if (before === null) return;
       const run = this.git(proposal.workdir.top);
       const now = await fingerprint(run);
       const edited = this.shown(editedSince(before, now, await committedSince(run, before.head, now.head)));
       const record = this.options.store.read(cardId);
       const current = cardPlan(record);
-      if (this.editChecks.get(cardId) !== turn || current?.id !== plan.id || current.status !== 'pending' || sameList(current.editedBeforeAnswer, edited)) return;
+      if (this.editChecks.get(cardId) !== turn || current === null || current.id !== plan.id || sameList(current.editedBeforeAnswer, edited)) return;
+      // What the check saw was done before the owner's answer, however fast that answer came.
+      if (current.status !== 'pending' && (current.decidedAt === null || current.decidedAt < started)) return;
       this.options.store.write(cardId, withPlan(record, plan.id, { editedBeforeAnswer: edited }));
       this.emit(cardId);
     } catch (error) {

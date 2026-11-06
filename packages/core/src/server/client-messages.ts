@@ -1,7 +1,7 @@
 import {
   AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME, MAX_NOTE, MAX_NOTES,
   MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type PlanAnswerInput, type LoginMethod, type Policy, type PromptAnswer,
-  type ReviewGraphFile, type WatchdogAnswer,
+  type ReviewGraphFile, type ServerMessage, type WatchdogAnswer,
 } from '@ide/protocol';
 import { isAccountId } from '../accounts/account-store';
 import { parseLaunchSettings } from '../board/launch-settings';
@@ -12,6 +12,20 @@ import { MAX_TERMINAL_INPUT, TERMINAL_ID } from '../terminal/terminal-service';
 const MAX_TITLE_LENGTH = 200;
 
 const isLevel = (value: unknown): value is McpLevel => value === 'ide' || value === 'project';
+
+const UNREADABLE_ANSWER = `That answer could not be read: at most ${MAX_NOTES} notes, each up to ${MAX_NOTE} characters.`;
+
+/** The reply to a request that did not parse when its type answers with a result of its own; null for the generic error. */
+export function unparsedResult(raw: string): ServerMessage | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value) || value.type !== 'board.plan.answer' || typeof value.requestId !== 'string') return null;
+  return { type: 'board.control.result', requestId: value.requestId, error: UNREADABLE_ANSWER };
+}
 
 export function parseClientMessage(raw: string): ClientMessage | null {
   let value: unknown;

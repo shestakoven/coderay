@@ -801,8 +801,11 @@ try {
         try {
           boardControl.answerPlan(message.cardId, message.planId, message.revision, message.answer);
         } catch (failure) {
-          error = failure instanceof Error ? failure.message : String(failure);
-          if (!(failure instanceof BoardError)) console.error(`board: could not answer the plan of card ${message.cardId}: ${error}`);
+          if (failure instanceof BoardError) error = failure.message;
+          else {
+            error = 'Something went wrong. Try again.';
+            console.error(`board: could not answer the plan of card ${message.cardId}: ${String(failure)}`);
+          }
         }
         reply({ type: 'board.control.result', requestId: message.requestId, error });
         return;
