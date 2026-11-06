@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { UpdateState } from './update-state';
 
 // Null outside the desktop shell, and until the shell has answered.
-export function useDesktopUpdate(): { state: UpdateState | null; restart: () => void } {
+export function useDesktopUpdate(): { state: UpdateState | null; restart: () => Promise<boolean | undefined> | undefined } {
   const [state, setState] = useState<UpdateState | null>(null);
   useEffect(() => {
     const bridge = window.coderayDesktop?.update;
@@ -18,5 +18,5 @@ export function useDesktopUpdate(): { state: UpdateState | null; restart: () => 
       stop();
     };
   }, []);
-  return { state, restart: () => void window.coderayDesktop?.update.restart() };
+  return { state, restart: () => window.coderayDesktop?.update.restart() };
 }

@@ -25,7 +25,7 @@ function shell({ bridge = true } = {}) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     }),
-    restart: vi.fn(async () => undefined),
+    restart: vi.fn(async (): Promise<boolean | undefined> => undefined),
   };
   vi.stubGlobal('window', {
     coderayDesktop: bridge ? { update } : undefined,
@@ -156,6 +156,30 @@ describe('UpdateToast', () => {
     expect(labels(view.output)).toEqual([['Restarting…', true], ['Later', true]]);
     vi.advanceTimersByTime(1);
     expect(labels(view.output)).toEqual([['Restart', false], ['Later', false]]);
+  });
+
+  it('offers Restart again at once when the user cancels the shell question, and keeps Restarting… for any other answer', async () => {
+    vi.useFakeTimers();
+    const { tell, update } = shell();
+    const view = mount(UpdateToast);
+    tell(ready(1));
+
+    update.restart.mockResolvedValueOnce(false);
+    click(button(view.output, 'Restart'));
+    expect(labels(view.output)).toEqual([['Restarting…', true], ['Later', true]]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(labels(view.output)).toEqual([['Restart', false], ['Later', false]]);
+
+    for (const answer of [true, undefined]) {
+      update.restart.mockResolvedValueOnce(answer);
+      vi.advanceTimersByTime(GIVE_UP_MS);
+      click(button(view.output, 'Restart'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(labels(view.output)).toEqual([['Restarting…', true], ['Later', true]]);
+      vi.advanceTimersByTime(GIVE_UP_MS);
+    }
   });
 
   it('keeps Restarting… for the same version when the shell sends a newer offer, and drops it for another version, giving up 10 s after the latest click', () => {

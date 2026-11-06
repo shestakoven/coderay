@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import electronUpdater from 'electron-updater';
 import { keepRoomForTrafficLights } from './chrome-insets.mjs';
-import { quitDecision } from './quit-confirm.mjs';
+import { cleanTitles, quitDecision, quitQuestion } from './quit-confirm.mjs';
 import { createStopper } from './stop-children.mjs';
 import { createUpdater } from './updater.mjs';
 
@@ -135,7 +135,7 @@ const fromOurUi = (event) => {
 const QUIT_ANSWER_MS = 2000;
 let quitAnswer = null;
 ipcMain.on('quit:answer', (event, titles) => {
-  if (fromOurUi(event)) quitAnswer?.(Array.isArray(titles) ? titles.filter((title) => typeof title === 'string') : null);
+  if (fromOurUi(event)) quitAnswer?.(cleanTitles(titles));
 });
 const askBusy = () =>
   new Promise((done) => {
@@ -148,31 +148,33 @@ const askBusy = () =>
     };
     const timer = setTimeout(() => finish(null), QUIT_ANSWER_MS);
     quitAnswer = finish;
-    win.webContents.send('quit:request');
+    try {
+      win.webContents.send('quit:request');
+    } catch {
+      finish(null);
+    }
   });
 let signalled = false;
 let confirming = null;
-// Resolves true when quitting may go on. Several Cmd+Q presses share one question.
-const confirmQuit = () => {
+// Resolves true when quitting may go on; kind is 'quit' or 'update'. Repeated Cmd+Q share one question; while one kind is being asked the other is refused.
+const confirmQuit = (kind = 'quit') => {
   if (signalled) return Promise.resolve(true);
-  confirming ??= (async () => {
+  if (confirming) return confirming.kind === kind ? confirming.answer : Promise.resolve(false);
+  const answer = (async () => {
     const titles = await askBusy();
     if (quitDecision(titles) === 'quit') return true;
     const [win] = BrowserWindow.getAllWindows();
-    const options = {
-      type: 'warning',
-      message: 'Quit CodeRay?',
-      detail: `These sessions will stop: ${titles.join(', ')}`,
-      buttons: ['Quit', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    };
-    const { response } = await (win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
-    return response === 0;
+    const options = quitQuestion(kind, titles);
+    if (!win || win.isDestroyed()) return (await dialog.showMessageBox(options)).response === 0;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return (await dialog.showMessageBox(win, options)).response === 0;
   })().catch(() => true).finally(() => {
     confirming = null;
   });
-  return confirming;
+  confirming = { kind, answer };
+  return answer;
 };
 
 // Quitting waits for the children to stop. An installing update quits through its own path and only signals them.
@@ -186,7 +188,7 @@ app.on('before-quit', (event) => {
   if (quitting || installingUpdate) return;
   event.preventDefault();
   confirmQuit().then((ok) => {
-    if (!ok || quitting) return;
+    if (!ok || quitting || installingUpdate) return;
     quitting = true;
     stopper.stop().then(() => app.exit(0));
   });
@@ -224,15 +226,17 @@ app.whenReady().then(async () => {
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('update:state', update);
   };
   ipcMain.handle('update:get', (event) => (fromOurUi(event) ? (updater?.getState() ?? null) : null));
-  ipcMain.handle('update:restart', (event) => {
-    if (fromOurUi(event)) updater?.restart();
-  });
+  // Resolves false when the user cancelled the question, so the window can take its Restart button back.
+  ipcMain.handle('update:restart', (event) => (fromOurUi(event) ? updater?.restart() : undefined));
   const updater = packaged ? createUpdater({
     autoUpdater: electronUpdater.autoUpdater,
     dialog,
     getWindow: () => BrowserWindow.getAllWindows()[0],
     version: app.getVersion(),
-    confirmRestart: (proceed) => confirmQuit().then((ok) => ok && proceed()),
+    confirmRestart: (proceed) => confirmQuit('update').then((ok) => {
+      if (ok) proceed();
+      return ok;
+    }),
     log: (line) => {
       try {
         appendFileSync(join(app.getPath('logs'), 'update.log'), `${new Date().toISOString()} ${line}\n`);

@@ -239,6 +239,15 @@ describe('updater', () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
+  it('hands back what the shell answered to the restart, and nothing before the update is ready', async () => {
+    const { autoUpdater, updater } = setup({ confirmRestart: async () => false });
+    expect(updater.restart()).toBeUndefined();
+    autoUpdater.emit('update-downloaded', { version: NEXT });
+
+    await expect(updater.restart()).resolves.toBe(false);
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
   it('installs only when the shell lets the restart go on, from the window and from the menu', () => {
     const proceeds: Array<() => void> = [];
     const { autoUpdater, updater } = setup({ confirmRestart: (proceed) => proceeds.push(proceed) });

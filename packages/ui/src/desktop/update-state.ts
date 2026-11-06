@@ -13,7 +13,8 @@ export interface DesktopBridge {
   update: {
     get(): Promise<UpdateState | null>;
     onChange(listener: (state: UpdateState) => void): () => void;
-    restart(): Promise<void>;
+    // Resolves false when the user cancelled the shell's question about the running sessions.
+    restart(): Promise<boolean | undefined>;
   };
   // The shell asks before quitting; the page answers with the titles of the sessions that would stop.
   onQuitRequest(handler: () => void): () => void;

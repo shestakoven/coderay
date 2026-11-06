@@ -18,6 +18,12 @@ export function UpdateToast() {
   if (!updateToastVisible(state, dismissedOffer)) return null;
   const restarting = restartingVersion === state.version;
   const later = () => setDismissedOffer(state.offers);
+  const restartNow = () => {
+    setRestartingVersion(state.version);
+    void restart()?.then((went) => {
+      if (went === false) setRestartingVersion(null);
+    });
+  };
   return (
     <div className="ptoasts dock">
       <div className="ptoast update" role="status">
@@ -26,7 +32,7 @@ export function UpdateToast() {
           <div className="pt-title">CodeRay {state.version} is ready</div>
           <div className="pt-text">Restarting stops running agents. The update also installs when you quit CodeRay.</div>
           <div className="pt-actions">
-            <button className="pbtn primary" disabled={restarting} onClick={() => { setRestartingVersion(state.version); restart(); }}>{restarting ? 'Restarting…' : 'Restart'}</button>
+            <button className="pbtn primary" disabled={restarting} onClick={restartNow}>{restarting ? 'Restarting…' : 'Restart'}</button>
             <button className="pbtn" disabled={restarting} onClick={later}>Later</button>
           </div>
         </div>

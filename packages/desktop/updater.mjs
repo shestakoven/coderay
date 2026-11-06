@@ -95,9 +95,7 @@ export function createUpdater({ autoUpdater, dialog, getWindow, version, log, on
     }
   }
 
-  const restart = () => {
-    if (state.phase === 'ready') install();
-  };
+  const restart = () => (state.phase === 'ready' ? install() : undefined);
 
   return { start, check, menuItem, getState: snapshot, restart };
 }
