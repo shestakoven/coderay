@@ -1,0 +1,186 @@
+import { isAbsolute, relative, sep } from 'node:path';
+import type { FileEdge, PlanLinkView, PlanPartView } from '@ide/protocol';
+import { realTarget } from '../gate/paths';
+import { projectPath } from '../plans/plan-input';
+import { toRootRelative, worktreeOutside, type Workdir } from './workdir';
+
+export interface PlanPartInput {
+  path: string;
+  role: string;
+  kind: 'read' | 'change' | 'new';
+}
+
+/** Paths in `indexed`, `tracked`, `edges` and the ones `exists` is asked about are relative to the project root. */
+export interface PlanCheckInput {
+  parts: PlanPartInput[];
+  links: { from: string; to: string }[];
+  root: string;
+  workdir: Workdir;
+  indexed: ReadonlySet<string>;
+  tracked: ReadonlySet<string>;
+  exists: (rel: string) => boolean;
+  edges: readonly FileEdge[];
+  indexReady: boolean;
+}
+
+export interface PlanCheck {
+  parts: PlanPartView[];
+  links: PlanLinkView[];
+}
+
+const SLASH = 47;
+const MAX_DISTANCE = 8;
+
+/** A plan path as a path relative to the project root, posix; null when it lies outside the project and the card's worktree. */
+export function normalizePlanPath(path: string, root: string, workdir: Workdir): string | null {
+  const inRoot = projectPath(path, root);
+  if (inRoot !== null || !worktreeOutside(workdir, root)) return inRoot;
+  const rel = relative(workdir.top, realTarget(path, workdir.top));
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return toRootRelative(workdir, root, rel.split(sep).join('/'));
+}
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function* both(a: Iterable<string>, b: Iterable<string>): Iterable<string> {
+  yield* a;
+  yield* b;
+}
+
+export function checkPlan(input: PlanCheckInput): PlanCheck {
+  const { root, workdir, tracked, exists } = input;
+  const useIndex = input.indexReady && !worktreeOutside(workdir, root);
+  const indexed: ReadonlySet<string> = useIndex ? input.indexed : new Set();
+  const normalized = new Map<string, string | null>();
+  const keyOf = (path: string): string => {
+    if (!normalized.has(path)) normalized.set(path, normalizePlanPath(path, root, workdir));
+    return normalized.get(path) ?? path;
+  };
+
+  const parts: PlanPartView[] = [];
+  const existing = new Map<string, boolean>();
+  for (const part of input.parts) {
+    const key = keyOf(part.path);
+    if (existing.has(key)) continue;
+    const rel = normalized.get(part.path) ?? null;
+    const found = rel !== null && (indexed.has(rel) || tracked.has(rel) || exists(rel));
+    existing.set(key, found);
+    if (rel === null) parts.push({ path: part.path, role: part.role, kind: 'missing', closest: null, alreadyExists: false });
+    else if (found) parts.push({ path: rel, role: part.role, kind: part.kind === 'new' ? 'change' : part.kind, closest: null, alreadyExists: part.kind === 'new' });
+    else if (part.kind === 'new') parts.push({ path: rel, role: part.role, kind: 'new', closest: null, alreadyExists: false });
+    else parts.push({ path: rel, role: part.role, kind: 'missing', closest: closestPath(rel, both(indexed, tracked)), alreadyExists: false });
+  }
+
+  const code = new Set<string>();
+  const codeLinks: PlanLinkView[] = [];
+  if (useIndex) {
+    for (const { from, to } of input.edges) {
+      if (from === to || existing.get(from) !== true || existing.get(to) !== true) continue;
+      const key = `${from}\n${to}`;
+      if (code.has(key)) continue;
+      code.add(key);
+      codeLinks.push({ from, to, source: 'code' });
+    }
+  }
+
+  const links: PlanLinkView[] = [];
+  const claimed = new Set<string>();
+  for (const link of input.links) {
+    const from = keyOf(link.from);
+    const to = keyOf(link.to);
+    const key = `${from}\n${to}`;
+    if (from === to || !existing.has(from) || !existing.has(to) || claimed.has(key)) continue;
+    claimed.add(key);
+    links.push({ from, to, source: code.has(key) ? 'code' : 'agent' });
+  }
+  const unclaimed = codeLinks.filter((link) => !claimed.has(`${link.from}\n${link.to}`));
+  unclaimed.sort((a, b) => (a.from === b.from ? compare(a.to, b.to) : compare(a.from, b.from)));
+  return { parts, links: [...links, ...unclaimed] };
+}
+
+/** How many trailing directory segments two paths share; `aDir`/`bDir` are the lengths of their directory parts. */
+function sharedDirs(a: string, aDir: number, b: string, bDir: number): number {
+  if (aDir === 0 || bDir === 0) return 0;
+  let shared = 0;
+  for (let i = aDir - 1, j = bDir - 1; ; i -= 1, j -= 1) {
+    const ca = i < 0 ? SLASH : a.charCodeAt(i);
+    if (ca !== (j < 0 ? SLASH : b.charCodeAt(j))) return shared;
+    if (ca === SLASH) shared += 1;
+    if (i < 0 || j < 0) return shared;
+  }
+}
+
+/** The edit distance of `a` and `b` when it is at most `bound`, else `bound + 1`; `prev` and `cur` hold at least `b.length + 1` cells. */
+function distance(a: string, b: string, bound: number, prev: Int32Array, cur: Int32Array): number {
+  let start = 0;
+  let endA = a.length;
+  let endB = b.length;
+  while (start < endA && start < endB && a.charCodeAt(start) === b.charCodeAt(start)) start += 1;
+  while (endA > start && endB > start && a.charCodeAt(endA - 1) === b.charCodeAt(endB - 1)) {
+    endA -= 1;
+    endB -= 1;
+  }
+  const n = endA - start;
+  const m = endB - start;
+  const over = bound + 1;
+  if (Math.abs(n - m) > bound) return over;
+  if (n === 0 || m === 0) return n + m;
+  let above = prev;
+  let row = cur;
+  for (let j = 0; j <= Math.min(m, bound); j += 1) above[j] = j;
+  if (over <= m) above[over] = over;
+  // Only cells within `bound` of the diagonal can stay within `bound`; the ones beside the band read as over it.
+  for (let i = 1; i <= n; i += 1) {
+    const ca = a.charCodeAt(start + i - 1);
+    const lo = Math.max(1, i - bound);
+    const hi = Math.min(m, i + bound);
+    row[lo - 1] = lo === 1 ? i : over;
+    let least = row[lo - 1]!;
+    for (let j = lo; j <= hi; j += 1) {
+      const swap = above[j - 1]! + (ca === b.charCodeAt(start + j - 1) ? 0 : 1);
+      const value = Math.min(swap, above[j]! + 1, row[j - 1]! + 1);
+      row[j] = value;
+      if (value < least) least = value;
+    }
+    if (hi < m) row[hi + 1] = over;
+    if (least > bound) return over;
+    const done = above;
+    above = row;
+    row = done;
+  }
+  return Math.min(above[m]!, over);
+}
+
+/** The real path a missing plan path most likely means: one with the same file name, else one a few edits away; null when none is close. */
+export function closestPath(path: string, candidates: Iterable<string>): string | null {
+  const slash = path.lastIndexOf('/');
+  const name = path.slice(slash + 1);
+  const dir = Math.max(slash, 0);
+  const limit = Math.min(MAX_DISTANCE, Math.floor(path.length / 3));
+  const prev = new Int32Array(path.length + limit + 2);
+  const cur = new Int32Array(path.length + limit + 2);
+  let named: string | null = null;
+  let namedShared = -1;
+  let near: string | null = null;
+  let nearDistance = limit + 1;
+  for (const candidate of candidates) {
+    const nameAt = candidate.length - name.length;
+    if (nameAt >= 0 && candidate.endsWith(name) && (nameAt === 0 || candidate.charCodeAt(nameAt - 1) === SLASH)) {
+      const shared = sharedDirs(path, dir, candidate, Math.max(nameAt - 1, 0));
+      if (shared > namedShared || (shared === namedShared && candidate < named!)) {
+        named = candidate;
+        namedShared = shared;
+      }
+      continue;
+    }
+    if (named !== null) continue;
+    const bound = near !== null && candidate < near ? nearDistance : nearDistance - 1;
+    if (bound < 0 || Math.abs(candidate.length - path.length) > bound) continue;
+    const found = distance(path, candidate, bound, prev, cur);
+    if (found <= bound) {
+      near = candidate;
+      nearDistance = found;
+    }
+  }
+  return named ?? near;
+}
