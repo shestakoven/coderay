@@ -14,7 +14,7 @@
 }
 
 /* Only the frame's own controls drop the app's default button look; dialogs and the settings panel keep it. */
-:where(.side, .pb-head, .pb-toast) button {
+:where(.sh-side, .pb-head, .pb-toast) button {
   font: inherit;
   color: inherit;
   background: none;
@@ -50,7 +50,7 @@
 
 /* Sidebar */
 
-.side {
+.sh-side {
   flex: none;
   width: 232px;
   display: flex;
@@ -62,7 +62,7 @@
   user-select: none;
 }
 
-.side-head {
+.sh-side-head {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -72,11 +72,11 @@
   -webkit-app-region: drag;
 }
 
-.side-head button, .side-list, .side-search, .side-foot { -webkit-app-region: no-drag; }
+.sh-side-head button, .sh-side-list, .sh-side-search, .sh-side-foot { -webkit-app-region: no-drag; }
 
-.side-logo { color: var(--needs-you); }
+.sh-side-logo { color: var(--needs-you); }
 
-.side-brand {
+.sh-side-brand {
   min-width: 0;
   overflow: hidden;
   font-size: var(--fs-title);
@@ -85,7 +85,7 @@
   text-overflow: ellipsis;
 }
 
-.side-icon {
+.sh-side-icon {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -98,11 +98,11 @@
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.side-icon:hover, .side-icon.on { background: var(--raised); color: var(--fg); }
-.side-icon:active { background: var(--surface); }
-.side-new { margin-left: auto; }
+.sh-side-icon:hover, .sh-side-icon.on { background: var(--raised); color: var(--fg); }
+.sh-side-icon:active { background: var(--surface); }
+.sh-side-new { margin-left: auto; }
 
-.side-row {
+.sh-side-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -116,12 +116,12 @@
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-normal) var(--ease-out);
 }
 
-.side-row:hover { background: color-mix(in oklch, var(--raised) 70%, var(--sidebar)); color: var(--fg); }
-.side-row.on { background: var(--raised); color: var(--fg); }
-.side-row .sico { color: var(--muted); }
-.side-row.on .sico, .side-row:hover .sico { color: var(--fg-2); }
+.sh-side-row:hover { background: color-mix(in oklch, var(--raised) 70%, var(--sidebar)); color: var(--fg); }
+.sh-side-row.on { background: var(--raised); color: var(--fg); }
+.sh-side-row .sico { color: var(--muted); }
+.sh-side-row.on .sico, .sh-side-row:hover .sico { color: var(--fg-2); }
 
-.side-name {
+.sh-side-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -129,9 +129,9 @@
   text-overflow: ellipsis;
 }
 
-.side-letter { display: none; }
+.sh-side-letter { display: none; }
 
-.side-kbd {
+.sh-side-kbd {
   flex: none;
   padding: 0 5px;
   border: 1px solid var(--border-strong);
@@ -142,13 +142,13 @@
   line-height: 16px;
 }
 
-.side-label {
+.sh-side-label {
   padding: var(--space-4) 10px 6px;
   color: var(--muted);
   font-size: var(--fs-small);
 }
 
-.side-list {
+.sh-side-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -158,10 +158,10 @@
   padding: 0 4px;
 }
 
-.side-list.is-dragging .side-row { transition: transform var(--dur-normal) var(--ease-out); }
-.side-list.is-dragging .side-row:hover:not(.dragging) { background: none; }
+.sh-side-list.is-dragging .sh-side-row { transition: transform var(--dur-normal) var(--ease-out); }
+.sh-side-list.is-dragging .sh-side-row:hover:not(.dragging) { background: none; }
 
-.side-row.dragging {
+.sh-side-row.dragging {
   z-index: 1;
   background: var(--raised);
   box-shadow: var(--shadow-float);
@@ -169,7 +169,7 @@
   cursor: grabbing;
 }
 
-.side-badge {
+.sh-side-badge {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -185,7 +185,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.side-dot {
+.sh-side-dot {
   flex: none;
   width: 7px;
   height: 7px;
@@ -193,10 +193,10 @@
   border-radius: 50%;
 }
 
-.side-dot.working { background: var(--working); }
-.side-dot.error { background: var(--missing); }
+.sh-side-dot.working { background: var(--working); }
+.sh-side-dot.error { background: var(--missing); }
 
-.side-foot {
+.sh-side-foot {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -205,7 +205,7 @@
   border-top: 1px solid var(--border);
 }
 
-.side-foot .usage-meters {
+.sh-side-foot .usage-meters {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
@@ -213,7 +213,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.side-gear-dot {
+.sh-side-gear-dot {
   position: absolute;
   top: 5px;
   right: 5px;
@@ -224,7 +224,7 @@
   box-shadow: 0 0 0 2px var(--sidebar);
 }
 
-.side-menu {
+.sh-side-menu {
   position: fixed;
   z-index: 60;
   min-width: 180px;
@@ -232,11 +232,11 @@
   border-radius: var(--radius-control);
   background: var(--raised);
   box-shadow: var(--shadow-float);
-  animation: side-menu-in var(--dur-fast) var(--ease-out);
+  animation: sh-side-menu-in var(--dur-fast) var(--ease-out);
   transform-origin: top left;
 }
 
-.side-menu-item {
+.sh-side-menu-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -249,14 +249,14 @@
   text-align: left;
 }
 
-.side-menu-item:hover, .side-menu-item:focus-visible { background: color-mix(in oklch, var(--fg) 8%, transparent); outline: none; }
+.sh-side-menu-item:hover, .sh-side-menu-item:focus-visible { background: color-mix(in oklch, var(--fg) 8%, transparent); outline: none; }
 
-@keyframes side-menu-in {
+@keyframes sh-side-menu-in {
   from { opacity: 0; transform: scale(0.98); }
 }
 
 /* Read by screen readers only. */
-.side-sr {
+.sh-side-sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -464,13 +464,13 @@
 /* Below 900px the sidebar keeps only the marks. */
 @media (max-width: 899px) {
   /* As wide as the traffic lights need (72px) when they show, so they never cross the sidebar's edge. */
-  .side { width: max(56px, var(--lights)); padding: 0 8px 10px; }
-  .side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
-  .side-logo, .side-brand, .side-label, .side-name, .side-kbd, .side-row > .sico, .side-foot .usage-meters { display: none; }
-  .side-new { margin-left: 0; }
-  .side-row { justify-content: center; padding: 6px 0; }
-  .side-search { display: none; }
-  .side-letter {
+  .sh-side { width: max(56px, var(--lights)); padding: 0 8px 10px; }
+  .sh-side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
+  .sh-side-logo, .sh-side-brand, .sh-side-label, .sh-side-name, .sh-side-kbd, .sh-side-row > .sico, .sh-side-foot .usage-meters { display: none; }
+  .sh-side-new { margin-left: 0; }
+  .sh-side-row { justify-content: center; padding: 6px 0; }
+  .sh-side-search { display: none; }
+  .sh-side-letter {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -482,15 +482,15 @@
     font-size: var(--fs-small);
     font-weight: 600;
   }
-  .side-row.on .side-letter { border-color: var(--muted); color: var(--fg); }
-  .side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
-  .side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
-  .side-foot { justify-content: center; }
+  .sh-side-row.on .sh-side-letter { border-color: var(--muted); color: var(--fg); }
+  .sh-side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
+  .sh-side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
+  .sh-side-foot { justify-content: center; }
   .pb-head { padding-left: var(--space-4); padding-right: var(--space-4); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-row, .side-list.is-dragging .side-row { transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear; }
-  .side-menu { animation: none; }
+  .sh-side-row, .sh-side-list.is-dragging .sh-side-row { transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear; }
+  .sh-side-menu { animation: none; }
   @keyframes pb-toast-in { from { opacity: 0; } }
 }

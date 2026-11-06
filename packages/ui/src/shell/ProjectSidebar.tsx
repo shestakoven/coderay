@@ -36,7 +36,7 @@ const MENU_HEIGHT = 44;
 const Svg = ({ children, className = 'sico' }: { children: ReactNode; className?: string }) => (
   <svg className={className} viewBox="0 0 16 16" aria-hidden="true">{children}</svg>
 );
-const LogoIcon = () => <Svg className="sico side-logo"><path d="M3 4.5 7 8l-4 3.5M8.5 12H13" /></Svg>;
+const LogoIcon = () => <Svg className="sico sh-side-logo"><path d="M3 4.5 7 8l-4 3.5M8.5 12H13" /></Svg>;
 const PlusIcon = () => <Svg><path d="M8 3v10M3 8h10" /></Svg>;
 const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></Svg>;
 const FolderIcon = () => <Svg><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" /></Svg>;
@@ -126,14 +126,14 @@ export function ProjectSidebar({
   const menuProject = menu ? projects.find((project) => project.id === menu.id) : undefined;
 
   return (
-    <aside className="side" aria-label="Projects">
-      <div className="side-head">
+    <aside className="sh-side" aria-label="Projects">
+      <div className="sh-side-head">
         <LogoIcon />
-        <span className="side-brand">CodeRay</span>
+        <span className="sh-side-brand">CodeRay</span>
         <button
           type="button"
           data-menu-anchor
-          className={`side-icon side-new${newOpen ? ' on' : ''}`}
+          className={`sh-side-icon sh-side-new${newOpen ? ' on' : ''}`}
           aria-label="Open project"
           aria-haspopup="menu"
           aria-expanded={newOpen}
@@ -145,14 +145,14 @@ export function ProjectSidebar({
         </button>
       </div>
       {onSearch && (
-        <button type="button" className="side-row side-search" onClick={onSearch}>
+        <button type="button" className="sh-side-row sh-side-search" onClick={onSearch}>
           <SearchIcon />
-          <span className="side-name">Search</span>
-          <kbd className="side-kbd">{`${cmd}P`}</kbd>
+          <span className="sh-side-name">Search</span>
+          <kbd className="sh-side-kbd">{`${cmd}P`}</kbd>
         </button>
       )}
-      <div className="side-label" aria-hidden="true">Projects</div>
-      <div className={`side-list${drag ? ' is-dragging' : ''}`} ref={list} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+      <div className="sh-side-label" aria-hidden="true">Projects</div>
+      <div className={`sh-side-list${drag ? ' is-dragging' : ''}`} ref={list} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
         {projects.map((project, index) => {
           const label = labels[project.id] ?? project.name;
           const status = statusOf(project.id);
@@ -165,7 +165,7 @@ export function ProjectSidebar({
             <button
               key={project.id}
               type="button"
-              className={`side-row side-project s-${status.kind}${active ? ' on' : ''}${dragging ? ' dragging' : ''}`}
+              className={`sh-side-row sh-side-project s-${status.kind}${active ? ' on' : ''}${dragging ? ' dragging' : ''}`}
               style={style}
               aria-current={active ? 'page' : undefined}
               aria-description={status.kind === 'idle' ? undefined : status.line}
@@ -180,22 +180,22 @@ export function ProjectSidebar({
               onKeyDown={(event) => onKeyDown(event, index)}
             >
               <FolderIcon />
-              <span className="side-letter" aria-hidden="true">{projectLetter(label)}</span>
-              <span className="side-name">{label}</span>
+              <span className="sh-side-letter" aria-hidden="true">{projectLetter(label)}</span>
+              <span className="sh-side-name">{label}</span>
               {count > 0 ? (
                 <>
-                  <span className="side-badge" aria-hidden="true">{count}</span>
-                  <span className="side-sr">{`, ${count} ${count === 1 ? 'session needs' : 'sessions need'} you`}</span>
+                  <span className="sh-side-badge" aria-hidden="true">{count}</span>
+                  <span className="sh-side-sr">{`, ${count} ${count === 1 ? 'session needs' : 'sessions need'} you`}</span>
                 </>
-              ) : (status.kind === 'working' || status.kind === 'error') && <span className={`side-dot ${status.kind}`} aria-hidden="true" />}
+              ) : (status.kind === 'working' || status.kind === 'error') && <span className={`sh-side-dot ${status.kind}`} aria-hidden="true" />}
             </button>
           );
         })}
       </div>
-      <div className="side-foot">
-        <button type="button" className="side-icon side-gear" aria-label={settingsCount > 0 ? `Settings, ${settingsCount} to review` : 'Settings'} data-tip={settingsCount > 0 ? `Settings · ${settingsCount} to review` : 'Settings'} data-keys={`${cmd} ,`} onClick={() => onSettings()}>
+      <div className="sh-side-foot">
+        <button type="button" className="sh-side-icon sh-side-gear" aria-label={settingsCount > 0 ? `Settings, ${settingsCount} to review` : 'Settings'} data-tip={settingsCount > 0 ? `Settings · ${settingsCount} to review` : 'Settings'} data-keys={`${cmd} ,`} onClick={() => onSettings()}>
           <GearIcon />
-          {settingsCount > 0 && <span className="side-gear-dot" aria-hidden="true" />}
+          {settingsCount > 0 && <span className="sh-side-gear-dot" aria-hidden="true" />}
         </button>
         {limits && limits.length > 0 && <UsageMeter usage={{ contextTokens: null, contextWindow: null, limits }} />}
       </div>
@@ -237,7 +237,7 @@ function ProjectMenu({ label, left, top, cmd, onCloseProject, onDismiss }: {
     // Tab leaves the menu the way Escape does: a menu keeps no place in the tab order.
     <div
       ref={ref}
-      className="side-menu"
+      className="sh-side-menu"
       role="menu"
       aria-label={label}
       style={{ left, top }}
@@ -247,9 +247,9 @@ function ProjectMenu({ label, left, top, cmd, onCloseProject, onDismiss }: {
         dismiss.current('escape');
       }}
     >
-      <button type="button" role="menuitem" className="side-menu-item" onClick={onCloseProject}>
+      <button type="button" role="menuitem" className="sh-side-menu-item" onClick={onCloseProject}>
         Close project
-        <kbd className="side-kbd">{`${cmd}W`}</kbd>
+        <kbd className="sh-side-kbd">{`${cmd}W`}</kbd>
       </button>
     </div>
   );

@@ -223,7 +223,7 @@
 .pf-btn { height: 30px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 9px; font: inherit; font-size: calc(12.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; transition: background 0.12s, color 0.12s; }
 .pf-btn.primary { background: var(--accent); color: var(--on-accent); }
 .pf-btn.primary:hover { background: var(--accent-hover); }
-.pf-btn.primary kbd { background: rgba(255, 255, 255, 0.16); border: 0; color: #fff; }
+.pf-btn.primary kbd { background: color-mix(in oklch, var(--on-accent) 16%, transparent); border: 0; color: var(--on-accent); }
 .pf-btn.ghost { background: none; color: var(--muted); }
 .pf-btn.ghost:hover { background: var(--raised); color: var(--fg); }
 .pf-changes { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 5px; background: var(--raised); color: var(--fg); border: 1px solid transparent; border-radius: 9px; font: inherit; font-size: calc(12.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; }

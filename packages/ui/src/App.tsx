@@ -238,7 +238,7 @@ export function App() {
   }, [requestClose]);
 
   const openNewMenu = useCallback(() => {
-    const button = document.querySelector<HTMLElement>('.pbar-new, .side-new');
+    const button = document.querySelector<HTMLElement>('.pbar-new, .sh-side-new');
     if (button) setMenu({ kind: 'new', anchor: anchorOf(button) });
   }, []);
   useEffect(() => {

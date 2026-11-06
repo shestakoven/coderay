@@ -144,7 +144,7 @@
 .pbtn.primary { background: var(--accent); box-shadow: none; color: var(--on-accent); }
 .pbtn.primary:hover { background: var(--accent-hover); }
 .pbtn.danger { background: var(--error); box-shadow: none; color: var(--on-accent); }
-.pbtn.primary kbd, .pbtn.danger kbd { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
+.pbtn.primary kbd, .pbtn.danger kbd { background: color-mix(in oklch, var(--on-accent) 16%, transparent); border-color: color-mix(in oklch, var(--on-accent) 28%, transparent); color: var(--on-accent); }
 
 /* ---- tooltips ---- */
 .ptip { position: fixed; z-index: 1000; pointer-events: none; display: flex; align-items: center; gap: 4px; max-width: 320px; padding: 6px 10px; border-radius: 7px; background: var(--border-strong); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.07); font-size: var(--fs-sm); color: var(--fg); opacity: 0; transform: translateY(-2px); transition: opacity 0.09s, transform 0.09s; }

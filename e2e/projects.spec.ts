@@ -13,7 +13,7 @@ test.afterEach(async () => {
 
 const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Projects' });
 const tab = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true });
-const tabs = (page: Page) => sidebar(page).locator('.side-project');
+const tabs = (page: Page) => sidebar(page).locator('.sh-side-project');
 
 async function expectShown(page: Page, name: string): Promise<void> {
   await expect(tab(page, name)).toHaveAttribute('aria-current', 'page');
