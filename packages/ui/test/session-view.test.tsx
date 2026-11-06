@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BoardClientMessage, CardView } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
-import type { TerminalHub } from '../src/terminal/terminal-hub';
+import type { TerminalHub, TerminalTab } from '../src/terminal/terminal-hub';
 import { card } from './board-fixtures';
 import { mountTree, textOf } from './fake-tree';
 
@@ -27,14 +27,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mountView(initial: CardView, initiallyVisible = true) {
-  const state = { card: initial, visible: initiallyVisible };
-  const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() } as unknown as TerminalHub;
+interface Extras {
+  tab?: TerminalTab | null;
+  error?: { requestId: string | null; message: string } | null;
+  onStartAgain?: () => void;
+}
+
+function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
+  const state = { card: initial, visible: initiallyVisible, ...extras };
+  const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: BoardClientMessage) => void>();
   const onBack = vi.fn();
   // The screen is rendered from `state`, which the tests change before reading the tree again, as a parent passing new props does.
   function Harness() {
-    return <SessionView card={state.card} hub={hub} visible={state.visible} send={send} onBack={onBack} permissionLabel="Permissions: CLI settings" />;
+    return (
+      <SessionView
+        card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel="Permissions: CLI settings"
+        tab={state.tab} error={state.error} onStartAgain={state.onStartAgain}
+      />
+    );
   }
   const screen = mountTree(<Harness />);
   const update = (next: Partial<typeof state>) => {
@@ -44,7 +55,8 @@ function mountView(initial: CardView, initiallyVisible = true) {
   const buttons = () => screen.all((host) => host.tag === 'button');
   const button = (label: string) => buttons().find((host) => textOf(host).trim() === label);
   const seen = () => send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.card.seen');
-  return { screen, send, update, button, seen };
+  const resumes = () => send.mock.calls.map(([message]) => message).flatMap((message) => (message.type === 'board.session.resume' ? [message] : []));
+  return { screen, hub, send, update, button, seen, resumes };
 }
 
 describe('SessionView', () => {
@@ -90,5 +102,50 @@ describe('SessionView', () => {
     send.mockClear();
     update({ card: unread });
     expect(seen()).toEqual([message]);
+  });
+
+  it('starts a new session through Start again, and disables it without a handler', () => {
+    const onStartAgain = vi.fn();
+    const stopped = card('d1', 'stopped', { engineSessionId: null });
+    const { screen, button } = mountView(stopped, false, { onStartAgain });
+
+    expect(button('Start again')!.props.disabled).toBeFalsy();
+    screen.fire(button('Start again')!, 'onClick');
+    expect(onStartAgain).toHaveBeenCalledTimes(1);
+    expect(mountView(stopped, false).button('Start again')!.props.disabled).toBe(true);
+  });
+
+  it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
+    const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), false);
+    const busy = () => button('Resume')!.props['aria-busy'] === true;
+    const alert = () => screen.find((host) => host.props.role === 'alert');
+
+    screen.fire(button('Resume')!, 'onClick');
+    screen.fire(button('Resume')!, 'onClick');
+    expect([resumes().length, busy()]).toEqual([1, true]);
+
+    update({ error: { requestId: 'someone-else', message: 'Another failure' } });
+    expect([busy(), alert()]).toEqual([true, undefined]);
+    update({ error: { requestId: resumes()[0]!.requestId, message: 'Could not resume' } });
+    expect([busy(), alert() && textOf(alert()!)]).toEqual([false, 'Could not resume']);
+
+    // Asked again, a core that never answers frees the button after a while.
+    screen.fire(button('Resume')!, 'onClick');
+    expect([resumes().length, busy()]).toEqual([2, true]);
+    vi.advanceTimersByTime(10_000);
+    expect(busy()).toBe(false);
+  });
+
+  it('attaches the terminal again when its tab changes', () => {
+    const tab = (generation: number): TerminalTab => ({ id: 'd1', kind: 'board', title: 'claude', exited: false, generation });
+    const first = tab(1);
+    const { hub, update } = mountView(card('d1', 'working'), false);
+    const attached = () => hub.attach.mock.calls.map(([id]) => id);
+
+    update({ tab: first });
+    update({ tab: first });
+    expect(attached()).toEqual(['d1']);
+    update({ tab: tab(2) });
+    expect(attached()).toEqual(['d1', 'd1']);
   });
 });

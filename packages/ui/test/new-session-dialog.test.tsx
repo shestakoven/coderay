@@ -126,4 +126,22 @@ describe('NewSessionDialog', () => {
     press('Escape');
     expect([onCancel.mock.calls.length, onStart.mock.calls.length]).toEqual([1, 0]);
   });
+
+  it('treats a project default of null as System, not as no default', () => {
+    const launch: LaunchSettingsView = { ...LAUNCH, effective: { permission: 'cli', defaultAccounts: { claude: 'acc-work', codex: null } } };
+    const { pickEngine, selectedText, start } = mountDialog({ launch });
+
+    pickEngine('Codex');
+    expect([selectedText('Account'), start()]).toEqual([expect.stringMatching(/^System/), [{ engine: 'codex', accountId: null, model: null }]]);
+  });
+
+  it('returns focus to the control that opened it', () => {
+    const opener = { focus: vi.fn() };
+    vi.stubGlobal('document', { addEventListener: noop, removeEventListener: noop, activeElement: opener });
+    const { screen } = mountDialog();
+
+    expect(opener.focus).not.toHaveBeenCalled();
+    screen.unmount();
+    expect(opener.focus).toHaveBeenCalledTimes(1);
+  });
 });

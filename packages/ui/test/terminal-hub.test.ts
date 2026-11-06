@@ -8,6 +8,7 @@ const xterm = vi.hoisted(() => {
     disposed = false;
     written: string[] = [];
     openedOn: unknown[] = [];
+    element: unknown = undefined;
     focused = 0;
     cols = 80;
     rows = 24;
@@ -28,6 +29,7 @@ const xterm = vi.hoisted(() => {
     }
     open(host: unknown) {
       this.openedOn.push(host);
+      this.element = { openedOn: host };
     }
     focus() {
       this.focused += 1;
@@ -208,6 +210,26 @@ describe('TerminalHub after a reconnect replaces the terminals', () => {
     hub.restore([AGENT()]);
     const handled = terminalOf(1).keyHandler?.({ key: 'Enter', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, type: 'keydown' });
     expect([handled, sent]).toEqual([false, [{ type: 'terminal.input', id: 'agent', data: '\x1b\r' }]]);
+  });
+
+  it('moves an opened terminal into the next host instead of opening it twice', () => {
+    const { hub } = hubWithSpies();
+    const appended: unknown[] = [];
+    const host = () => ({ clientWidth: 0, clientHeight: 0, appendChild: (node: unknown) => appended.push(node) }) as unknown as HTMLElement;
+    const [first, second] = [host(), host()];
+    hub.restore([info('card', { kind: 'board' })]);
+
+    expect([hub.attach('card', first), hub.attach('card', first), hub.attach('card', second), hub.attach('gone', second)]).toEqual([true, false, true, false]);
+    expect([terminalOf(0).openedOn, appended]).toEqual([[first], [terminalOf(0).element]]);
+  });
+
+  it('keeps Shift+Enter as a new line in a board terminal that runs claude, and only there', () => {
+    const { hub, sent } = hubWithSpies();
+    hub.restore([info('card', { kind: 'board', title: 'claude' }), info('shell-card', { kind: 'board', title: 'shell' })]);
+    const shiftEnter = { key: 'Enter', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, type: 'keydown' };
+
+    expect([terminalOf(0).keyHandler?.(shiftEnter), terminalOf(1).keyHandler]).toEqual([false, null]);
+    expect(sent).toEqual([{ type: 'terminal.input', id: 'card', data: '\x1b\r' }]);
   });
 
   it('keeps the exit of a terminal that exited before the reconnect', () => {
