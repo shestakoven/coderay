@@ -106,12 +106,16 @@ export class TerminalHub {
     this.send({ type: 'terminal.close', id });
   }
 
-  attach(id: string, host: HTMLElement): void {
+  /** Shows the terminal in `host`; true when it was not shown there yet. */
+  attach(id: string, host: HTMLElement): boolean {
     const entry = this.entries.get(id);
-    if (!entry || entry.host === host) return;
+    if (!entry || entry.host === host) return false;
     entry.host = host;
-    entry.term.open(host);
+    // xterm opens into one element only, and a board card's view mounts a new host each time the card is opened: later hosts take its element.
+    if (entry.term.element) host.appendChild(entry.term.element);
+    else entry.term.open(host);
     this.fit(id);
+    return true;
   }
 
   fit(id: string): void {
@@ -149,8 +153,8 @@ export class TerminalHub {
     term.onData((data) => {
       this.send({ type: 'terminal.input', id: info.id, data });
     });
-    // xterm sends a plain CR for Shift+Enter; claude reads Meta+Enter (ESC CR) as a new line.
-    if (info.kind === 'agent') {
+    // xterm sends a plain CR for Shift+Enter; claude reads Meta+Enter (ESC CR) as a new line. A board card's terminal is titled by its engine.
+    if (info.kind === 'agent' || (info.kind === 'board' && info.title === 'claude')) {
       term.attachCustomKeyEventHandler((event) => {
         if (event.key !== 'Enter' || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return true;
         if (event.type === 'keydown') this.send({ type: 'terminal.input', id: info.id, data: '\x1b\r' });
