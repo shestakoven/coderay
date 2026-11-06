@@ -171,6 +171,7 @@ describe('BoardSessions', () => {
     });
     expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', title: 'claude', exited: false }]);
     expect(links()).toEqual([['claude', h.accounts.claude.homeDir(account)]]);
+    expect(h.changes.at(-1)!.cards[id]!.status).toBe('idle');
   });
 
   it('null starts under System even when the project has a default and the engine an active account', async () => {
@@ -228,6 +229,10 @@ describe('BoardSessions', () => {
     expect(statusOf(h, id)).toBe('working');
     expect(cardOf(h, id).workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
     expect(h.branchOf).toHaveBeenCalledWith('/work/tree');
+    expect(h.changes.at(-1)!.cards[id]!.workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
+    const heard = h.changes.length;
+    await send(h, id, 'tool-done', { cwd: '/work/tree' });
+    expect(h.changes).toHaveLength(heard);
     await send(h, id, 'turn-end');
     expect(statusOf(h, id)).toBe('unread');
     h.sessions.seen(id);
@@ -308,6 +313,7 @@ describe('BoardSessions', () => {
     const searched = await startCard(h, 'codex');
     const opencode = await startCard(h, 'opencode');
     const claude = await startCard(h, 'claude');
+    const unfound = await startCard(h, 'codex');
     const pinned = cardOf(h, claude).engineSessionId;
 
     await send(h, reported, 'turn-end', { sessionId: 'thread-1' });
@@ -321,6 +327,7 @@ describe('BoardSessions', () => {
 
     h.findSessionId.mockResolvedValueOnce('thread-2').mockResolvedValueOnce('ses_3');
     await send(h, searched, 'prompt', { prompt: 'x' });
+    expect(h.changes.at(-1)!.cards[searched]!.engineSessionId).toBe('thread-2');
     await type(h, opencode, '\r');
     expect(h.findSessionId.mock.calls).toEqual([
       [expect.objectContaining({ id: searched, engine: 'codex' }), startedAt],
@@ -332,6 +339,11 @@ describe('BoardSessions', () => {
 
     await send(h, searched, 'prompt', { prompt: 'again' });
     expect(h.findSessionId).toHaveBeenCalledTimes(2);
+
+    await send(h, unfound, 'prompt', { prompt: 'x' });
+    await send(h, unfound, 'prompt', { prompt: 'y' });
+    expect(h.findSessionId).toHaveBeenCalledTimes(3);
+    expect(cardOf(h, unfound).engineSessionId).toBeNull();
   });
 
   it('stops a card with SIGTERM and frees its terminal slot', async () => {
@@ -389,6 +401,7 @@ describe('BoardSessions', () => {
     });
     expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
     expect(cardOf(h, id)).toMatchObject({ status: 'idle', permission: 'edits', engineSessionId: sessionId });
+    expect(h.changes.at(-1)!.cards[id]!.status).toBe('idle');
   });
 
   it('starts the session even when linking the shared config fails', async () => {
@@ -405,5 +418,77 @@ describe('BoardSessions', () => {
     expect(h.ptys).toHaveLength(1);
     expect(statusOf(h, id)).toBe('idle');
     expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an id the card already holds, or another card holds, when a search answers', async () => {
+    const h = setup();
+    const [first, second, third] = [await startCard(h, 'codex'), await startCard(h, 'codex'), await startCard(h, 'codex')];
+    await send(h, first, 'turn-end', { sessionId: 'thread-1' });
+
+    h.findSessionId.mockResolvedValueOnce('thread-1');
+    await send(h, second, 'prompt', { prompt: 'x' });
+    expect(cardOf(h, second).engineSessionId).toBeNull();
+
+    let answer!: (id: string) => void;
+    h.findSessionId.mockReturnValueOnce(new Promise<string>((resolve) => (answer = resolve)));
+    await send(h, third, 'prompt', { prompt: 'x' });
+    await send(h, third, 'turn-end', { sessionId: 'thread-9' });
+    answer('thread-2');
+    await settle();
+    expect(cardOf(h, third).engineSessionId).toBe('thread-9');
+  });
+
+  it('starts a Terminal card without an engine session, account or model', async () => {
+    const h = setup();
+
+    const id = await h.sessions.start(h.columnId, { engine: 'shell', accountId: addAccount(h, 'claude'), model: 'opus' }, 80, 24);
+
+    expect(cardOf(h, id)).toMatchObject({ engine: 'shell', title: 'Terminal', accountId: null, model: null, engineSessionId: null, status: 'idle' });
+    expect(h.ptys[0]).toMatchObject({ file: '/bin/sh', args: ['-l'] });
+    expect(links()).toEqual([]);
+  });
+
+  it('waits four seconds of silence by default', async () => {
+    const h = setup();
+    const id = await startCard(h, 'opencode');
+
+    await type(h, id, '\r');
+    h.sessions.output(id);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(statusOf(h, id)).toBe('working');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(statusOf(h, id)).toBe('unread');
+  });
+
+  it('ignores events for a card that is stopped, unknown or deleted', async () => {
+    const h = setup();
+    const stored = h.store.addCard(h.columnId, {
+      title: 'Older', titleSource: 'default', engine: 'codex', accountId: null, model: null, permission: 'cli', engineSessionId: null,
+    }).id;
+    const exited = await startCard(h);
+    h.sessions.exited(exited);
+    h.changes.length = 0;
+
+    await send(h, stored, 'prompt', { prompt: 'Late', cwd: '/work/tree' });
+    await send(h, exited, 'prompt', { prompt: 'Late' });
+    await send(h, 'f'.repeat(16), 'prompt', { prompt: 'Nobody' });
+
+    expect(cardOf(h, stored)).toMatchObject({ status: 'stopped', title: 'Older', workdir: null });
+    expect(cardOf(h, exited)).toMatchObject({ status: 'stopped', title: 'claude' });
+    expect(h.findSessionId).not.toHaveBeenCalled();
+    expect(h.changes).toEqual([]);
+  });
+
+  it('stops notifying a listener that unsubscribed', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    const heard: BoardView[] = [];
+    const unsubscribe = h.sessions.onChange((board) => heard.push(board));
+
+    await send(h, id, 'prompt');
+    expect(heard).toHaveLength(1);
+    unsubscribe();
+    await send(h, id, 'permission');
+    expect(heard).toHaveLength(1);
   });
 });

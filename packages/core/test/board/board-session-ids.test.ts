@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CardEngine, CardRecord } from '@ide/protocol';
 import { AccountStore } from '../../src/accounts/account-store';
 import { opencodeCommand, type OpencodeCommand } from '../../src/agent/opencode/command';
@@ -92,13 +92,13 @@ function setup(over: Partial<Omit<SessionSearch, 'held'>> & { held?: string[] } 
 const SESSION_NAME = (id: string) => `rollout-2026-11-06T01-02-03-${id}.jsonl`;
 
 // Writes a rollout file under a day folder of today plus `offset` days, born at STARTED_AT plus `born`.
-function rollout(sessions: string, offset: number, id: string, born: number): string {
+function rollout(sessions: string, offset: number, id: string, born: number, at = STARTED_AT): string {
   const day = new Date();
   day.setDate(day.getDate() + offset);
   const dir = join(sessions, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, SESSION_NAME(id)), '{}\n');
-  births.set(join(dir, SESSION_NAME(id)), STARTED_AT + born);
+  births.set(join(dir, SESSION_NAME(id)), at + born);
   return dir;
 }
 
@@ -130,6 +130,7 @@ describe('sessionIdFinder for opencode', () => {
     const account = h.addAccount('opencode');
     const cli = fakeOpencode([JSON.stringify([
       listed('ses_mid', STARTED_AT + 200), listed('ses_held', STARTED_AT + 900), listed('ses_new', STARTED_AT + 500), listed('ses_old', STARTED_AT - 1),
+      { created: STARTED_AT + 9000 }, { id: 'ses_text', created: String(STARTED_AT + 9000) }, null, 'ses_str',
     ])]);
 
     const id = await h.find({ ...COMMANDS, opencode: cli.command })(card('opencode', account), STARTED_AT);
@@ -188,8 +189,16 @@ describe('sessionIdFinder for codex', () => {
     writeFileSync(join(today, 'notes.txt'), 'x');
     writeFileSync(join(today, 'rollout-2026-11-06T01-02-03-not-an-id.jsonl'), '{}\n');
     births.set(join(today, 'rollout-2026-11-06T01-02-03-not-an-id.jsonl'), STARTED_AT + 5000);
+    const prefixed = join(today, `backup-${SESSION_NAME(randomUUID())}`);
+    writeFileSync(prefixed, '{}\n');
+    births.set(prefixed, STARTED_AT + 6000);
+    const finder = (taken: string[]) => sessionIdFinder({ root: h.root, commands: COMMANDS, accounts: h.accounts, held: () => new Set(taken) });
 
     expect(await h.find()(card('codex', account), STARTED_AT)).toBe(fresh);
+    expect(await finder([held, fresh, mid])(card('codex', account), STARTED_AT)).toBeNull();
+    const edge = randomUUID();
+    rollout(sessions, 0, edge, 0);
+    expect(await finder([held, fresh, mid])(card('codex', account), STARTED_AT)).toBe(edge);
   });
 
   it("reads a System card's sessions from the CODEX_HOME of the command, in the day folders either side of today", async () => {
@@ -204,6 +213,23 @@ describe('sessionIdFinder for codex', () => {
     expect(await h.find(commands)(card('codex', null), STARTED_AT)).toBe(tomorrow);
     const held = sessionIdFinder({ root: h.root, commands, accounts: h.accounts, held: () => new Set([tomorrow]) });
     expect(await held(card('codex', null), STARTED_AT)).toBe(yesterday);
+  });
+
+  it('names the day folders with two digits for the month and the day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(new Date(2026, 2, 5, 12));
+    const startedAt = Date.now();
+    const h = setup();
+    const account = h.addAccount('codex');
+    const id = randomUUID();
+
+    const dir = rollout(join(h.accounts.codex.homeDir(account)!, 'sessions'), 0, id, 100, startedAt);
+
+    expect(dir.endsWith(join('2026', '03', '05'))).toBe(true);
+    expect(await h.find()(card('codex', account), startedAt)).toBe(id);
   });
 
   it('is null when the account has no sessions folder', async () => {
