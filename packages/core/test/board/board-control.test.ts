@@ -924,7 +924,7 @@ describe('BoardControl reviews', () => {
 
     await h.control.refresh(id);
 
-    expect(reviewOf(h, id)).toMatchObject({ source: 'owner', summary: null, status: null, spanFrom: 5_000, computedAt: 7_000, decidedAt: null, gitless: false, links: [] });
+    expect(reviewOf(h, id)).toMatchObject({ source: 'owner', summary: null, status: null, planId: null, spanFrom: 5_000, computedAt: 7_000, decidedAt: null, gitless: false, links: [] });
     expect(reviewOf(h, id).files).toEqual([view('src/a.ts', 'no-plan', '~', 2, 1), view('src/c.ts', 'no-plan', '+', 3, 0)]);
     expect(h.control.control(id).filesChanged).toBe(2);
     expect(h.control.pending(id)).toBe(false);
@@ -984,6 +984,7 @@ describe('BoardControl reviews', () => {
     const long = Array.from({ length: 16 }, () => 'n'.repeat(500));
     const longText = ['Changes sent back. Notes:', ...long.map((note) => `- ${note}`), 'Fix these and show the review again.'].join('\n');
 
+    refuses(() => respond(h, id, { kind: 'send-back', notes: [] }, first), 'Add a note first.');
     refuses(() => respond(h, id, { kind: 'send-back', notes: long }, first), `Your notes are too long to type: ${longText.length} of ${MAX_TYPED} characters.`);
     expect(typedTexts(h)).toEqual([]);
     expect(reviewOf(h, id).status).toBe('pending');
@@ -1116,14 +1117,35 @@ describe('BoardControl reviews', () => {
     expect(await h.control.diff(id, 'src/a.ts')).toMatchObject({ added: 2, removed: 1 });
   });
 
-  it('diff returns the hunks of a file against the span that holds it', async () => {
-    const h = await setup({ shadow: true });
-    const id = await startSpanned(h);
+  // The agent moves into a linked worktree outside the project at `at`, and the span for it is recorded.
+  async function intoWorktree(h: Harness, id: string, at: number): Promise<string> {
     const tree = tempDir('ide-board-control-tree-');
     sh(h.root, 'worktree', 'add', '-q', '--detach', tree);
+    h.clock.now = at;
     await send(h, id, 'tool-done', { cwd: tree });
     await vi.waitFor(() => expect(h.sessions.view().cards[id]!.workTop).toBe(tree), { timeout: 5000 });
     await vi.waitFor(() => expect(Object.keys(h.store.read(id).spans).sort()).toEqual([h.root, tree].sort()), { timeout: 5000 });
+    return tree;
+  }
+
+  it('a review made in a worktree outside the project counts from its oldest span and has no code links', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    const tree = await intoWorktree(h, id, 3_000);
+    await put(tree, { 'src/a.ts': A_EDITED });
+    await put(h.root, { 'src/c.ts': C_NEW });
+    h.index.edges = [{ from: 'src/a.ts', to: 'src/c.ts', kind: 'import' }];
+
+    await show(h, id, ['src/a.ts', 'src/c.ts']);
+
+    expect(reviewOf(h, id)).toMatchObject({ spanFrom: 1_000, worktreeOutside: true, links: [] });
+    expect(reviewOf(h, id).files.map((file) => file.path)).toEqual(['src/a.ts', 'src/c.ts']);
+  });
+
+  it('diff returns the hunks of a file against the span that holds it', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    const tree = await intoWorktree(h, id, 3_000);
     await put(tree, { 'src/a.ts': lines("import { b } from './b';", 'export const a = b + 1;') });
     await put(h.root, { 'src/c.ts': lines('export const c = 1;', 'export const d = 2;') });
     await h.control.refresh(id);
@@ -1138,6 +1160,57 @@ describe('BoardControl reviews', () => {
     expect(await h.control.diff(id, 'src/c.ts')).toMatchObject({
       added: 2, removed: 0, hunks: [{ lines: [{ op: 'add', text: 'export const c = 1;' }, { op: 'add', text: 'export const d = 2;' }] }],
     });
+  });
+
+  it('a replaced review and an on-demand review cannot be answered', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await show(h, id, []);
+    const replaced = reviewOf(h, id);
+    await show(h, id, [], 'Once more.');
+    await send(h, id, 'turn-end');
+
+    refuses(() => respond(h, id, ACCEPT, replaced), 'That review was replaced by a newer one.');
+    expect(reviewOf(h, id)).toMatchObject({ status: 'pending', summary: 'Once more.' });
+
+    await send(h, id, 'turn-end');
+    respond(h, id, ACCEPT);
+    await h.control.refresh(id);
+    refuses(() => respond(h, id, ACCEPT), 'An on-demand review has nothing to answer.');
+    expect(typedTexts(h)).toEqual(['Changes accepted.']);
+  });
+
+  it('a review of another card that ended before this one began does not claim its edits', async () => {
+    const h = await setup({ shadow: true });
+    const first = await startSpanned(h, 'claude');
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await show(h, first, ['src/a.ts']);
+    await send(h, first, 'turn-end');
+    h.clock.now = 2_000;
+    respond(h, first, ACCEPT);
+    h.clock.now = 3_000;
+    const second = await startSpanned(h, 'codex');
+    await put(h.root, { 'src/a.ts': `${A_EDITED}export const again = 3;\n` });
+
+    await show(h, second, []);
+
+    expect(reviewOf(h, second).files).toEqual([view('src/a.ts', 'unreported', '~', 1, 0)]);
+  });
+
+  it('a review lists at most 500 files, the flagged ones first, while files changed keeps the total', async () => {
+    const names = Array.from({ length: 502 }, (_, i) => `gen/f${String(i).padStart(3, '0')}.ts`);
+    const root = await makeRepo(Object.fromEntries(names.map((name) => [name, 'one\n'])));
+    const h = await setup({ root, shadow: true });
+    const id = await startSpanned(h);
+    await put(root, Object.fromEntries(names.map((name) => [name, 'two\n'])));
+
+    await show(h, id, names.slice(0, 500));
+
+    const { files } = reviewOf(h, id);
+    expect(files).toHaveLength(500);
+    expect(files.slice(0, 2).map((file) => [file.path, file.kind])).toEqual([['gen/f500.ts', 'unreported'], ['gen/f501.ts', 'unreported']]);
+    expect(files.at(-1)!.path).toBe('gen/f497.ts');
+    expect(h.control.control(id).filesChanged).toBe(502);
   });
 
   it('a gitless project gets an empty gitless review', async () => {
@@ -1155,6 +1228,11 @@ describe('BoardControl reviews', () => {
     expect(reviewOf(h, id)).toMatchObject({ source: 'owner', status: null, gitless: true, files: [], links: [], computedAt: 4_000, decidedAt: null });
     expect(h.control.control(id).filesChanged).toBeNull();
     expect(h.control.pending(id)).toBe(false);
+
+    await show(h, id, ['src/d.ts', 'src/new.ts']);
+
+    expect(reviewOf(h, id)).toMatchObject({ source: 'agent', status: 'pending', gitless: true, files: [] });
+    expect(h.control.pending(id)).toBe(true);
   });
 
   it('a review answer is refused while the agent is working, asking or stopped', async () => {
