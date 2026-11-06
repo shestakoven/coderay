@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import { EMPTY_CONTROL } from '@ide/protocol';
-import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot } from '@ide/protocol';
+import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot, OverviewGroup } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
+import type { PlanOverlay } from '../src/plan/overlay';
 import { availableTabs, freshMemory, SchemePane, showsToggle, type SchemeMemory, type SchemeResult, type SchemeTab } from '../src/scheme/SchemePane';
 import { Splitter } from '../src/scheme/Splitter';
 import type { TerminalHub } from '../src/terminal/terminal-hub';
@@ -19,6 +20,43 @@ import { demoSnapshot } from './snapshot';
 // the body's ref is set; the first effects of a component run before refs are filled, so the observer is set up by an effect that runs again
 // when the pane opens, or by a callback ref.
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
+
+// The map views are stand-ins that show up as <div data-view="overview" | "pending" | "c4"> and keep the props they were given, so a test reads
+// what the pane hands them. Contract the pane keeps for the Overview and C4 bodies: each view sits inside one ReactFlowProvider (stand-in:
+// <div data-flow>), the C4 view inside one PlanOverlayContext.Provider (stand-in: <div data-overlay>, which keeps the value it was given), and a
+// component below the provider that asks useReactFlow() for fitView refits through it.
+const seen = vi.hoisted(() => ({
+  overview: [] as Record<string, unknown>[],
+  pending: [] as Record<string, unknown>[],
+  c4: [] as Record<string, unknown>[],
+  overlays: [] as unknown[],
+  fit: vi.fn(),
+}));
+vi.mock('../src/overview/OverviewView', async () => {
+  const { createElement } = await import('react');
+  return {
+    OverviewView: (props: Record<string, unknown>) => (seen.overview.push(props), createElement('div', { 'data-view': 'overview' })),
+    OverviewPending: (props: Record<string, unknown>) => (seen.pending.push(props), createElement('div', { 'data-view': 'pending' })),
+  };
+});
+vi.mock('../src/c4/C4View', async () => {
+  const { createElement } = await import('react');
+  return { C4View: (props: Record<string, unknown>) => (seen.c4.push(props), createElement('div', { 'data-view': 'c4' })) };
+});
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<typeof import('@xyflow/react')>()),
+    ReactFlowProvider: ({ children }: { children?: unknown }) => createElement('div', { 'data-flow': '' }, children as never),
+    useReactFlow: () => ({ fitView: seen.fit }),
+  };
+});
+vi.mock('../src/plan/overlay', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/plan/overlay')>();
+  const { createElement } = await import('react');
+  const Provider = ({ value, children }: { value: unknown; children?: unknown }) => (seen.overlays.push(value), createElement('div', { 'data-overlay': '' }, children as never));
+  return { ...real, PlanOverlayContext: Object.assign(Object.create(real.PlanOverlayContext), { Provider }) };
+});
 
 const noop = () => undefined;
 class FakeNode {}
@@ -63,6 +101,8 @@ function resizeBodyTo(width: number) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  seen.overview.length = seen.pending.length = seen.c4.length = seen.overlays.length = 0;
+  seen.fit.mockClear();
   resizeListeners.clear();
   FakeResizeObserver.live.clear();
   fakeDocument.activeElement = null;
@@ -106,9 +146,11 @@ const overview: MapOverview = { state: 'ready', error: null, basedOnCurrentMap: 
 const container: C4Container = {
   id: 'container:backend', name: 'backend', role: 'api', tech: 'Python', launch: [], entryFiles: [], entryMissing: [], files: 1, components: [], componentLinks: [], group: null, evidence: [],
 };
+const group: OverviewGroup = { id: 'group:api', name: 'API', summary: 'HTTP entry points', lane: 'interface', noise: false, files: 3, components: [] };
 const c4Of = (containers: C4Container[]): C4Model => ({ containers, externals: [], links: [], tooling: [], warnings: [] });
 
 const ready: BackgroundAiStatus = { state: 'ready', engine: 'claude', modelId: 'haiku', note: null };
+const off: BackgroundAiStatus = { state: 'off', reason: 'choice', engine: null, hint: 'Pick a model in Settings.' };
 
 const classesOf = (host: Host): string[] => String(host.props.className ?? '').split(' ');
 const selected = (host: Host): boolean => String(host.props['aria-selected']) === 'true';
@@ -736,5 +778,95 @@ describe('scheme pane', () => {
       expect([innerWidth, narrow.separator()?.props['aria-orientation']]).toEqual([innerWidth, expected]);
       narrow.screen.unmount();
     }
+  });
+
+  describe('map tabs', () => {
+    const full: MapSnapshot = { ...demoSnapshot(), overview: { ...overview, groups: [group] }, c4: c4Of([container]) };
+    const part = { path: 'src/api/a.ts', role: 'entry', kind: 'change' as const, closest: null, alreadyExists: true };
+
+    /** The pane on its own, read through the markers the stand-ins leave. */
+    function paneOn(view: CardView, props: Partial<ComponentProps<typeof SchemePane>>) {
+      const screen = mountTree(<SchemePane {...paneProps(view, props)} />);
+      const viewOf = (name: string) => screen.find((host) => host.props['data-view'] === name);
+      const marked = (marker: string) => screen.all((host) => host.props[marker] !== undefined).length;
+      const inside = (host: Host | undefined, marker: string) => {
+        for (let node = host?.parent ?? null; node; node = node.parent) if (node.props[marker] !== undefined) return true;
+        return false;
+      };
+      return { screen, viewOf, marked, inside };
+    }
+
+    it('shows Overview and C4 only with data, each map in one ReactFlowProvider', () => {
+      const view = card('p1', 'working');
+      const labels = (snapshot: MapSnapshot | null) => paneOn(view, { tab: 'review', snapshot }).screen.all((host) => host.props.role === 'tab').map((tab) => textOf(tab).trim());
+      expect([labels(null), labels(demoSnapshot()), labels(full), labels({ ...demoSnapshot(), overview, c4: c4Of([]) })])
+        .toEqual([['Review'], ['Review'], ['Review', 'Overview', 'C4'], ['Review', 'Overview']]);
+
+      // Overview is the overview itself once it has groups; its rebuild asks the core.
+      const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
+      const onOpenSettings = vi.fn();
+      const drawn = paneOn(view, { tab: 'overview', snapshot: full, send, backgroundAi: off, onOpenSettings });
+      expect([drawn.viewOf('overview') !== undefined, drawn.viewOf('pending'), drawn.viewOf('c4'), drawn.marked('data-flow'), drawn.inside(drawn.viewOf('overview'), 'data-flow'), drawn.marked('data-overlay')])
+        .toEqual([true, undefined, undefined, 1, true, 0]);
+      const given = seen.overview.at(-1)!;
+      expect([given.snapshot, given.overview]).toEqual([full, full.overview]);
+      expect(given.snapshot).toBe(full);
+      (given.onRebuild as () => void)();
+      expect(send.mock.calls).toEqual([[{ type: 'map.overview' }]]);
+
+      // Without groups it is the pending card, with the background AI and the settings of the pane.
+      send.mockClear();
+      const waiting = paneOn(view, { tab: 'overview', snapshot: { ...demoSnapshot(), overview, c4: c4Of([container]) }, send, backgroundAi: off, onOpenSettings });
+      expect([waiting.viewOf('pending') !== undefined, waiting.viewOf('overview'), waiting.marked('data-overlay')]).toEqual([true, undefined, 0]);
+      const asked = seen.pending.at(-1)!;
+      expect([asked.overview, asked.backgroundAi]).toEqual([overview, off]);
+      (asked.onRebuild as () => void)();
+      (asked.onOpenSettings as () => void)();
+      expect([send.mock.calls, onOpenSettings.mock.calls.length]).toEqual([[[{ type: 'map.overview' }]], 1]);
+
+      // C4 draws the container model of the snapshot.
+      const containers = paneOn(view, { tab: 'c4', snapshot: full });
+      expect([containers.viewOf('c4') !== undefined, containers.viewOf('overview'), containers.viewOf('pending'), containers.marked('data-flow'), containers.inside(containers.viewOf('c4'), 'data-flow')])
+        .toEqual([true, undefined, undefined, 1, true]);
+      const modeled = seen.c4.at(-1)!;
+      expect([modeled.snapshot, modeled.model]).toEqual([full, full.c4]);
+      expect(modeled.model).toBe(full.c4);
+    });
+
+    it('C4 gets the plan overlay of the card', () => {
+      const overlayOn = (control: CardControl) => {
+        seen.overlays.length = 0;
+        const shown = paneOn(card('p1', 'needs-you', { control }), { tab: 'c4', snapshot: full });
+        const inside = shown.inside(shown.viewOf('c4'), 'data-overlay');
+        const value = seen.overlays.at(-1) as PlanOverlay | undefined;
+        return { inside, marked: [...(value?.marks.components.keys() ?? [])], dimOthers: value?.dimOthers };
+      };
+      // The plan the card waits on marks the component it changes and dims the rest; an approved one marks without dimming;
+      // no plan, or a superseded one, marks nothing.
+      expect([
+        overlayOn(controlOf({ plan: planView({ parts: [part] }) })),
+        overlayOn(controlOf({ plan: planView({ parts: [part], status: 'approved', decidedAt: 150 }) })),
+        overlayOn(EMPTY_CONTROL),
+        overlayOn(controlOf({ plan: planView({ parts: [part], status: 'superseded' }) })),
+      ]).toEqual([
+        { inside: true, marked: ['folder:src/api'], dimOthers: true },
+        { inside: true, marked: ['folder:src/api'], dimOthers: false },
+        { inside: true, marked: [], dimOthers: false },
+        { inside: true, marked: [], dimOthers: false },
+      ]);
+    });
+
+    it('C4 refits once per pane resize', () => {
+      paneOn(card('p1', 'working'), { tab: 'c4', snapshot: full });
+      vi.advanceTimersByTime(SETTLE_MS);
+      seen.fit.mockClear();
+
+      resizeBodyTo(640);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(seen.fit).toHaveBeenCalledTimes(1);
+      resizeBodyTo(720);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(seen.fit).toHaveBeenCalledTimes(2);
+    });
   });
 });
