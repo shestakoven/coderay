@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { WebSocket } from 'ws';
 import { DEFAULT_COLUMNS, type BoardView, type CardStatus, type LaunchSettingsView, type ServerMessage } from '@ide/protocol';
+import { projectDir } from '../src/home';
 import { isAlive } from '../src/os-process';
 import { FAKE_OPENCODE } from './fake-opencode/fake';
 import { argValue, FAKE_CLAUDE, readRecords } from './fake-claude/fake';
@@ -366,6 +367,73 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
     });
     expect([second === first, ping.status, (await (await connect(second)).listTools()).tools.length]).toEqual([false, 404, 3]);
+  });
+
+  it("shows a plan proposed through the card's coderay server and types the owner's answer", async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.mcpConnected === true, 'the card connected to coderay');
+    const plan = {
+      title: 'Add the notes',
+      summary: 'Notes go in a new file.',
+      parts: [
+        { path: 'notes.txt', role: 'the notes today', kind: 'change' },
+        { path: 'src/new.ts', role: 'the new home', kind: 'new' },
+        { path: 'src/gone.ts', role: 'not there', kind: 'change' },
+      ],
+    };
+
+    prompt(main.client, cardId, `/plan ${JSON.stringify(plan)}`);
+
+    const board = await waitBoard(main.client, (b) => b.cards[cardId]?.control.plan?.status === 'pending', 'the plan pending on the card');
+    expect(board.cards[cardId]).toMatchObject({ status: 'needs-you', control: { plan: { revision: 1, title: 'Add the notes', gitless: false } } });
+    expect(board.cards[cardId]!.control.plan!.parts.map((part) => [part.path, part.kind])).toEqual([['notes.txt', 'change'], ['src/new.ts', 'new'], ['src/gone.ts', 'missing']]);
+    await waitFor(() => terminalText(main.client, cardId).includes("The plan is on the owner's screen"), 'the agent told to wait, its turn over', 30_000);
+
+    const planId = board.cards[cardId]!.control.plan!.id;
+    main.client.send({ type: 'board.plan.answer', requestId: 'answer-1', cardId, planId, revision: 1, answer: { kind: 'approve', notes: [] } });
+    const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-1'), 'the answer to the plan answer', 30_000);
+    expect(result).toMatchObject({ error: null });
+    await waitFor(() => terminalText(main.client, cardId).includes('fake answer to: Plan approved. Go ahead.'), 'the agent got the owner message', 30_000);
+    const approved = await waitBoard(main.client, (b) => b.cards[cardId]?.control.plan?.status === 'approved', 'the plan approved');
+    expect(approved.cards[cardId]!.status).not.toBe('needs-you');
+
+    main.client.send({ type: 'board.plan.answer', requestId: 'answer-2', cardId, planId, revision: 1, answer: { kind: 'approve', notes: [] } });
+    const refused = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-2'), 'the answer to the second plan answer', 30_000);
+    expect(refused).toMatchObject({ error: 'That plan was already answered.' });
+
+    const stored = (): Record<string, unknown> => (JSON.parse(readFileSync(join(projectDir(join(main.base, 'home'), join(main.base, 'project')), 'board-control.json'), 'utf8')) as { cards: Record<string, unknown> }).cards;
+    expect(Object.keys(stored())).toEqual([cardId]);
+    main.client.send({ type: 'board.session.stop', cardId });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'stopped', 'the card stopped');
+    main.client.send({ type: 'board.card.delete', cardId });
+    await waitFor(() => (Object.keys(stored()).length === 0 ? true : undefined), 'the plans of the deleted card dropped', 30_000);
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it('checks a pending plan from before a core restart again once the map is ready', async () => {
+    const first = await startMain();
+    const cardId = await startCard(first);
+    await first.stop();
+    const root = join(first.base, 'project');
+    const part = { path: 'notes.txt', role: 'the notes today', kind: 'change' as const };
+    const plan = {
+      id: '0123456789abcdef', revision: 1, title: 'Edit the notes', summary: 'Small.', status: 'pending', editedBeforeAnswer: [], worktreeOutside: false,
+      indexReady: false, gitless: false, proposedAt: 1, decidedAt: null, links: [],
+      parts: [{ ...part, closest: null, alreadyExists: false }],
+    };
+    const directory = projectDir(join(first.base, 'home'), root);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'board-control.json'), JSON.stringify({
+      version: 1,
+      cards: { [cardId]: { plans: [plan], review: null, spans: {}, fingerprint: null, proposals: { [plan.id]: { parts: [part], links: [], workdir: { top: root, relation: 'root' } } } } },
+    }));
+
+    const second = await startMain({ base: first.base });
+
+    const board = await waitBoard(second.client, (b) => b.cards[cardId]?.control.plan?.indexReady === true, 'the plan checked again against the map');
+    expect(board.cards[cardId]!.control.plan).toMatchObject({ id: plan.id, revision: 1, status: 'pending' });
+    expect(board.cards[cardId]!.control.plan!.parts.map((p) => [p.path, p.kind])).toEqual([['notes.txt', 'change']]);
   });
 
   it('saves the launch settings and sends the new view to every client', async () => {

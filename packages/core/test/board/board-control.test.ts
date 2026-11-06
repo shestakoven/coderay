@@ -126,6 +126,13 @@ function refuses(run: () => void, message: string): void {
   expect(error.message).toBe(message);
 }
 
+// A new conversation in the same card.
+async function restart(h: Harness, id: string): Promise<void> {
+  await h.sessions.stop(id);
+  await h.sessions.restart(id, 100, 30);
+  h.sessions.connected(id);
+}
+
 // The plan is proposed, and the fingerprint the edit check compares with is taken.
 async function proposeWatched(h: Harness, id: string): Promise<CardPlanView> {
   await propose(h, id, SMALL_PLAN);
@@ -382,6 +389,7 @@ describe('BoardControl', () => {
     await send(h, id, 'turn-end');
 
     refuses(() => answer(h, id, first), 'That plan was replaced by a newer one.');
+    refuses(() => h.control.answerPlan(id, second.id, 1, APPROVE), 'That plan was replaced by a newer one.');
 
     expect(typedTexts(h)).toEqual([]);
     expect(planOf(h, id)).toMatchObject({ id: second.id, status: 'pending' });
@@ -504,7 +512,7 @@ describe('BoardControl', () => {
     expect(h.control.pending(restarted)).toBe(false);
     expect(h.control.control(restarted).plan?.status).not.toBe('pending');
     expect(statusOf(h, restarted)).toBe('idle');
-    expect(thrown(() => answer(h, restarted, closed))).toBeInstanceOf(BoardError);
+    refuses(() => answer(h, restarted, closed), 'This plan was for an earlier conversation.');
     expect(typedTexts(h)).toEqual([]);
 
     expect(h.control.pending(resumed)).toBe(true);
@@ -531,6 +539,87 @@ describe('BoardControl', () => {
     expect(h.sessions.view().cards[id]!.control.plan).toMatchObject({ revision: 2, status: 'superseded' });
     expect(h.control.pending(id)).toBe(false);
     expect(statusOf(h, id)).toBe('idle');
+  });
+
+  it('the approved plan is the latest approved or answered one of this conversation', async () => {
+    const h = await setup();
+    const id = await startCard(h);
+    expect(h.control.approvedPlan(id)).toBeNull();
+
+    await propose(h, id);
+    expect(h.control.approvedPlan(id)).toBeNull();
+    await send(h, id, 'turn-end');
+    answer(h, id, planOf(h, id), { kind: 'notes', notes: [{ path: null, text: 'Split it' }] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.control.approvedPlan(id)).toBeNull();
+
+    await propose(h, id);
+    await send(h, id, 'turn-end');
+    answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.control.approvedPlan(id)).toMatchObject({ revision: 2, status: 'approved' });
+
+    await propose(h, id);
+    expect(h.control.approvedPlan(id)).toMatchObject({ revision: 2 });
+    await send(h, id, 'turn-end');
+    await send(h, id, 'prompt', { prompt: 'Go on, but keep it small' });
+    expect(h.control.approvedPlan(id)).toMatchObject({ revision: 3, status: 'answered' });
+
+    await restart(h, id);
+    expect(h.control.approvedPlan(id)).toBeNull();
+  });
+
+  it('a restart leaves an approved plan read-only, and a second restart keeps it so', async () => {
+    const h = await setup();
+    const id = await startCard(h);
+    await propose(h, id);
+    await send(h, id, 'turn-end');
+    answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
+
+    for (const times of [1, 2]) {
+      await restart(h, id);
+      expect(h.control.control(id).plan, `after restart ${times}`).toMatchObject({ revision: 1, status: 'superseded' });
+      expect(h.control.approvedPlan(id)).toBeNull();
+      expect(h.control.pending(id)).toBe(false);
+      expect(statusOf(h, id)).toBe('idle');
+    }
+  });
+
+  it("a proposal after a restart is the new conversation's pending plan", async () => {
+    const h = await setup();
+    const id = await startCard(h);
+    await propose(h, id);
+    await send(h, id, 'turn-end');
+    answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
+    await restart(h, id);
+
+    await propose(h, id);
+
+    expect(h.control.control(id).plan).toMatchObject({ revision: 2, status: 'pending' });
+    expect(h.control.pending(id)).toBe(true);
+    expect(statusOf(h, id)).toBe('needs-you');
+    await send(h, id, 'turn-end');
+    answer(h, id);
+    expect(typedTexts(h)).toEqual(['Plan approved. Go ahead.', 'Plan approved. Go ahead.']);
+    expect(h.control.approvedPlan(id)).toMatchObject({ revision: 2, status: 'approved' });
+  });
+
+  it('removing a card drops its plans, and a proposal still being checked is refused', async () => {
+    const h = await setup();
+    const [gone, late] = [await startCard(h), await startCard(h)];
+    await propose(h, gone);
+    await propose(h, late);
+
+    h.control.remove(gone);
+    expect(h.control.control(gone).plan).toBeNull();
+    expect(Object.keys(h.store.all())).toEqual([late]);
+
+    const checking = propose(h, late);
+    h.control.remove(late);
+    await expect(checking).rejects.toThrow('This card is no longer on the board.');
+    expect(h.store.all()).toEqual({});
   });
 
   describe('a button answer is refused while the agent cannot be answered', () => {
