@@ -1,6 +1,6 @@
 import type { CardStatus } from '@ide/protocol';
 
-export const STATUS_SIGNALS = ['start', 'prompt', 'tool-done', 'permission', 'turn-end', 'quiet', 'seen', 'exit'] as const;
+export const STATUS_SIGNALS = ['start', 'prompt', 'tool-done', 'permission', 'turn-end', 'quiet', 'seen', 'exit', 'fail', 'question'] as const;
 
 export type StatusSignal = (typeof STATUS_SIGNALS)[number];
 
@@ -15,7 +15,7 @@ export interface BoardEvent {
 }
 
 export function nextStatus(status: CardStatus, signal: StatusSignal): CardStatus {
-  if (status === 'stopped') return signal === 'start' ? 'idle' : 'stopped';
+  if (status === 'stopped' || status === 'failed') return signal === 'start' ? 'idle' : status;
   switch (signal) {
     case 'start':
       return 'idle';
@@ -32,5 +32,9 @@ export function nextStatus(status: CardStatus, signal: StatusSignal): CardStatus
       return status === 'unread' ? 'idle' : status;
     case 'exit':
       return 'stopped';
+    case 'fail':
+      return 'failed';
+    case 'question':
+      return status === 'idle' ? 'needs-you' : status;
   }
 }

@@ -185,6 +185,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         ? { type, requestId, columnId, engine, accountId, model, cols, rows }
         : null;
     case 'board.session.resume':
+    case 'board.session.restart':
       return isBoardId(cardId) && isSize(cols) && isSize(rows) ? { type, requestId, cardId, cols, rows } : null;
     case 'launch.settings.save': {
       const parsed = parseLaunchSettings(settings);

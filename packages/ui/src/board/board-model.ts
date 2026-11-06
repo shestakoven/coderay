@@ -7,7 +7,7 @@ export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 
 export type ArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
 
-export type ChipTone = 'needs-you' | 'working' | 'unread' | 'idle' | 'stopped';
+export type ChipTone = 'needs-you' | 'working' | 'unread' | 'idle' | 'stopped' | 'failed';
 
 export interface CardPlace {
   columnId: string;
@@ -35,7 +35,7 @@ export function filterCounts(board: BoardView): Record<BoardFilter, number> {
   return { all: count('all'), 'needs-you': count('needs-you'), working: count('working'), unread: count('unread') };
 }
 
-const CHIP_TEXT: Record<ChipTone, string> = { 'needs-you': 'Needs you', working: 'Working', unread: 'Unread', idle: 'Idle', stopped: 'Stopped' };
+const CHIP_TEXT: Record<ChipTone, string> = { 'needs-you': 'Needs you', working: 'Working', unread: 'Unread', idle: 'Idle', stopped: 'Stopped', failed: 'Failed' };
 
 export const statusChip = (card: CardView): { text: string; tone: ChipTone } => ({ text: CHIP_TEXT[card.status], tone: card.status });
 

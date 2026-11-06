@@ -26,11 +26,13 @@ export const PERMISSION_ARGS: Record<EngineId, Record<PermissionChoice, readonly
   claude: { cli: [], edits: ['--permission-mode', 'acceptEdits'], all: ['--dangerously-skip-permissions'] },
   codex: {
     cli: [],
-    edits: ['--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write'],
+    edits: ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request'],
     all: ['--dangerously-bypass-approvals-and-sandbox'],
   },
   opencode: { cli: [], edits: [], all: ['--auto'] },
 };
+
+export const CODEX_EDITS_NOTE = 'codex has no exact match: edits inside the workspace are allowed and codex asks for commands only when it decides to.';
 
 export const OPENCODE_EDITS_CONFIG = '{"permission":{"edit":"allow","bash":"ask"}}';
 

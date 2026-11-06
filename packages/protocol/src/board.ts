@@ -4,7 +4,7 @@ export type CardEngine = EngineId | 'shell';
 
 export type PermissionChoice = 'cli' | 'edits' | 'all';
 
-export type CardStatus = 'working' | 'needs-you' | 'unread' | 'idle' | 'stopped';
+export type CardStatus = 'working' | 'needs-you' | 'unread' | 'idle' | 'stopped' | 'failed';
 
 export type TitleSource = 'default' | 'prompt' | 'owner';
 
@@ -25,6 +25,8 @@ export interface CardView extends CardRecord {
   workdir: { path: string; branch: string | null } | null;
   /** Whether Resume can pick the conversation up: a claude card needs its transcript on disk too. Absent means "when it has a session id". */
   resumable?: boolean;
+  /** The line the CLI died with right after its launch; null unless the card is failed. */
+  failure: string | null;
 }
 
 export interface BoardColumn {
@@ -67,6 +69,7 @@ export type BoardClientMessage =
   | { type: 'board.card.seen'; cardId: string }
   | { type: 'board.session.new'; requestId: string; columnId: string; engine: CardEngine; accountId: string | null; model: string | null; cols: number; rows: number }
   | { type: 'board.session.resume'; requestId: string; cardId: string; cols: number; rows: number }
+  | { type: 'board.session.restart'; requestId: string; cardId: string; cols: number; rows: number }
   | { type: 'board.session.stop'; cardId: string }
   | { type: 'launch.settings.save'; requestId: string; level: 'ide' | 'project'; settings: LaunchSettings };
 

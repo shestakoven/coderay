@@ -275,8 +275,8 @@ try {
   // Registered before the clients' broadcast: a throw here would keep terminal.exit from the clients.
   terminals.onMessage((message) => {
     try {
-      if (message.type === 'terminal.output') boards.output(message.id);
-      else if (message.type === 'terminal.exit') boards.exited(message.id);
+      if (message.type === 'terminal.output') boards.output(message.id, message.data);
+      else if (message.type === 'terminal.exit') boards.exited(message.id, message.code);
     } catch (error) {
       console.error(`board: could not follow a terminal: ${String(error)}`);
     }
@@ -585,6 +585,10 @@ try {
           await boards.resume(message.cardId, message.cols, message.rows);
           reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
           return;
+        case 'board.session.restart':
+          await boards.restart(message.cardId, message.cols, message.rows);
+          reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
+          return;
         case 'board.session.stop':
           await boards.stop(message.cardId);
           return;
@@ -706,7 +710,7 @@ try {
         await answerProviders(message, profiles, reply);
         return;
       case 'terminal.open':
-        // A card's terminal opens and closes with its session: board.session.resume, board.session.stop, board.card.delete.
+        // A card's terminal opens and closes with its session: board.session.resume, board.session.restart, board.session.stop, board.card.delete.
         if (isCard(message.id)) return;
         if (message.kind === 'agent') {
           await watching;
@@ -749,6 +753,7 @@ try {
       case 'board.card.seen':
       case 'board.session.new':
       case 'board.session.resume':
+      case 'board.session.restart':
       case 'board.session.stop':
       case 'launch.settings.save':
         await handleBoard(message, reply);

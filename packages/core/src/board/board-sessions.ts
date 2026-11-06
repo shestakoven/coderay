@@ -13,6 +13,7 @@ import { BoardError, type BoardStore } from './board-store';
 import { cardLaunch, LaunchError, type CardCommands } from './card-launch';
 import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
 import type { LaunchSettingsStore } from './launch-settings';
+import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
 
 export interface BoardSessionsOptions {
   root: string;
@@ -43,9 +44,19 @@ interface Live {
   startedAt: number;
   searched: boolean;
   quiet: NodeJS.Timeout | undefined;
+  screen: ScreenTail;
+  prompted: boolean;
+  // The owner pressed Enter, Esc, Ctrl-C or Ctrl-D: an exit after that is their answer, not a failed launch.
+  answered: boolean;
+  failure: string | null;
+  asking: NodeJS.Timeout | undefined;
 }
 
 const DEFAULT_QUIET_MS = 4000;
+const STARTUP_QUESTION_MS = 2000;
+const FAILED_LAUNCH_MS = 5000;
+const ENDING_KEYS = /[\r\x03\x04]/;
+const ESC = '\x1b';
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
@@ -53,6 +64,9 @@ const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || e
 const takesReportedId = (engine: CardEngine): boolean => engine !== 'shell';
 // claude reports its prompts through hooks; codex and opencode only show them as an Enter in the PTY.
 const promptsOnEnter = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
+const ended = (status: CardStatus): boolean => status === 'stopped' || status === 'failed';
+// The process itself starts, stops and fails a card, and the core reads its startup questions off the screen.
+const CORE_SIGNALS: ReadonlySet<StatusSignal> = new Set(['start', 'exit', 'fail', 'question']);
 
 export class BoardSessions {
   private readonly options: BoardSessionsOptions;
@@ -77,7 +91,9 @@ export class BoardSessions {
     const { columns, cards } = this.options.store.read();
     const views = Object.values(cards).map((card): [string, CardView] => {
       const live = this.live.get(card.id);
-      return [card.id, { ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card) }];
+      return [card.id, {
+        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null,
+      }];
     });
     return { columns, cards: Object.fromEntries(views) };
   }
@@ -113,9 +129,23 @@ export class BoardSessions {
 
   resume(cardId: string, cols: number, rows: number): Promise<void> {
     return this.serial(cardId, async () => {
-      if ((this.live.get(cardId)?.status ?? 'stopped') !== 'stopped') throw new LaunchError('This session is already running.');
+      this.mustBeEnded(cardId);
       await this.options.terminals.close(cardId);
       this.launch(this.cardOf(cardId), true, cols, rows);
+      this.emit();
+    });
+  }
+
+  /** A new CLI process in the same card, with a new conversation. */
+  restart(cardId: string, cols: number, rows: number): Promise<void> {
+    return this.serial(cardId, async () => {
+      this.mustBeEnded(cardId);
+      await this.options.terminals.close(cardId);
+      const card = this.cardOf(cardId);
+      const engineSessionId = card.engine === 'claude' ? randomUUID() : null;
+      // Stored once the process runs: a launch that throws keeps the old conversation resumable.
+      this.launch({ ...card, engineSessionId }, false, cols, rows);
+      this.options.store.updateCard(cardId, { engineSessionId });
       this.emit();
     });
   }
@@ -123,7 +153,7 @@ export class BoardSessions {
   stop(cardId: string): Promise<void> {
     return this.serial(cardId, async () => {
       await this.options.terminals.close(cardId);
-      this.exited(cardId);
+      this.signal(cardId, 'exit');
     });
   }
 
@@ -131,6 +161,7 @@ export class BoardSessions {
     return this.serial(cardId, async () => {
       await this.options.terminals.close(cardId);
       clearTimeout(this.live.get(cardId)?.quiet);
+      clearTimeout(this.live.get(cardId)?.asking);
       this.live.delete(cardId);
       this.options.store.deleteCard(cardId);
       removeBoardHookFiles(this.options.runDir, cardId);
@@ -142,16 +173,21 @@ export class BoardSessions {
     this.signal(cardId, 'seen');
   }
 
-  exited(cardId: string): void {
-    this.signal(cardId, 'exit');
+  /** A non-zero exit soon after launch, before the owner answered anything, is a failed launch. */
+  exited(cardId: string, code: number | null): void {
+    const live = this.live.get(cardId);
+    if (live === undefined) return;
+    const failed = code !== null && code !== 0 && !live.answered && Date.now() - live.startedAt < FAILED_LAUNCH_MS;
+    if (!this.step(live, failed ? 'fail' : 'exit')) return;
+    if (failed) live.failure = failureLine(live.screen.text) ?? `Exited with code ${code} right after launch.`;
+    this.emit();
   }
 
   event(event: BoardEvent): void {
-    // Only the process itself starts and stops a card.
-    if (event.signal === 'start' || event.signal === 'exit') return;
+    if (CORE_SIGNALS.has(event.signal)) return;
     const live = this.live.get(event.cardId);
     let card = this.record(event.cardId);
-    if (live === undefined || card === undefined || live.status === 'stopped') return;
+    if (live === undefined || card === undefined || ended(live.status)) return;
     let changed = false;
     if (event.cwd !== undefined) this.follow(live, event.cwd);
     if (event.sessionId !== undefined && takesReportedId(card.engine) && event.sessionId !== card.engineSessionId) {
@@ -167,14 +203,29 @@ export class BoardSessions {
     const live = this.live.get(cardId);
     if (live === undefined) return;
     this.options.terminals.input(cardId, data);
+    if (ENDING_KEYS.test(data) || data === ESC) {
+      live.answered = true;
+      // Before the first prompt the key answers what the CLI asked: it is not a prompt, and only the screen drawn next can ask again.
+      if (!live.prompted) {
+        live.screen = new ScreenTail();
+        if (live.status === 'needs-you') {
+          if (this.step(live, 'start')) this.emit();
+          return;
+        }
+      }
+    }
     if (data !== '\r' || !promptsOnEnter(live.engine)) return;
     const card = this.record(cardId);
     if (card !== undefined && this.prompted(card, live)) this.emit();
   }
 
-  output(cardId: string): void {
+  output(cardId: string, data: string): void {
     const live = this.live.get(cardId);
-    if (live?.engine === 'opencode') this.arm(live);
+    if (live === undefined) return;
+    live.screen.push(data);
+    if (live.engine === 'opencode') this.arm(live);
+    // A question drawn after the first check is asked as soon as it shows.
+    if (Date.now() - live.startedAt >= STARTUP_QUESTION_MS) this.ask(live);
   }
 
   private launch(card: CardRecord, resume: boolean, cols: number, rows: number): void {
@@ -184,9 +235,22 @@ export class BoardSessions {
     const hooked = card.engine === 'claude' || card.engine === 'codex';
     const { claudeSettingsPath, codexNotify } = hooked ? writeBoardHookFiles(runDir, card.id, hookTarget) : NO_HOOK_FILES;
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify }));
-    this.live.set(card.id, {
+    const live: Live = {
       engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
-    });
+      screen: new ScreenTail(), prompted: false, answered: false, failure: null, asking: undefined,
+    };
+    // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
+    live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
+    this.live.set(card.id, live);
+  }
+
+  private ask(live: Live): void {
+    if (live.prompted || live.status !== 'idle' || live.engine === 'shell' || !asksAtStartup(live.engine, live.screen.text)) return;
+    if (this.step(live, 'question')) this.emit();
+  }
+
+  private mustBeEnded(cardId: string): void {
+    if (!ended(this.live.get(cardId)?.status ?? 'stopped')) throw new LaunchError('This session is already running.');
   }
 
   // claude takes its session id at start but writes the transcript only with the first prompt; --resume without it fails.
@@ -222,7 +286,8 @@ export class BoardSessions {
   }
 
   private prompted(card: CardRecord, live: Live): boolean {
-    if (live.status === 'stopped') return false;
+    if (ended(live.status)) return false;
+    live.prompted = true;
     const changed = this.step(live, 'prompt');
     if (live.engine === 'opencode') this.arm(live);
     this.search(card, live);
@@ -279,11 +344,14 @@ export class BoardSessions {
     const status = nextStatus(live.status, signal);
     if (status === live.status) return false;
     live.status = status;
-    if (status === 'stopped') clearTimeout(live.quiet);
+    if (ended(status)) {
+      clearTimeout(live.quiet);
+      clearTimeout(live.asking);
+    }
     return true;
   }
 
-  // stop, delete and resume of one card run one after another: none acts while another still waits for the process to go.
+  // stop, delete, resume and restart of one card run one after another: none acts while another still waits for the process to go.
   private async serial(cardId: string, task: () => Promise<void>): Promise<void> {
     this.cardOf(cardId);
     const run = (this.busy.get(cardId) ?? Promise.resolve()).then(task);
