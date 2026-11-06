@@ -411,6 +411,34 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     expect(errorsOf(main.client)).toEqual([]);
   });
 
+  it('answers a plan answer that does not parse with a result carrying its requestId', async () => {
+    const main = await startMain();
+    await waitBoard(main.client, () => true, 'the board');
+
+    main.client.send({ type: 'board.plan.answer', requestId: 'bad-answer', cardId: '0123456789abcdef', planId: 'x', revision: 'one', answer: { kind: 'approve', notes: [] } });
+
+    const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'bad-answer'), 'the result for the bad answer', 10_000);
+    expect(result).toMatchObject({ error: expect.stringMatching(/\S/) });
+  });
+
+  it('tells the owner a failure of its own to try again, not what went wrong inside', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.mcpConnected === true, 'the card connected to coderay');
+    prompt(main.client, cardId, `/plan ${JSON.stringify({ title: 'Edit the notes', summary: 'Small.', parts: [{ path: 'notes.txt', role: 'the notes', kind: 'change' }] })}`);
+    const board = await waitBoard(main.client, (b) => b.cards[cardId]?.control.plan?.status === 'pending', 'the plan pending on the card');
+    await waitFor(() => terminalText(main.client, cardId).includes("The plan is on the owner's screen"), 'the agent told to wait, its turn over', 30_000);
+    // The stored plans can no longer be written.
+    const directory = projectDir(join(main.base, 'home'), join(main.base, 'project'));
+    chmodSync(directory, 0o500);
+    onTestFinished(() => chmodSync(directory, 0o700));
+
+    main.client.send({ type: 'board.plan.answer', requestId: 'answer-1', cardId, planId: board.cards[cardId]!.control.plan!.id, revision: 1, answer: { kind: 'approve', notes: [] } });
+
+    const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-1'), 'the answer to the plan answer', 30_000);
+    expect(result).toMatchObject({ error: 'Something went wrong. Try again.' });
+  });
+
   it('checks a pending plan from before a core restart again once the map is ready', async () => {
     const first = await startMain();
     const cardId = await startCard(first);

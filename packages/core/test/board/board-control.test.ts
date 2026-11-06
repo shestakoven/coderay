@@ -11,6 +11,7 @@ import type { CardCommands } from '../../src/board/card-launch';
 import { CardControlStore } from '../../src/board/card-control-store';
 import type { BoardEvent, StatusSignal } from '../../src/board/card-status';
 import { LaunchSettingsStore } from '../../src/board/launch-settings';
+import { createRun, type GitRun } from '../../src/git/git-run';
 import type { TerminalService } from '../../src/terminal/terminal-service';
 import { isolateGit, makeRepo, put, sh } from '../git/fixture';
 import { tempDir } from '../helpers';
@@ -61,7 +62,7 @@ interface Harness {
   root: string;
 }
 
-async function setup(options: { root?: string; ready?: boolean; ids?: 'counted' | 'random' } = {}): Promise<Harness> {
+async function setup(options: { root?: string; ready?: boolean; ids?: 'counted' | 'random'; git?: (cwd: string) => GitRun } = {}): Promise<Harness> {
   const root = options.root ?? (await makeRepo(FILES));
   const home = tempDir('ide-board-control-home-');
   const input = vi.fn<(id: string, data: string) => void>();
@@ -79,6 +80,7 @@ async function setup(options: { root?: string; ready?: boolean; ids?: 'counted' 
   let sequence = 0;
   control = new BoardControl({
     root, store, sessions, indexed: () => index.files, edges: () => index.edges, indexReady: () => index.ready, now: () => clock.now,
+    ...(options.git ? { git: options.git } : {}),
     ...(options.ids === 'random' ? {} : { newId: () => (sequence += 1).toString(16).padStart(16, '0') }),
   });
   const changes: string[] = [];
@@ -124,6 +126,34 @@ function refuses(run: () => void, message: string): void {
   const error = thrown(run);
   expect(error).toBeInstanceOf(BoardError);
   expect(error.message).toBe(message);
+}
+
+// A git that holds the named command until `release()`, so a test decides when a check ends.
+function slowGit() {
+  const state = { held: new Set<string>(), open: Promise.resolve(), reached: 0, release: () => {} };
+  return {
+    git: (cwd: string): GitRun => {
+      const run = createRun(cwd);
+      return async (args, options) => {
+        if (state.held.has(args[0]!)) {
+          state.reached += 1;
+          await state.open;
+        }
+        return run(args, options);
+      };
+    },
+    hold(command: string): void {
+      state.held.add(command);
+      state.open = new Promise<void>((resolve) => {
+        state.release = resolve;
+      });
+    },
+    release(): void {
+      state.held.clear();
+      state.release();
+    },
+    reached: (): number => state.reached,
+  };
 }
 
 // A new conversation in the same card.
@@ -620,6 +650,56 @@ describe('BoardControl', () => {
     h.control.remove(late);
     await expect(checking).rejects.toThrow('This card is no longer on the board.');
     expect(h.store.all()).toEqual({});
+  });
+
+  it('an edit check that finishes after a fast approve still flags the plan', async () => {
+    const slow = slowGit();
+    const h = await setup({ git: slow.git });
+    const id = await startCard(h);
+    await proposeWatched(h, id);
+    await put(h.root, { 'src/a.ts': 'edited' });
+    slow.hold('status');
+    await send(h, id, 'turn-end');
+    await vi.waitFor(() => expect(slow.reached()).toBe(1), { timeout: 5000 });
+
+    h.clock.now = 2_000;
+    answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(planOf(h, id)).toMatchObject({ status: 'approved', editedBeforeAnswer: [] });
+    slow.release();
+
+    await vi.waitFor(() => expect(planOf(h, id).editedBeforeAnswer).toEqual(['src/a.ts']), { timeout: 5000 });
+    expect(planOf(h, id)).toMatchObject({ status: 'approved', decidedAt: 2_000 });
+  });
+
+  it('a proposal still being checked when the card restarts is refused', async () => {
+    const slow = slowGit();
+    const h = await setup({ git: slow.git });
+    const id = await startCard(h);
+    slow.hold('ls-files');
+    const checking = propose(h, id);
+    const refused = expect(checking).rejects.toThrow('This plan was for an earlier conversation.');
+    await vi.waitFor(() => expect(slow.reached()).toBe(1), { timeout: 5000 });
+
+    await restart(h, id);
+    slow.release();
+
+    await refused;
+    expect(h.store.read(id).plans.filter((plan) => plan.status === 'pending')).toEqual([]);
+    expect(h.control.pending(id)).toBe(false);
+    expect(statusOf(h, id)).toBe('idle');
+  });
+
+  it('notes with no note in them are refused', async () => {
+    const h = await setup();
+    const id = await startCard(h);
+    await propose(h, id);
+    await send(h, id, 'turn-end');
+
+    refuses(() => answer(h, id, planOf(h, id), { kind: 'notes', notes: [] }), 'Add a note first.');
+
+    expect(typedTexts(h)).toEqual([]);
+    expect(planOf(h, id)).toMatchObject({ status: 'pending', decidedAt: null });
   });
 
   describe('a button answer is refused while the agent cannot be answered', () => {
