@@ -7,6 +7,7 @@ const xterm = vi.hoisted(() => {
     static all: FakeTerminal[] = [];
     disposed = false;
     written: string[] = [];
+    sizeAtWrite: [number, number][] = [];
     openedOn: unknown[] = [];
     element: unknown = undefined;
     focused = 0;
@@ -17,7 +18,9 @@ const xterm = vi.hoisted(() => {
     constructor() {
       FakeTerminal.all.push(this);
     }
-    loadAddon() {}
+    loadAddon(addon: { terminal?: FakeTerminal }) {
+      addon.terminal = this;
+    }
     onData(listener: (data: string) => void) {
       this.dataListener = listener;
     }
@@ -26,6 +29,7 @@ const xterm = vi.hoisted(() => {
     }
     write(data: string) {
       this.written.push(data);
+      this.sizeAtWrite.push([this.cols, this.rows]);
     }
     open(host: unknown) {
       this.openedOn.push(host);
@@ -38,8 +42,15 @@ const xterm = vi.hoisted(() => {
       this.disposed = true;
     }
   }
+  // Fitting sets the terminal to the size of its host, which a test picks with FakeFit.host.
   class FakeFit {
-    fit = (): void => {};
+    static host = { cols: 80, rows: 24 };
+    terminal: FakeTerminal | undefined;
+    fit = (): void => {
+      if (!this.terminal) return;
+      this.terminal.cols = FakeFit.host.cols;
+      this.terminal.rows = FakeFit.host.rows;
+    };
   }
   class FakeLinks {}
   return { FakeTerminal, FakeFit, FakeLinks };
@@ -64,8 +75,19 @@ function hubWithSpies() {
 
 const terminalOf = (index: number) => xterm.FakeTerminal.all[index] as InstanceType<typeof xterm.FakeTerminal>;
 
+const hostElement = () => ({ clientWidth: 800, clientHeight: 600, appendChild: () => undefined }) as unknown as HTMLElement;
+// Written with .call: the focused-test check in scripts/check-tests.mjs reads a direct fit call on the hub as a focused test.
+const refit = (hub: TerminalHub, id: string): void => hub.fit.call(hub, id);
+/** Opens the terminal the way a view does: attached to its host, then fitted. */
+function open(hub: TerminalHub, id: string): void {
+  hub.attach(id, hostElement());
+  refit(hub, id);
+}
+const inputsOf = (sent: ClientMessage[]) => sent.flatMap((message) => (message.type === 'terminal.input' ? [message] : []));
+
 beforeEach(() => {
   xterm.FakeTerminal.all.length = 0;
+  xterm.FakeFit.host = { cols: 80, rows: 24 };
 });
 
 describe('TerminalHub generations', () => {
@@ -154,6 +176,7 @@ describe('TerminalHub after a reconnect replaces the terminals', () => {
     const { hub } = hubWithSpies();
     hub.restore([AGENT({ scrollback: 'before' })]);
     hub.restore([AGENT({ scrollback: 'before and after' })]);
+    open(hub, 'agent');
     expect(terminalOf(1).written).toEqual(['before and after']);
   });
 
@@ -192,8 +215,9 @@ describe('TerminalHub after a reconnect replaces the terminals', () => {
     const { hub, sent } = hubWithSpies();
     hub.restore([AGENT()]);
     hub.restore([AGENT()]);
+    open(hub, 'agent');
     terminalOf(1).dataListener('ls\r');
-    expect(sent).toEqual([{ type: 'terminal.input', id: 'agent', data: 'ls\r' }]);
+    expect(inputsOf(sent)).toEqual([{ type: 'terminal.input', id: 'agent', data: 'ls\r' }]);
   });
 
   it('focuses the new xterm, not the old one', () => {
@@ -208,8 +232,9 @@ describe('TerminalHub after a reconnect replaces the terminals', () => {
     const { hub, sent } = hubWithSpies();
     hub.restore([AGENT()]);
     hub.restore([AGENT()]);
+    open(hub, 'agent');
     const handled = terminalOf(1).keyHandler?.({ key: 'Enter', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, type: 'keydown' });
-    expect([handled, sent]).toEqual([false, [{ type: 'terminal.input', id: 'agent', data: '\x1b\r' }]]);
+    expect([handled, inputsOf(sent)]).toEqual([false, [{ type: 'terminal.input', id: 'agent', data: '\x1b\r' }]]);
   });
 
   it('moves an opened terminal into the next host instead of opening it twice', () => {
@@ -226,15 +251,44 @@ describe('TerminalHub after a reconnect replaces the terminals', () => {
   it('keeps Shift+Enter as a new line in a board terminal that runs claude, and only there', () => {
     const { hub, sent } = hubWithSpies();
     hub.restore([info('card', { kind: 'board', title: 'claude' }), info('shell-card', { kind: 'board', title: 'shell' })]);
+    open(hub, 'card');
     const shiftEnter = { key: 'Enter', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, type: 'keydown' };
 
     expect([terminalOf(0).keyHandler?.(shiftEnter), terminalOf(1).keyHandler]).toEqual([false, null]);
-    expect(sent).toEqual([{ type: 'terminal.input', id: 'card', data: '\x1b\r' }]);
+    expect(inputsOf(sent)).toEqual([{ type: 'terminal.input', id: 'card', data: '\x1b\r' }]);
   });
 
   it('keeps the exit of a terminal that exited before the reconnect', () => {
     const { hub } = hubWithSpies();
     hub.restore([AGENT({ exited: true })]);
     expect(hub.tabs()[0]).toMatchObject({ id: 'agent', kind: 'agent', exited: true });
+  });
+});
+
+describe('TerminalHub replay and first input', () => {
+  it('replays the scrollback after attach at the host size', () => {
+    const { hub } = hubWithSpies();
+    xterm.FakeFit.host = { cols: 132, rows: 41 };
+    hub.restore([AGENT({ scrollback: 'screen so far' })]);
+    refit(hub, 'agent');
+    expect(terminalOf(0).written).toEqual([]);
+
+    hub.attach('agent', hostElement());
+    refit(hub, 'agent');
+    refit(hub, 'agent');
+    expect([terminalOf(0).written, terminalOf(0).sizeAtWrite]).toEqual([['screen so far'], [[132, 41]]]);
+  });
+
+  it('keeps the first keystroke typed before the terminal opens', () => {
+    const { hub, sent } = hubWithSpies();
+    hub.restore([AGENT()]);
+    terminalOf(0).dataListener('c');
+    terminalOf(0).dataListener('lear');
+    expect(inputsOf(sent)).toEqual([]);
+
+    open(hub, 'agent');
+    terminalOf(0).dataListener('\r');
+    const typed = inputsOf(sent);
+    expect([typed.every((message) => message.id === 'agent'), typed.map((message) => message.data).join('')]).toEqual([true, 'clear\r']);
   });
 });

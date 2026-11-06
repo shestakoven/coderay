@@ -7,7 +7,7 @@ import { mountTree, textOf } from './fake-tree';
 
 // No DOM here, so the view's host elements are read and driven directly. Contract the view keeps for that: only hooks from 'react', no portal;
 // Resume and Start again are <button> elements whose text is exactly that. Refs are filled after a component's first effects run,
-// so attaching the terminal to its host is not observable here; the hub is a fake that only records what it is asked.
+// so the terminal attaches to its host from the first change of its tab on; the hub is a fake that only records what it is asked.
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
@@ -30,12 +30,11 @@ afterEach(() => {
 interface Extras {
   tab?: TerminalTab | null;
   error?: { requestId: string | null; message: string } | null;
-  onStartAgain?: () => void;
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
   const state = { card: initial, visible: initiallyVisible, ...extras };
-  const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+  const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: BoardClientMessage) => void>();
   const onBack = vi.fn();
   // The screen is rendered from `state`, which the tests change before reading the tree again, as a parent passing new props does.
@@ -43,7 +42,7 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
     return (
       <SessionView
         card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel="Permissions: CLI settings"
-        tab={state.tab} error={state.error} onStartAgain={state.onStartAgain}
+        tab={state.tab} error={state.error}
       />
     );
   }
@@ -107,15 +106,16 @@ describe('SessionView', () => {
     expect(seen()).toEqual([message]);
   });
 
-  it('starts a new session through Start again, and disables it without a handler', () => {
-    const onStartAgain = vi.fn();
-    const stopped = card('d1', 'stopped', { engineSessionId: null });
-    const { screen, button } = mountView(stopped, false, { onStartAgain });
-
-    expect(button('Start again')!.props.disabled).toBeFalsy();
-    screen.fire(button('Start again')!, 'onClick');
-    expect(onStartAgain).toHaveBeenCalledTimes(1);
-    expect(mountView(stopped, false).button('Start again')!.props.disabled).toBe(true);
+  it('start again restarts the same card', () => {
+    // A stopped card the core cannot resume, and a failed one: both get the bar, and Start again asks the core to start a new CLI in the same card.
+    for (const view of [card('d1', 'stopped', { engineSessionId: null }), card('f1', 'failed', { engineSessionId: null, engine: 'codex', failure: 'Error: not signed in' })]) {
+      const { screen, send, button } = mountView(view, false);
+      expect([view.id, button('Start again') !== undefined, Boolean(button('Start again')?.props.disabled)]).toEqual([view.id, true, false]);
+      screen.fire(button('Start again')!, 'onClick');
+      expect(send.mock.calls.map(([message]) => message)).toEqual([
+        { type: 'board.session.restart', requestId: expect.any(String), cardId: view.id, cols: expect.any(Number), rows: expect.any(Number) },
+      ]);
+    }
   });
 
   it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
@@ -137,6 +137,31 @@ describe('SessionView', () => {
     expect([resumes().length, busy()]).toEqual([2, true]);
     vi.advanceTimersByTime(10_000);
     expect(busy()).toBe(false);
+  });
+
+  it('focuses the terminal after resume, whichever of the new tab and the new status arrives first', () => {
+    const tab = (generation: number): TerminalTab => ({ id: 'd1', kind: 'board', title: 'claude', exited: false, generation });
+    for (const order of ['tab first', 'status first']) {
+      const { screen, hub, update, button } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true);
+      // The focus the view takes when it opens settles on the Resume button before anything below runs.
+      vi.runOnlyPendingTimers();
+
+      // A terminal that comes back by itself (a reconnect) on a stopped card does not take the focus from Resume.
+      update({ tab: tab(1) });
+      screen.fire(button('Resume')!, 'onClick');
+      expect([order, hub.focus.mock.calls]).toEqual([order, []]);
+
+      const resumed = { card: card('d1', 'working', { engineSessionId: 'sess-1' }) };
+      if (order === 'tab first') {
+        update({ tab: tab(2) });
+        update(resumed);
+      } else {
+        update(resumed);
+        update({ tab: tab(2) });
+      }
+      vi.runOnlyPendingTimers();
+      expect([order, hub.focus.mock.calls.map(([id]) => id).includes('d1')]).toEqual([order, true]);
+    }
   });
 
   it('attaches the terminal again when its tab changes', () => {

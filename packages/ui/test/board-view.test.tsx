@@ -1,19 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardClientMessage } from '@ide/protocol';
+import type { BoardClientMessage, BoardView, CardView, ModelInfo } from '@ide/protocol';
 import { BoardScreen } from '../src/board/BoardScreen';
-import { board } from './board-fixtures';
+import { board, card as cardView } from './board-fixtures';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
 
 // The UI tests have no DOM, so React's hooks are replaced by ./fake-tree and the screen's host elements are read and driven directly.
 // Contract the screen keeps for them: a column is an element with data-column-id, a card one with data-card-id (it keeps it while picked up),
 // and the column menu is a button with aria-haspopup that opens an element with role="menu" holding role="menuitem" elements.
+// A card has the same kind of menu button inside it. A menu item's or dialog button's label is its text, not counting a <kbd> shortcut hint.
+// The delete confirm is an element with role="dialog" (rendered in place, no portal) that reacts to Escape through its own onKeyDown,
+// so the tests press keys on its focused button; its Cancel button is autofocused (or has focus() called on its element).
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
 
 beforeEach(() => {
   vi.stubGlobal('window', {
-    addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop,
+    addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
   });
   vi.stubGlobal('document', { addEventListener: noop, removeEventListener: noop, activeElement: null });
@@ -23,15 +26,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mountBoard() {
+/** The fixture board with these cards in its empty Review column. */
+function boardWith(...cards: CardView[]): BoardView {
+  const view = board();
+  view.columns = view.columns.map((column) => (column.id === 'col-review' ? { ...column, cardIds: cards.map((entry) => entry.id) } : column));
+  for (const entry of cards) view.cards[entry.id] = entry;
+  return view;
+}
+
+function mountBoard(options: { view?: BoardView; models?: ModelInfo[] } = {}) {
   const send = vi.fn<(message: BoardClientMessage) => void>();
   const onOpen = vi.fn<(cardId: string) => void>();
   const onNewSession = vi.fn<(columnId: string) => void>();
-  const screen = mountTree(<BoardScreen board={board()} send={send} onOpen={onOpen} onNewSession={onNewSession} />);
+  const screen = mountTree(<BoardScreen board={options.view ?? board()} models={options.models ?? []} send={send} onOpen={onOpen} onNewSession={onNewSession} />);
   const column = (id: string): Host => screen.find((host) => host.props['data-column-id'] === id)!;
   const card = (id: string): Host => screen.find((host) => host.props['data-card-id'] === id)!;
   return { screen, send, onOpen, onNewSession, column, card };
 }
+
+const labelOf = (host: Host) => host.children.filter((child) => typeof child === 'string' || child.tag !== 'kbd').map(textOf).join('').trim();
 
 const isMenuTrigger = (host: Host) => host.props['aria-haspopup'] !== undefined && host.props['aria-haspopup'] !== false && host.props['aria-haspopup'] !== 'false';
 
@@ -150,5 +163,93 @@ describe('BoardScreen', () => {
     expect([ids(), columns()]).toEqual([['t1', 't2', 't3', 'p1', 'd1', 'd2'], 4]);
     screen.fire(screen.find((host) => host.tag === 'button' && textOf(host).startsWith('Working'))!, 'onClick');
     expect([ids(), columns()]).toEqual([['p1', 'd2'], 4]);
+  });
+});
+
+describe('BoardScreen cards', () => {
+  /** A fresh board with the menu of one card open. */
+  function openCardMenu(cardId: string, view?: BoardView) {
+    const mounted = mountBoard({ view });
+    const trigger = descendants(mounted.card(cardId)).find(isMenuTrigger);
+    expect(trigger, `card ${cardId} has a menu button`).toBeDefined();
+    mounted.screen.fire(trigger!, 'onClick');
+    const items = () => mounted.screen.all((host) => host.props.role === 'menuitem');
+    return { ...mounted, items, labels: () => items().map(labelOf) };
+  }
+
+  it('renames a card from its menu', () => {
+    const { screen, send, onOpen, card, items } = openCardMenu('t2');
+    const input = () => descendants(card('t2')).find((host) => host.tag === 'input');
+    const dialogs = () => screen.all((host) => host.props.role === 'dialog');
+
+    screen.fire(items().find((item) => labelOf(item) === 'Rename')!, 'onClick');
+    expect(input()?.props.value ?? input()?.props.defaultValue).toBe('Session t2');
+    screen.type(input()!, 'Fix login');
+    // Backspace while editing belongs to the field, not to the card's own Delete shortcut.
+    screen.fire(input()!, 'onKeyDown', { key: 'Backspace' });
+    expect(dialogs()).toHaveLength(0);
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([send.mock.calls, input()]).toEqual([[[{ type: 'board.card.rename', cardId: 't2', title: 'Fix login' }]], undefined]);
+
+    screen.fire(card('t2'), 'onKeyDown', { key: 'F2' });
+    expect(input()).toBeDefined();
+    screen.type(input()!, 'Nope');
+    screen.fire(input()!, 'onKeyDown', { key: 'Escape' });
+    expect([send.mock.calls.length, input(), textOf(card('t2')).includes('Nope'), onOpen.mock.calls.length]).toEqual([1, undefined, false, 0]);
+  });
+
+  it('stops a live card from its menu, and offers no Stop on a stopped or failed one', () => {
+    const view = boardWith(cardView('f1', 'failed', { engine: 'codex', failure: 'Error: not signed in' }));
+    const labels = [openCardMenu('p1', view).labels(), openCardMenu('d1', view).labels(), openCardMenu('f1', view).labels()];
+    expect(labels).toEqual([['Rename', 'Stop', 'Delete'], ['Rename', 'Delete'], ['Rename', 'Delete']]);
+
+    const { screen, send, items } = openCardMenu('p1', view);
+    screen.fire(items().find((item) => labelOf(item) === 'Stop')!, 'onClick');
+    expect([send.mock.calls, screen.all((host) => host.props.role === 'menu')]).toEqual([[[{ type: 'board.session.stop', cardId: 'p1' }]], []]);
+  });
+
+  it('deletes a card after a confirm', () => {
+    const { screen, send, onOpen, card } = mountBoard();
+    const dialog = () => screen.find((host) => host.props.role === 'dialog');
+    const buttons = () => descendants(dialog()!).filter((host) => host.tag === 'button');
+    const button = (label: string) => buttons().find((host) => labelOf(host) === label)!;
+    const startsFocused = (host: Host) => {
+      const element = (host.props.ref as { current?: { focus?: { mock?: { calls: unknown[] } } } } | undefined)?.current;
+      return host.props.autoFocus === true || (element?.focus?.mock?.calls.length ?? 0) > 0;
+    };
+
+    // Backspace asks, Escape withdraws the question.
+    screen.fire(card('t3'), 'onKeyDown', { key: 'Backspace' });
+    expect(dialog()).toBeDefined();
+    screen.fire(button('Cancel'), 'onKeyDown', { key: 'Escape' });
+    expect([dialog(), send.mock.calls.length]).toEqual([undefined, 0]);
+
+    screen.fire(card('t3'), 'onKeyDown', { key: 'Delete' });
+    expect([String(dialog()!.props['aria-modal']), textOf(dialog()!).includes('Delete "Session t3"?'), textOf(dialog()!).includes('Its session stops.')]).toEqual(['true', true, true]);
+    expect([buttons().map(labelOf), startsFocused(button('Cancel')), startsFocused(button('Delete'))]).toEqual([['Cancel', 'Delete'], true, false]);
+
+    // A stray Enter or Tab lands on Cancel and destroys nothing; Tab then Enter on Delete confirms, once.
+    for (const key of ['Enter', 'Tab']) screen.fire(button('Cancel'), 'onKeyDown', { key });
+    expect(send.mock.calls.length).toBe(0);
+    screen.fire(button('Delete'), 'onClick');
+    expect([send.mock.calls, dialog(), onOpen.mock.calls.length]).toEqual([[[{ type: 'board.card.delete', cardId: 't3' }]], undefined, 0]);
+  });
+
+  it('names the model from the catalog', () => {
+    const haiku: ModelInfo = { value: 'claude-haiku-5-5', name: 'Haiku 5.5', engine: 'claude', efforts: [] };
+    const { card } = mountBoard({ view: boardWith(cardView('h1', 'idle', { model: 'claude-haiku-5-5' })), models: [haiku] });
+    const text = textOf(card('h1'));
+    expect([text.includes('Claude'), text.includes('Haiku 5.5'), text.includes('claude-haiku-5-5')]).toEqual([true, true, false]);
+  });
+
+  it('shows a failed card in red with its line', () => {
+    const line = 'Error: not signed in, run codex login';
+    const { card } = mountBoard({ view: boardWith(cardView('f1', 'failed', { engine: 'codex', failure: line }), cardView('i1', 'idle')) });
+    const chip = descendants(card('f1')).find((host) => textOf(host).trim() === 'Failed');
+    const classes = [chip, ...(chip ? descendants(chip) : [])].flatMap((host) => String(host?.props.className ?? '').split(' '));
+    const text = textOf(card('f1'));
+
+    expect([chip !== undefined, classes.includes('failed')]).toEqual([true, true]);
+    expect([text.includes(line), text.indexOf('Failed') < text.indexOf(line), textOf(card('i1')).includes('Error')]).toEqual([true, true, false]);
   });
 });
