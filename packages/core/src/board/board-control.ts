@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
@@ -48,6 +49,8 @@ function cardPlan(record: CardControlRecord): CardPlanView | null {
   if (last !== undefined && fromEarlier(record, last)) return { ...last, status: 'superseded' };
   return record.plans.findLast((plan) => plan.status !== 'superseded') ?? null;
 }
+// A worktree's admin folder is made with it; mtime stands in where the file system keeps no birth time.
+const createdAt = (found: Stats): number => (found.birthtimeMs > 0 ? found.birthtimeMs : found.mtimeMs);
 const isFile = (path: string): Promise<boolean> => stat(path).then((found) => found.isFile(), () => false);
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item, i) => item === b[i]);
 
@@ -364,15 +367,18 @@ export class BoardControl {
     this.spanJob(cardId, async (shadow) => this.takeSpan(cardId, shadow, await this.workdirNow(cardId), at, 'replace'));
   }
 
-  // A worktree that grew from the root's span head holds only work done since: it starts there, so what the agent did
-  // before a hook named the worktree counts. Any other workdir starts from its own head and dirty files.
+  // A worktree created after the root's span began, from its head, holds only work done since: it starts there, so what the
+  // agent did before a hook named the worktree counts. Any other workdir starts from its own head and dirty files.
   private async grownFrom(cardId: string, workdir: Workdir): Promise<string | null> {
     const own = await workdirOf(this.options.root, this.options.root, this.git);
     const { spans } = this.options.store.read(cardId);
-    const head = own !== null && Object.hasOwn(spans, own.top) ? spans[own.top]!.head : null;
-    if (head === null) return null;
-    const grew = await this.git(workdir.top)(['merge-base', '--is-ancestor', head, 'HEAD'], READ).then(() => true, () => false);
-    return grew ? head : null;
+    const span = own !== null && Object.hasOwn(spans, own.top) ? spans[own.top]! : null;
+    if (span === null || span.head === null) return null;
+    const run = this.git(workdir.top);
+    const created = await run(['rev-parse', '--path-format=absolute', '--git-dir'], READ).then((dir) => stat(dir.trim())).then(createdAt, () => null);
+    if (created === null || created <= span.at) return null;
+    const grew = await run(['merge-base', '--is-ancestor', span.head, 'HEAD'], READ).then(() => true, () => false);
+    return grew ? span.head : null;
   }
 
   private async takeSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, mode: 'add' | 'replace', since: string | null = null): Promise<void> {
