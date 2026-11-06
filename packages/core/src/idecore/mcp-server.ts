@@ -1,7 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js';
 import type { MapSnapshot } from '@ide/protocol';
@@ -9,14 +6,11 @@ import { PLAN_FLOW_EDGE_STATES, PLAN_FLOW_FILE_OPS, PLAN_FLOW_NODE_KINDS, PLAN_F
 import { z } from 'zod';
 import type { SearchOutcome } from '../map/map-service';
 import type { PlanService } from '../plans/plan-service';
-import { BodyError, isAgentRequest, readJsonBody, requireSecret } from '../server/agent-http';
-import type { HttpRoute } from '../server/server';
+import { isAgentRequest, requireSecret } from '../server/agent-http';
+import { mcpRoute, type IdecoreRoute } from './mcp-route';
 
-export interface IdecoreRoute extends HttpRoute {
-  close(): Promise<void>;
-}
+export type { IdecoreRoute } from './mcp-route';
 
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const KEEP_ALIVE_MS = 20_000;
 
 const PROPOSE_DESCRIPTION = [
@@ -79,7 +73,6 @@ export interface IdecoreRouteOptions {
 
 export function idecoreRoute(options: IdecoreRouteOptions): IdecoreRoute {
   requireSecret(options.secret);
-  const transports = new Map<string, StreamableHTTPServerTransport>();
 
   const buildServer = (hints: boolean, keepAlive: boolean): McpServer => {
     // Codex asks before a tool without readOnlyHint; idecore's tools change no project file. Claude's session gets none.
@@ -151,53 +144,9 @@ export function idecoreRoute(options: IdecoreRouteOptions): IdecoreRoute {
     return server;
   };
 
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (!isAgentRequest(req, options.secret)) {
-      res.writeHead(401).end();
-      return;
-    }
-    let body: unknown;
-    try {
-      body = req.method === 'POST' ? await readJsonBody(req, MAX_BODY_BYTES) : undefined;
-    } catch (error) {
-      res.writeHead(error instanceof BodyError ? error.status : 400).end();
-      return;
-    }
-    const sessionId = req.headers['mcp-session-id'];
-    let transport = typeof sessionId === 'string' ? transports.get(sessionId) : undefined;
-    if (!transport) {
-      if (typeof sessionId === 'string') {
-        res.writeHead(404).end();
-        return;
-      }
-      const created = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (id) => {
-          transports.set(id, created);
-        },
-      });
-      created.onclose = () => {
-        if (created.sessionId) transports.delete(created.sessionId);
-      };
-      const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
-      await buildServer(query.get('readOnlyHints') === '1', query.get('keepAlive') === '1').connect(created);
-      transport = created;
-    }
-    await transport.handleRequest(req, res, body);
-  };
-
-  return {
+  return mcpRoute({
     path: '/mcp',
-    handle(req, res) {
-      handle(req, res).catch((error: unknown) => {
-        console.error('idecore: could not handle a request', error);
-        if (!res.headersSent) res.writeHead(500).end();
-      });
-    },
-    async close() {
-      const open = [...transports.values()];
-      transports.clear();
-      await Promise.all(open.map((transport) => transport.close()));
-    },
-  };
+    authorize: (req) => (isAgentRequest(req, options.secret) ? 'idecore' : null),
+    build: (_key, query) => buildServer(query.get('readOnlyHints') === '1', query.get('keepAlive') === '1'),
+  });
 }

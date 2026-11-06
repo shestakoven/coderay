@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_CONTROL } from '@ide/protocol';
@@ -8,10 +8,10 @@ import type { AccountStore } from '../accounts/account-store';
 import { linkSharedConfig } from '../accounts/shared-config';
 import type { TerminalService } from '../terminal/terminal-service';
 import { defaultTranscriptsDir, transcriptPath } from '../watchdog/recovery';
-import { removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
+import { boardMcpConfigPath, removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
 import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
 import { BoardError, type BoardStore } from './board-store';
-import { cardLaunch, LaunchError, type CardCommands } from './card-launch';
+import { cardLaunch, LaunchError, type CardCommands, type CardMcp } from './card-launch';
 import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
 import type { LaunchSettingsStore } from './launch-settings';
 import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
@@ -28,6 +28,10 @@ export interface BoardSessionsOptions {
   findSessionId?: FindSessionId;
   branchOf?: (cwd: string) => Promise<string | null>;
   quietMs?: number;
+  /** The coderay server every agent card is given, at the listening port. */
+  mcpUrl: () => string;
+  /** A card's token is gone: its process exited or the card was deleted. */
+  onTokenDropped?: (cardId: string) => void;
 }
 
 interface SessionPick {
@@ -38,6 +42,7 @@ interface SessionPick {
 
 // A card whose CLI this core started.
 interface Live {
+  id: string;
   engine: CardEngine;
   status: CardStatus;
   workdir: CardView['workdir'];
@@ -51,6 +56,9 @@ interface Live {
   typed: boolean;
   failure: string | null;
   asking: NodeJS.Timeout | undefined;
+  // The process's coderay token, held in memory only, and whether its CLI connected: null until it does or its first turn ends.
+  token: string | null;
+  mcpConnected: boolean | null;
 }
 
 const DEFAULT_QUIET_MS = 4000;
@@ -62,6 +70,7 @@ const TERMINAL_REPLY = /^\x1b[[\]P]/;
 // Enter, Esc, Ctrl-C, Ctrl-D or a numbered choice; a letter can be the start of a typed key or name.
 const ANSWER_KEYS = /^(?:[\r\x03\x04\x1b]|[1-9])$/;
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
+const TOKEN_BYTES = 32;
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
 // After /clear or /resume inside the CLI its hooks report the session it moved to.
@@ -80,6 +89,7 @@ export class BoardSessions {
   private readonly live = new Map<string, Live>();
   private readonly busy = new Map<string, Promise<void>>();
   private readonly listeners = new Set<(board: BoardView) => void>();
+  private readonly signalListeners = new Set<(cardId: string, event: BoardEvent) => void>();
 
   constructor(options: BoardSessionsOptions) {
     this.options = options;
@@ -96,7 +106,7 @@ export class BoardSessions {
     const views = Object.values(cards).map((card): [string, CardView] => {
       const live = this.live.get(card.id);
       return [card.id, {
-        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null, control: EMPTY_CONTROL,
+        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null, control: this.control(card.id),
       }];
     });
     return { columns, cards: Object.fromEntries(views) };
@@ -105,6 +115,35 @@ export class BoardSessions {
   onChange(listener: (board: BoardView) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Every signal of a live card: its start, each event it reports, opencode's quiet turn end, its exit or failure. */
+  onSignal(listener: (cardId: string, event: BoardEvent) => void): () => void {
+    this.signalListeners.add(listener);
+    return () => this.signalListeners.delete(listener);
+  }
+
+  cardOfToken(token: string): string | null {
+    const given = Buffer.from(token);
+    let found: string | null = null;
+    for (const live of this.live.values()) {
+      if (live.token === null) continue;
+      const expected = Buffer.from(live.token);
+      if (given.length === expected.length && timingSafeEqual(given, expected)) found = live.id;
+    }
+    return found;
+  }
+
+  connected(cardId: string): void {
+    const live = this.live.get(cardId);
+    if (live === undefined || ended(live.status) || live.mcpConnected === true) return;
+    live.mcpConnected = true;
+    this.emit();
+  }
+
+  mcpConnected(cardId: string): boolean | null {
+    const live = this.live.get(cardId);
+    return live === undefined || ended(live.status) ? null : live.mcpConnected;
   }
 
   async start(columnId: string, pick: SessionPick, cols: number, rows: number): Promise<string> {
@@ -164,8 +203,12 @@ export class BoardSessions {
   deleteCard(cardId: string): Promise<void> {
     return this.serial(cardId, async () => {
       await this.options.terminals.close(cardId);
-      clearTimeout(this.live.get(cardId)?.quiet);
-      clearTimeout(this.live.get(cardId)?.asking);
+      const live = this.live.get(cardId);
+      if (live !== undefined) {
+        clearTimeout(live.quiet);
+        clearTimeout(live.asking);
+        this.dropToken(live);
+      }
       this.live.delete(cardId);
       this.options.store.deleteCard(cardId);
       removeBoardHookFiles(this.options.runDir, cardId);
@@ -182,8 +225,10 @@ export class BoardSessions {
     const live = this.live.get(cardId);
     if (live === undefined) return;
     const failed = code !== null && code !== 0 && !live.typed && Date.now() - live.startedAt < FAILED_LAUNCH_MS;
-    if (!this.step(live, failed ? 'fail' : 'exit')) return;
+    const signal = failed ? 'fail' : 'exit';
+    if (!this.step(live, signal)) return;
     if (failed) live.failure = failureLine(live.screen.exitText) ?? `Exited with code ${code} right after launch.`;
+    this.hear({ cardId, signal });
     this.emit();
   }
 
@@ -200,6 +245,8 @@ export class BoardSessions {
     }
     if (event.prompt !== undefined && card.titleSource === 'default' && this.retitle(card.id, event.prompt)) changed = true;
     if (event.signal === 'prompt' ? this.prompted(card, live) : this.step(live, event.signal)) changed = true;
+    if (event.signal === 'turn-end' && this.turnEnded(live)) changed = true;
+    this.hear(event);
     if (changed) this.emit();
   }
 
@@ -237,14 +284,50 @@ export class BoardSessions {
     const { root, commands, runDir, hookTarget, terminals } = this.options;
     const hooked = card.engine === 'claude' || card.engine === 'codex';
     const { claudeSettingsPath, codexNotify } = hooked ? writeBoardHookFiles(runDir, card.id, hookTarget) : NO_HOOK_FILES;
-    terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify }));
+    const token = card.engine === 'shell' ? null : randomBytes(TOKEN_BYTES).toString('base64url');
+    const mcp: CardMcp | null = token === null ? null : { url: this.options.mcpUrl(), token, claudeConfigPath: boardMcpConfigPath(runDir, card.id) };
+    terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify, mcp }));
     const live: Live = {
-      engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
-      screen: new ScreenTail(), prompted: false, typed: false, failure: null, asking: undefined,
+      id: card.id, engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
+      screen: new ScreenTail(), prompted: false, typed: false, failure: null, asking: undefined, token, mcpConnected: null,
     };
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
     live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
     this.live.set(card.id, live);
+    this.hear({ cardId: card.id, signal: 'start' });
+  }
+
+  private control(cardId: string): CardView['control'] {
+    const mcpConnected = this.mcpConnected(cardId);
+    return mcpConnected === null ? EMPTY_CONTROL : { ...EMPTY_CONTROL, mcpConnected };
+  }
+
+  // A CLI that has not connected by the end of a turn will not: the card says so instead of a plan that never shows.
+  private turnEnded(live: Live): boolean {
+    if (live.mcpConnected !== null) return false;
+    live.mcpConnected = false;
+    console.warn(`board-mcp: ${live.id} (${live.engine}) did not connect before its turn ended`);
+    return true;
+  }
+
+  private dropToken(live: Live): void {
+    if (live.token === null) return;
+    live.token = null;
+    try {
+      this.options.onTokenDropped?.(live.id);
+    } catch (error) {
+      console.error(`board: could not close the coderay sessions of card ${live.id}: ${String(error)}`);
+    }
+  }
+
+  private hear(event: BoardEvent): void {
+    for (const listener of this.signalListeners) {
+      try {
+        listener(event.cardId, event);
+      } catch (error) {
+        console.error(`board: a signal listener failed: ${String(error)}`);
+      }
+    }
   }
 
   private ask(live: Live): void {
@@ -331,16 +414,22 @@ export class BoardSessions {
     }).catch((error: unknown) => console.error(`board: could not follow the workdir ${cwd}: ${String(error)}`));
   }
 
+  // opencode reports no turn end: a quiet screen after work is one.
   private arm(live: Live): void {
     clearTimeout(live.quiet);
     live.quiet = setTimeout(() => {
-      if (this.step(live, 'quiet')) this.emit();
+      if (!this.step(live, 'quiet')) return;
+      this.turnEnded(live);
+      this.hear({ cardId: live.id, signal: 'turn-end' });
+      this.emit();
     }, this.quietMs);
   }
 
   private signal(cardId: string, signal: StatusSignal): void {
     const live = this.live.get(cardId);
-    if (live !== undefined && this.step(live, signal)) this.emit();
+    if (live === undefined || !this.step(live, signal)) return;
+    if (signal === 'exit') this.hear({ cardId, signal });
+    this.emit();
   }
 
   private step(live: Live, signal: StatusSignal): boolean {
@@ -350,6 +439,7 @@ export class BoardSessions {
     if (ended(status)) {
       clearTimeout(live.quiet);
       clearTimeout(live.asking);
+      this.dropToken(live);
     }
     return true;
   }

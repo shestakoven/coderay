@@ -18,8 +18,9 @@ import { opencodeCommand } from './agent/opencode/command';
 import { hideSecrets } from './agent/codex/secrets';
 import type { Engine } from './agent/engines/registry';
 import { boardEventRoute } from './board/board-event-route';
+import { boardMcpRoute, type CardTools } from './board/board-mcp';
 import { BoardSessions } from './board/board-sessions';
-import { BoardStore } from './board/board-store';
+import { BoardError, BoardStore } from './board/board-store';
 import { LaunchSettingsStore } from './board/launch-settings';
 import { createExecutionRuntime } from './execution/runtime';
 import { GitService } from './git/git-service';
@@ -253,6 +254,29 @@ try {
   };
   const accounts = accountStores.claude!;
   const boardSecret = randomBytes(24).toString('base64url');
+  const notYet = async (): Promise<string> => {
+    throw new Error('Not available yet.');
+  };
+  const cardTools = (cardId: string): CardTools | null => {
+    if (!Object.hasOwn(boardStore.read().cards, cardId)) return null;
+    return {
+      propose: notYet,
+      review: notYet,
+      setTitle: (title) => {
+        if (boardStore.read().cards[cardId]?.titleSource === 'owner') return false;
+        try {
+          boardStore.updateCard(cardId, { title, titleSource: 'prompt' });
+        } catch (error) {
+          if (error instanceof BoardError) return false;
+          throw error;
+        }
+        publishBoard();
+        return true;
+      },
+    };
+  };
+  // Its callbacks run on requests to the listening server, after the board below exists.
+  const boardMcp = boardMcpRoute({ cardOf: (token) => boards.cardOfToken(token), toolsFor: cardTools, onConnected: (cardId) => boards.connected(cardId) });
   const boards = new BoardSessions({
     root,
     store: boardStore,
@@ -263,6 +287,10 @@ try {
     runDir: runDir(home),
     // Read when a card starts, which only a client of the listening server can ask for.
     hookTarget: { secret: boardSecret, get url() { return `http://127.0.0.1:${listeningPort()}/board-event`; } },
+    mcpUrl: () => `http://127.0.0.1:${listeningPort()}${boardMcp.path}`,
+    onTokenDropped: (cardId) => {
+      boardMcp.closeKey(cardId).catch((error: unknown) => console.error(`board-mcp: could not close the sessions of card ${cardId}: ${String(error)}`));
+    },
   });
   // The board the clients were last sent; it names the cards whose terminals belong to the board.
   let board = boards.view();
@@ -817,7 +845,7 @@ try {
     staticDir: values.ui ? resolve(values.ui) : undefined,
     allowedOrigins: values['allow-origin'],
     snapshot: () => snapshot ?? null,
-    routes: [...rt.gate.routes, boardEventRoute({ secret: boardSecret, onEvent: (event) => boards.event(event) })],
+    routes: [...rt.gate.routes, boardEventRoute({ secret: boardSecret, onEvent: (event) => boards.event(event) }), boardMcp],
     greeting: () => [
       { type: 'project.info', info: { root, name: projectName, home: homedir(), recent: recent.list() } },
       { type: 'map.progress', progress: progress.get() },
@@ -898,6 +926,7 @@ try {
     step = 'the terminals';
     await closingTerminals;
     await stoppingBoards;
+    await boardMcp.close();
     step = 'the server';
     await running.close();
     step = 'the successor';

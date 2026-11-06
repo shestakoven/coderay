@@ -11,7 +11,11 @@ const PRIVATE_FILE_MODE = 0o600;
 const hookPaths = (runDir: string, cardId: string) => ({
   configPath: join(runDir, `board-${cardId}.hook.json`),
   claudeSettingsPath: join(runDir, `board-${cardId}.settings.json`),
+  claudeMcpPath: join(runDir, `board-${cardId}.mcp.json`),
 });
+
+/** Where a claude card's coderay server config goes; card-launch writes it with the token of each launch. */
+export const boardMcpConfigPath = (runDir: string, cardId: string): string => hookPaths(runDir, cardId).claudeMcpPath;
 
 /** The files a card's agent reports through: claude's settings, and the config both agents' scripts read; codex takes its notify command as an argument. */
 export function writeBoardHookFiles(
@@ -29,7 +33,8 @@ export function writeBoardHookFiles(
     Notification: [{ matcher: 'permission_prompt', ...group }],
     Stop: [group],
   };
-  writeFileNoFollow(claudeSettingsPath, JSON.stringify({ hooks }), PRIVATE_FILE_MODE);
+  // Unless allowed, claude asks before each coderay tool call.
+  writeFileNoFollow(claudeSettingsPath, JSON.stringify({ hooks, permissions: { allow: ['mcp__coderay'] } }), PRIVATE_FILE_MODE);
   return { claudeSettingsPath, codexNotify: [nodePath, BOARD_NOTIFY_SCRIPT, configPath] };
 }
 
