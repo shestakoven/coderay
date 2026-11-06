@@ -182,7 +182,7 @@
 .pf-pop textarea { display: block; width: 100%; resize: none; padding: 7px 9px; background: var(--canvas); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; font: inherit; font-size: calc(12.5px * var(--fs-scale, 1)); line-height: 1.4; }
 .pf-pop textarea:focus { outline: none; border-color: var(--accent-hover); }
 .pf-pop-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: calc(10.5px * var(--fs-scale, 1)); font-family: var(--font-ui); letter-spacing: 0; }
-.pf-pop-save { height: 24px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-size: calc(11.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; }
+.pf-pop-save { height: 24px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: calc(11.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; }
 .pf-pop-save:hover:not(:disabled) { background: var(--accent-hover); }
 .pf-pop-save:disabled { opacity: 0.4; cursor: default; }
 
@@ -221,7 +221,7 @@
 .pf-bar-hint { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 0 6px; color: var(--muted); font-size: calc(11.5px * var(--fs-scale, 1)); }
 .pf-bar-sep { width: 1px; height: 18px; background: var(--border); }
 .pf-btn { height: 30px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 9px; font: inherit; font-size: calc(12.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; transition: background 0.12s, color 0.12s; }
-.pf-btn.primary { background: var(--accent); color: #fff; }
+.pf-btn.primary { background: var(--accent); color: var(--on-accent); }
 .pf-btn.primary:hover { background: var(--accent-hover); }
 .pf-btn.primary kbd { background: rgba(255, 255, 255, 0.16); border: 0; color: #fff; }
 .pf-btn.ghost { background: none; color: var(--muted); }
@@ -229,7 +229,7 @@
 .pf-changes { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 5px; background: var(--raised); color: var(--fg); border: 1px solid transparent; border-radius: 9px; font: inherit; font-size: calc(12.5px * var(--fs-scale, 1)); font-weight: 600; cursor: pointer; }
 .pf-changes:hover, .pf-changes.on { border-color: var(--accent-hover); }
 .pf-changes svg { color: var(--muted); }
-.pf-count { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; font-size: calc(11px * var(--fs-scale, 1)); font-weight: 700; }
+.pf-count { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--on-accent); font-size: calc(11px * var(--fs-scale, 1)); font-weight: 700; }
 .pf-icon-btn { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; border-radius: 9px; color: var(--muted); cursor: pointer; }
 .pf-icon-btn:hover:not(:disabled) { background: var(--raised); color: var(--fg); }
 .pf-icon-btn:disabled { opacity: 0.3; cursor: default; }

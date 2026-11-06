@@ -56,14 +56,14 @@
 }
 .rv .rv-btn:not(:disabled):hover, .rv-dialog .rv-btn:not(:disabled):hover { background: var(--rv-ghost-hover); border-color: color-mix(in srgb, var(--fg) 22%, transparent); }
 .rv .rv-btn kbd, .rv-dialog .rv-btn kbd { margin-left: 2px; opacity: 0.75; }
-.rv .rv-btn.primary, .rv-dialog .rv-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rv .rv-btn.primary, .rv-dialog .rv-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .rv .rv-btn.primary:not(:disabled):hover, .rv-dialog .rv-btn.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .rv .rv-btn.ghost { border-color: transparent; background: none; color: var(--muted); }
 .rv .rv-btn.ghost:not(:disabled):hover { color: var(--fg); background: var(--rv-ghost-hover); border-color: transparent; }
 .rv .rv-btn.primary kbd { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
 .rv .rv-btn.danger, .rv-dialog .rv-btn.danger { color: var(--error); }
 .rv .rv-btn.danger:not(:disabled):hover, .rv-dialog .rv-btn.danger:not(:disabled):hover { border-color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
-.rv-dialog .rv-btn.danger.solid { background: var(--error); border-color: var(--error); color: #fff; }
+.rv-dialog .rv-btn.danger.solid { background: var(--error); border-color: var(--error); color: var(--on-accent); }
 .rv-dialog .rv-btn.danger.solid:not(:disabled):hover { background: color-mix(in srgb, var(--error) 85%, #fff); }
 .rv-dialog .rv-btn.danger.solid kbd { background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.3); color: #fff; }
 .rv-btn:disabled { opacity: 0.4; }
@@ -116,7 +116,7 @@
 .rv-group-count { flex: none; color: var(--muted); font: 11px var(--font-mono); }
 .rv .rv-accept-all { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; transition: background 0.15s, color 0.15s; }
 .rv .rv-accept-all b { margin-left: 2px; font: 600 11px var(--font-mono); }
-.rv .rv-accept-all:hover { color: #fff; background: var(--accent); }
+.rv .rv-accept-all:hover { color: var(--on-accent); background: var(--accent); }
 .rv-files { list-style: none; margin: 0; padding: 0; }
 .rv-row { position: relative; display: flex; align-items: center; gap: 2px; height: 28px; padding-left: 4px; border-radius: 6px; content-visibility: auto; contain-intrinsic-size: auto 28px; transition: background 0.12s; }
 .rv-row:hover { background: var(--rv-ghost); }
@@ -239,7 +239,7 @@
 .diff-view .diff-no { padding: 0 8px 0 0; text-align: right; user-select: none; }
 .diff-view button.diff-no { position: relative; display: flex; align-items: flex-start; justify-content: flex-end; height: auto; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; cursor: default; }
 .diff-view button.diff-no.commentable { cursor: pointer; }
-.diff-view button.diff-no .plus { position: absolute; top: 2px; right: 8px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: var(--accent); color: #fff; font: 600 13px/1 var(--font-ui); opacity: 0; transform: scale(0.85); transition: opacity 0.12s, transform 0.12s; pointer-events: none; }
+.diff-view button.diff-no .plus { position: absolute; top: 2px; right: 8px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: var(--accent); color: var(--on-accent); font: 600 13px/1 var(--font-ui); opacity: 0; transform: scale(0.85); transition: opacity 0.12s, transform 0.12s; pointer-events: none; }
 .diff-view button.diff-no:hover { border: 0; }
 .diff-view button.diff-no:hover .plus, .diff-row:hover button.diff-no.commentable:focus-visible .plus { opacity: 1; transform: none; }
 .diff-view button.diff-no:hover .num { opacity: 0; }
@@ -326,7 +326,7 @@
 .rv-toast { position: absolute; left: 50%; bottom: 44px; z-index: 6; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); padding: 6px 6px 6px 14px; border: 1px solid var(--rv-hair); border-radius: 10px; background: #2f3237; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); transform: translateX(-50%); animation: rv-toast 0.2s var(--rv-ease); }
 .rv-toast > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv .rv-toast > button:not(.rv-icon) { height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--rv-ghost-hover); color: var(--fg); font-weight: 600; font-size: 12px; }
-.rv .rv-toast > button:not(.rv-icon):hover { background: var(--accent); color: #fff; }
+.rv .rv-toast > button:not(.rv-icon):hover { background: var(--accent); color: var(--on-accent); }
 
 /* dialogs */
 .rv-modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); animation: rv-fade 0.14s ease; }

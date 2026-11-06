@@ -13,11 +13,11 @@ export interface TerminalTab {
 }
 
 export const TERMINAL_THEME = {
-  background: '#1e1f22',
-  foreground: '#dfe1e5',
-  cursor: '#548af7',
-  cursorAccent: '#1e1f22',
-  selectionBackground: '#2e436e',
+  background: '#0f0d0c',
+  foreground: '#ebe7e3',
+  cursor: '#6b9ef8',
+  cursorAccent: '#0f0d0c',
+  selectionBackground: 'rgba(107, 158, 248, 0.3)',
   black: '#2b2d30',
   red: '#f75464',
   green: '#73c991',

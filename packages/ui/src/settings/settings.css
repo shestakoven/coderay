@@ -150,7 +150,7 @@
   white-space: nowrap; transition: background 150ms, color 150ms, filter 150ms;
 }
 .sw-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--raised) 78%, var(--fg)); }
-.sw-btn.primary { background: var(--accent); color: #fff; }
+.sw-btn.primary { background: var(--accent); color: var(--on-accent); }
 .sw-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .sw-btn.ghost { background: none; color: var(--muted); }
 .sw-btn.ghost:hover:not(:disabled) { background: var(--raised); color: var(--fg); }
@@ -174,9 +174,9 @@
 .sw-mode-head { display: flex; align-items: center; gap: 10px; }
 .sw-mode-head b { flex: 1; font-size: calc(13px * var(--fs-scale, 1)); font-weight: 600; }
 .sw-mode-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-1); background: var(--raised); color: var(--muted); transition: background 150ms, color 150ms; }
-.sw-mode.on .sw-mode-icon { background: var(--accent); color: #fff; }
+.sw-mode.on .sw-mode-icon { background: var(--accent); color: var(--on-accent); }
 .sw-mode-check { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: transparent; box-shadow: inset 0 0 0 1.5px var(--raised); transition: background 150ms, color 150ms, box-shadow 150ms; }
-.sw-mode.on .sw-mode-check { background: var(--accent); color: #fff; box-shadow: none; }
+.sw-mode.on .sw-mode-check { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .sw-mode-text { color: var(--fg); font-size: calc(12px * var(--fs-scale, 1)); }
 .sw-mode-when { color: var(--muted); font-size: calc(12px * var(--fs-scale, 1)); }
 .sw-mode.inherited:not(.on) { opacity: 0.9; }
@@ -372,7 +372,7 @@
 .sw-account.on { background: color-mix(in srgb, var(--selection) 45%, transparent); }
 .sw-avatar::before { content: attr(data-initial); }
 .sw-avatar { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--raised); color: var(--fg); font-size: calc(12px * var(--fs-scale, 1)); font-weight: 600; }
-.sw-account.on .sw-avatar { background: var(--accent); color: #fff; }
+.sw-account.on .sw-avatar { background: var(--accent); color: var(--on-accent); }
 .sw-account-choice { display: flex; align-items: center; gap: var(--sw-2); min-width: 0; align-self: stretch; cursor: pointer; }
 .sw-account-choice b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-account-choice input { appearance: none; flex: none; width: 16px; height: 16px; margin: 0 2px 0 0; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); background: none; cursor: pointer; transition: box-shadow 150ms, background 150ms; }

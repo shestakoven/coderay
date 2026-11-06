@@ -37,7 +37,7 @@
 .git-dialog h3 { margin: 0 0 8px; font-size: 14px; }
 .git-dialog ul { margin: 0 0 8px; padding-left: 18px; }
 .git-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.git-dialog .danger { background: var(--error); color: #1e1f22; border-color: transparent; }
+.git-dialog .danger { background: var(--error); color: var(--primary-fg); border-color: transparent; }
 .git-diff { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background: var(--bg); outline: none; }
 .git-diff > header { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border); }
 .git-diff > header .grow { flex: 1; }

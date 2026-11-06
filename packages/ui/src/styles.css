@@ -53,6 +53,7 @@
   --ok: var(--working);
   --plan: var(--needs-you);
   --plan-soft: color-mix(in oklch, var(--needs-you) 16%, transparent);
+  --on-accent: var(--primary-fg);
   font-family: var(--font-ui);
   font-size: calc(13px * var(--fs-scale, 1));
 }
@@ -228,10 +229,10 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 .plan-followups .review-file { padding-left: 4px; }
 .added-chip { flex: none; padding: 0 6px; border: 1px solid var(--plan); border-radius: 8px; color: var(--plan); font: 600 calc(10px * var(--fs-scale, 1)) / 15px var(--font-ui); }
 .plan-feedback { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .step-badges { position: absolute; top: -9px; right: 8px; display: flex; gap: 2px; z-index: 2; }
 .step-badges.compact { position: static; float: right; margin-left: 4px; }
-.step-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 9px; background: var(--plan); color: #fff; font-size: calc(12px * var(--fs-scale, 1)); font-weight: 700; line-height: 1; flex: none; }
+.step-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 9px; background: var(--plan); color: var(--on-accent); font-size: calc(12px * var(--fs-scale, 1)); font-weight: 700; line-height: 1; flex: none; }
 .step-badge.done { background: #1f3326; color: var(--ok); border: 1px solid var(--ok); font-size: calc(10px * var(--fs-scale, 1)); }
 .step-badge.pending { background: var(--selection); color: var(--plan); border: 1px solid var(--plan); }
 .step-badge.active { animation: plan-pulse 1.2s ease-in-out infinite; }
@@ -283,7 +284,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .wd-legend b { color: var(--text); font-weight: 600; }
 .wd-chips .chip { cursor: pointer; }
 .wd-chips > .muted { font-size: calc(11px * var(--fs-scale, 1)); align-self: center; }
-.pending-badge { position: absolute; top: 4px; right: 6px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--error); color: #fff; font-size: calc(11px * var(--fs-scale, 1)); font-weight: 700; line-height: 18px; text-align: center; z-index: 2; }
+.pending-badge { position: absolute; top: 4px; right: 6px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--error); color: var(--on-accent); font-size: calc(11px * var(--fs-scale, 1)); font-weight: 700; line-height: 18px; text-align: center; z-index: 2; }
 .react-flow__node .node { position: relative; }
 
 .node.modified { border-color: var(--warn); }
@@ -562,7 +563,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .composer-action { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 6px; border-radius: 6px; flex: none; }
 .composer-action:not(.send) { background: transparent; border-color: transparent; color: var(--muted); }
 .composer-action:not(.send):hover:not(:disabled) { background: var(--raised); color: var(--fg); }
-.composer-action.send { background: var(--accent); border-color: var(--accent); color: #fff; border-radius: 50%; width: 28px; padding: 0; }
+.composer-action.send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); border-radius: 50%; width: 28px; padding: 0; }
 .composer-action.send:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .composer-action.send:disabled { background: var(--raised); border-color: var(--line); color: var(--muted); opacity: 1; }
 .composer-action.stop { color: var(--error); }
@@ -843,7 +844,7 @@ button:not(:disabled):hover { border-color: var(--accent); }
 /* Review mode: a full-canvas workspace for deciding on the agent's changes */
 .review-toolbar { display: flex; align-items: center; gap: 10px; padding: 4px 4px 8px; }
 .rm-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-1); background: var(--raised); color: var(--fg); border: 1px solid var(--border); font-weight: 500; }
-.rm-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rm-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .rm-btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .rm-btn.danger { color: var(--error); }
 .rm-btn.danger:hover:not(:disabled) { border-color: var(--error); }
