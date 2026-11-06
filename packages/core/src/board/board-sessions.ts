@@ -273,6 +273,8 @@ export class BoardSessions {
   typeMessage(cardId: string, text: string): void {
     const live = this.live.get(cardId);
     if (live === undefined || ended(live.status)) throw new BoardError('That session is not running.');
+    // A shell would run the answer as a command.
+    if (live.engine === 'shell') throw new BoardError('Answers can be typed only into an agent session.');
     const message = typeable(text);
     if (message.length > MAX_TYPED) throw new BoardError(`Too long to type: ${message.length} of ${MAX_TYPED} characters.`);
     live.typed = true;

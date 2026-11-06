@@ -16,11 +16,14 @@ const NEEDS_QUOTES = /[\x00-\x1f"\\]/;
 const octal = (char: string): string => `\\${char.charCodeAt(0).toString(8).padStart(3, '0')}`;
 const pathLine = (path: string): string => (NEEDS_QUOTES.test(path) ? `"${path.replace(/["\\]/g, '\\$&').replace(/[\x00-\x1f]/g, octal)}"` : path);
 
-async function kindOf(path: string): Promise<'file' | 'gone' | 'other'> {
+const GONE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
+
+// A path with no file content now (removed, replaced by a directory, a broken link) counts as deleted.
+async function isFile(path: string): Promise<boolean> {
   try {
-    return (await stat(path)).isFile() ? 'file' : 'other';
+    return (await stat(path)).isFile();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+    if (GONE.has((error as NodeJS.ErrnoException).code ?? '')) return false;
     throw error;
   }
 }
@@ -29,13 +32,13 @@ async function kindOf(path: string): Promise<'file' | 'gone' | 'other'> {
 async function look(run: GitRun): Promise<Fingerprint> {
   const [top = '', head = ''] = (await run(['rev-parse', '--show-toplevel', '--verify', '-q', 'HEAD'], { ...READ, okCodes: [1] })).split('\n');
   const paths = (await run(STATUS, READ)).split('\0').filter((entry) => entry.length > 3 && !entry.endsWith('/')).map((entry) => entry.slice(3));
-  const kinds = await Promise.all(paths.map((path) => kindOf(join(top, path))));
-  const hashed = paths.filter((_, i) => kinds[i] === 'file');
-  const hashes = hashed.length === 0 ? [] : (await run(['hash-object', '--stdin-paths'], { ...READ, input: `${hashed.map(pathLine).join('\n')}\n` })).trim().split('\n');
+  const present = await Promise.all(paths.map((path) => isFile(join(top, path))));
+  const hashed = paths.filter((_, i) => present[i]);
+  // Fingerprints are only compared with each other: the repository's clean filters (LFS, a required one that cannot run here) stay out.
+  const hashes = hashed.length === 0 ? [] : (await run(['hash-object', '--no-filters', '--stdin-paths'], { ...READ, input: `${hashed.map(pathLine).join('\n')}\n` })).trim().split('\n');
   if (hashes.length !== hashed.length) throw new GitError('git hash-object did not give one hash per path');
-  const files = new Map(hashed.map((path, i) => [path, hashes[i]!]));
-  paths.forEach((path, i) => { if (kinds[i] === 'gone') files.set(path, ''); });
-  return { head: head === '' ? null : head, files: Object.fromEntries(files) };
+  const hashOf = new Map(hashed.map((path, i) => [path, hashes[i]!]));
+  return { head: head === '' ? null : head, files: Object.fromEntries(paths.map((path) => [path, hashOf.get(path) ?? ''])) };
 }
 
 export async function fingerprint(run: GitRun): Promise<Fingerprint> {
