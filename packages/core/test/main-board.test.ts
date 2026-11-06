@@ -1,0 +1,289 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { WebSocket } from 'ws';
+import { DEFAULT_COLUMNS, type BoardView, type CardStatus, type LaunchSettingsView, type ServerMessage } from '@ide/protocol';
+import { isAlive } from '../src/os-process';
+import { FAKE_CLAUDE, readRecords } from './fake-claude/fake';
+import { fixture, pinBackgroundAi, tempDir, waitFor } from './helpers';
+
+const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+const REPO = fileURLToPath(new URL('../../..', import.meta.url));
+
+interface Client {
+  messages: ServerMessage[];
+  send: (message: object) => void;
+}
+
+interface StartOptions {
+  base?: string;
+  env?: Record<string, string>;
+}
+
+async function startMain(options: StartOptions = {}) {
+  const base = options.base ?? tempDir('main-board-');
+  const root = join(base, 'project');
+  const bin = join(base, 'bin');
+  const record = join(base, 'fake-record.jsonl');
+  if (options.base === undefined) {
+    mkdirSync(bin);
+    mkdirSync(join(base, 'ui'));
+    mkdirSync(root);
+    writeFileSync(join(root, 'notes.txt'), 'notes\n');
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    pinBackgroundAi(join(base, 'home'));
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+  const child: ChildProcess = spawn(
+    process.execPath,
+    ['--import', 'tsx', MAIN, '--project', root, '--ide-home', join(base, 'home'), '--port', '0', '--ui', join(base, 'ui'), '--claude', FAKE_CLAUDE, '--no-codex', '--no-opencode'],
+    {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        CLAUDE_CONFIG_DIR: join(base, 'claude-config'),
+        FAKE_CLAUDE_SCENARIO: fixture('stream/text-then-wait.jsonl'), FAKE_CLAUDE_RECORD: record, IDE_DEFAULT_MODEL: 'sonnet', ...options.env,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  let output = '';
+  child.stdout?.on('data', (chunk: Buffer) => { output += String(chunk); });
+  child.stderr?.on('data', (chunk: Buffer) => { output += String(chunk); });
+  const stop = async () => {
+    child.kill('SIGTERM');
+    await exited;
+  };
+  // The claudes of the cards, by pid, as the fake claude recorded them.
+  const claudes = (): number[] => readRecords(record).flatMap((entry) => (entry.pid !== undefined && entry.argv?.includes('--settings') && !entry.argv.includes('--input-format') ? [entry.pid] : []));
+  onTestFinished(async () => {
+    await stop();
+    for (const pid of claudes()) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+  });
+  const url = await waitFor(() => /open: (http:\/\/127\.0\.0\.1:(\d+)\/#token=(\S+))/.exec(output) ?? undefined, `the core address in:\n${output}`, 60_000);
+  const connect = async (): Promise<Client> => {
+    const socket = new WebSocket(`ws://127.0.0.1:${url[2]}/ws?token=${url[3]}`);
+    onTestFinished(() => socket.terminate());
+    const messages: ServerMessage[] = [];
+    socket.on('message', (data) => messages.push(JSON.parse(String(data)) as ServerMessage));
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => resolve());
+      socket.once('error', reject);
+    });
+    return { messages, send: (message) => socket.send(JSON.stringify(message)) };
+  };
+  return { base, client: await connect(), connect, stop, claudes, record };
+}
+
+const boardOf = (client: Client): BoardView | undefined => client.messages.findLast((message) => message.type === 'board.snapshot')?.board;
+
+const waitBoard = (client: Client, test: (board: BoardView) => boolean, label: string): Promise<BoardView> =>
+  waitFor(() => {
+    const board = boardOf(client);
+    return board !== undefined && test(board) ? board : undefined;
+  }, label, 30_000);
+
+const columnNamed = (board: BoardView, name: string) => board.columns.find((column) => column.name === name)!;
+
+const launchViewOf = (client: Client): LaunchSettingsView | undefined => client.messages.findLast((message) => message.type === 'launch.settings')?.view;
+
+// The status the card showed in each board snapshot a client got, one entry per change.
+const statuses = (client: Client, cardId: string): CardStatus[] => {
+  const seen: CardStatus[] = [];
+  for (const message of client.messages) {
+    const status = message.type === 'board.snapshot' ? message.board.cards[cardId]?.status : undefined;
+    if (status !== undefined && seen.at(-1) !== status) seen.push(status);
+  }
+  return seen;
+};
+
+const terminalText = (client: Client, id: string): string =>
+  client.messages.map((message) => (message.type === 'terminal.output' && message.id === id ? message.data : '')).join('');
+
+const errorsOf = (client: Client) => client.messages.flatMap((message) => (message.type === 'error' || message.type === 'board.error' ? [message] : []));
+
+async function startCard(main: { client: Client }, requestId = 'new-1', fields: object = {}): Promise<string> {
+  const board = await waitBoard(main.client, (b) => b.columns.length > 0, 'the board');
+  main.client.send({ type: 'board.session.new', requestId, columnId: board.columns[0]!.id, engine: 'claude', accountId: null, model: null, cols: 100, rows: 30, ...fields });
+  const started = await waitFor(
+    () => main.client.messages.find((message) => (message.type === 'board.session.started' || message.type === 'board.error') && message.requestId === requestId),
+    `the answer to ${requestId}`,
+    30_000,
+  );
+  if (started.type !== 'board.session.started') throw new Error(`the session did not start: ${JSON.stringify(started)}`);
+  return started.cardId;
+}
+
+const prompt = (client: Client, cardId: string, text: string) => client.send({ type: 'terminal.input', id: cardId, data: `${text}\r` });
+
+describe('main.ts and the session board', { timeout: 120_000 }, () => {
+  it('broadcasts the board to every client', async () => {
+    const main = await startMain();
+    const second = await main.connect();
+    for (const client of [main.client, second]) {
+      const board = await waitBoard(client, () => true, 'the board on connect');
+      expect(board.columns.map((column) => column.name)).toEqual([...DEFAULT_COLUMNS]);
+      await waitFor(() => launchViewOf(client), 'the launch settings on connect');
+      expect(launchViewOf(client)?.effective.permission).toBe('cli');
+    }
+    const column = columnNamed(boardOf(main.client)!, 'Review');
+    main.client.send({ type: 'board.column.rename', columnId: column.id, name: 'Testing' });
+    for (const client of [main.client, second]) {
+      const board = await waitBoard(client, (b) => b.columns.some((c) => c.name === 'Testing'), 'the renamed column');
+      expect(board.columns.map((c) => c.name)).toEqual(['To do', 'In progress', 'Testing', 'Done']);
+    }
+  });
+
+  it('runs a claude card and follows its turn', async () => {
+    const main = await startMain({ env: { FAKE_CLAUDE_TUI_SLOW_MS: '1500' } });
+    const cardId = await startCard(main);
+    await waitFor(() => terminalText(main.client, cardId).includes('FAKE CLAUDE INTERACTIVE'), 'the output of the claude of the card', 30_000);
+    expect(boardOf(main.client)!.cards[cardId]).toMatchObject({ engine: 'claude', status: 'idle' });
+    prompt(main.client, cardId, 'refactor everything');
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'working', 'the card working');
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'unread', 'the card unread');
+    expect(statuses(main.client, cardId).slice(-2)).toEqual(['working', 'unread']);
+    expect(boardOf(main.client)!.cards[cardId]).toMatchObject({ title: 'refactor everything', titleSource: 'prompt' });
+    await waitFor(() => terminalText(main.client, cardId).includes('fake answer to: refactor everything'), 'the answer in the output of the card');
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it('keeps the board across a core restart and resumes a stopped card', async () => {
+    const first = await startMain();
+    const cardId = await startCard(first);
+    first.client.send({ type: 'board.card.rename', cardId, title: 'Keep me' });
+    const before = await waitBoard(first.client, (b) => b.cards[cardId]?.title === 'Keep me', 'the card renamed');
+    await first.stop();
+
+    const second = await startMain({ base: first.base });
+    const board = await waitBoard(second.client, () => true, 'the board after the restart');
+    expect(board.columns.map((column) => [column.name, column.cardIds])).toEqual(before.columns.map((column) => [column.name, column.cardIds]));
+    expect(board.cards[cardId]).toMatchObject({ title: 'Keep me', titleSource: 'owner', engine: 'claude', status: 'stopped' });
+    expect(second.claudes().filter((pid) => isAlive(pid))).toEqual([]);
+
+    second.client.send({ type: 'board.session.resume', requestId: 'resume-1', cardId, cols: 100, rows: 30 });
+    await waitFor(
+      () => second.client.messages.find((message) => message.type === 'board.session.started' && message.requestId === 'resume-1' && message.cardId === cardId),
+      'the resume answered',
+      30_000,
+    );
+    await waitFor(() => terminalText(second.client, cardId).includes('resumed the conversation'), 'the resumed claude of the card', 30_000);
+    await waitBoard(second.client, (b) => b.cards[cardId]?.status === 'idle', 'the card running again');
+  });
+
+  it('starts a card with the account as picked: null is System, whatever the saved default is', async () => {
+    const main = await startMain();
+    const saved = randomUUID();
+    main.client.send({ type: 'launch.settings.save', requestId: 'save-1', level: 'ide', settings: { defaultAccounts: { claude: saved } } });
+    await waitFor(() => launchViewOf(main.client)?.effective.defaultAccounts.claude === saved, 'the default account saved');
+    const cardId = await startCard(main);
+    expect(boardOf(main.client)!.cards[cardId]?.accountId).toBeNull();
+  });
+
+  it('answers a failed request with board.error carrying its requestId', async () => {
+    const main = await startMain();
+    await waitBoard(main.client, () => true, 'the board');
+    const columnId = boardOf(main.client)!.columns[0]!.id;
+    main.client.send({ type: 'board.session.new', requestId: 'bad-account', columnId, engine: 'claude', accountId: randomUUID(), model: null, cols: 100, rows: 30 });
+    main.client.send({ type: 'board.session.resume', requestId: 'bad-card', cardId: '0123456789abcdef', cols: 100, rows: 30 });
+    const answers = await waitFor(() => {
+      const errors = main.client.messages.filter((message) => message.type === 'board.error');
+      return errors.length === 2 ? errors : undefined;
+    }, 'both failures answered', 30_000);
+    expect(answers.map((answer) => answer.requestId).sort()).toEqual(['bad-account', 'bad-card']);
+    expect(answers.every((answer) => answer.message !== '')).toBe(true);
+    expect(main.client.messages.some((message) => message.type === 'board.session.started')).toBe(false);
+    expect(boardOf(main.client)!.cards).toEqual({});
+  });
+
+  it('refuses terminal.open and terminal.close for a card id without a word', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitFor(() => terminalText(main.client, cardId).includes('FAKE CLAUDE INTERACTIVE'), 'the output of the claude of the card', 30_000);
+    const mark = main.client.messages.length;
+    main.client.send({ type: 'terminal.open', id: cardId, cols: 80, rows: 24 });
+    main.client.send({ type: 'terminal.close', id: cardId });
+    // Messages of one socket are handled in order, so the answer to this one comes after anything the two above would have caused.
+    main.client.send({ type: 'board.card.rename', cardId, title: 'Still here' });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.title === 'Still here', 'the later message handled');
+    const lifecycle = main.client.messages.slice(mark).filter((message) => message.type === 'terminal.opened' || message.type === 'terminal.closed' || message.type === 'terminal.exit');
+    expect(lifecycle).toEqual([]);
+    expect(errorsOf(main.client)).toEqual([]);
+    expect(boardOf(main.client)!.cards[cardId]?.status).toBe('idle');
+    const [pid] = main.claudes() as [number];
+    expect(isAlive(pid)).toBe(true);
+  });
+
+  it('routes the column messages to the board', async () => {
+    const main = await startMain();
+    await waitBoard(main.client, () => true, 'the board');
+    const names = (board: BoardView) => board.columns.map((column) => column.name);
+    main.client.send({ type: 'board.column.add', name: 'Backlog' });
+    const added = await waitBoard(main.client, (b) => names(b).includes('Backlog'), 'the column added');
+    expect(names(added)).toEqual([...DEFAULT_COLUMNS, 'Backlog']);
+    const backlog = columnNamed(added, 'Backlog');
+    main.client.send({ type: 'board.column.move', columnId: backlog.id, toIndex: 0 });
+    const moved = await waitBoard(main.client, (b) => names(b)[0] === 'Backlog', 'the column moved');
+    expect(names(moved)).toEqual(['Backlog', ...DEFAULT_COLUMNS]);
+    main.client.send({ type: 'board.column.delete', columnId: backlog.id });
+    const deleted = await waitBoard(main.client, (b) => !names(b).includes('Backlog'), 'the column deleted');
+    expect(names(deleted)).toEqual([...DEFAULT_COLUMNS]);
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it('routes the card messages to the board', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitFor(() => terminalText(main.client, cardId).includes('FAKE CLAUDE INTERACTIVE'), 'the output of the claude of the card', 30_000);
+    const review = columnNamed(boardOf(main.client)!, 'Review');
+    expect(boardOf(main.client)!.columns[0]!.cardIds).toEqual([cardId]);
+
+    main.client.send({ type: 'board.card.rename', cardId, title: 'Fix the login' });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.title === 'Fix the login', 'the card renamed');
+    expect(boardOf(main.client)!.cards[cardId]?.titleSource).toBe('owner');
+
+    main.client.send({ type: 'board.card.move', cardId, columnId: review.id, toIndex: 0 });
+    const moved = await waitBoard(main.client, (b) => columnNamed(b, 'Review').cardIds.includes(cardId), 'the card moved');
+    expect(moved.columns.map((column) => column.cardIds)).toEqual([[], [], [cardId], []]);
+
+    prompt(main.client, cardId, 'hello');
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'unread', 'the card unread');
+    main.client.send({ type: 'board.card.seen', cardId });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'idle', 'the card seen');
+
+    main.client.send({ type: 'board.session.stop', cardId });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'stopped', 'the card stopped');
+    const [pid] = main.claudes() as [number];
+    await waitFor(() => !isAlive(pid), 'the claude of the card gone', 15_000);
+
+    main.client.send({ type: 'board.card.delete', cardId });
+    const deleted = await waitBoard(main.client, (b) => b.cards[cardId] === undefined, 'the card deleted');
+    expect(deleted.columns.flatMap((column) => column.cardIds)).toEqual([]);
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it('saves the launch settings and sends the new view to every client', async () => {
+    const main = await startMain();
+    const second = await main.connect();
+    main.client.send({ type: 'launch.settings.save', requestId: 'save-1', level: 'project', settings: { permission: 'edits' } });
+    for (const client of [main.client, second]) {
+      const view = await waitFor(() => (launchViewOf(client)?.project.permission === 'edits' ? launchViewOf(client) : undefined), 'the saved launch settings', 30_000);
+      expect(view).toMatchObject({ ide: {}, project: { permission: 'edits' }, effective: { permission: 'edits' } });
+    }
+  });
+
+  it('stops the claude of a card when the core shuts down', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitFor(() => terminalText(main.client, cardId).includes('FAKE CLAUDE INTERACTIVE'), 'the output of the claude of the card', 30_000);
+    const [pid] = main.claudes() as [number];
+    expect(isAlive(pid)).toBe(true);
+    await main.stop();
+    expect(isAlive(pid)).toBe(false);
+  });
+});

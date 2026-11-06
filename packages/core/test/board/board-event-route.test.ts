@@ -1,16 +1,17 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { boardEventRoute } from '../../src/board/board-event-route';
 import type { BoardEvent } from '../../src/board/card-status';
 import { startServer } from '../../src/server/server';
 
 const CARD = '0123456789abcdef';
 
-async function board() {
+async function board(failing = false) {
   const events: BoardEvent[] = [];
   const route = boardEventRoute({
     secret: 's3cret',
     onEvent: (event: BoardEvent) => {
       events.push(event);
+      if (failing) throw new Error('boom');
     },
   });
   const server = await startServer({ port: 0, token: 'ui', snapshot: () => null, routes: [route] });
@@ -55,5 +56,13 @@ describe('boardEventRoute', () => {
     const first = await post(full);
     const second = await post(minimal);
     expect([first.status, await first.text(), second.status, events]).toEqual([204, '', 204, [full, minimal]]);
+  });
+
+  it('answers 204 even when handling the event throws', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+    const { events, post } = await board(true);
+    const event: BoardEvent = { cardId: CARD, signal: 'turn-end' };
+    expect([(await post(event)).status, events]).toEqual([204, [event]]);
   });
 });
