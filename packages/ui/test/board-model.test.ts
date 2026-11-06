@@ -59,8 +59,8 @@ describe('statusChip', () => {
   });
 });
 
-const planView = (status: CardPlanStatus, editedBeforeAnswer: string[] = []): CardPlanView => ({
-  id: 'plan-1', revision: 1, title: 'Plan', summary: '', parts: [], links: [], status, editedBeforeAnswer, worktreeOutside: false, indexReady: true, gitless: false, proposedAt: 1,
+const planView = (status: CardPlanStatus, editedBeforeAnswer: string[] = [], proposedAt = 1): CardPlanView => ({
+  id: 'plan-1', revision: 1, title: 'Plan', summary: '', parts: [], links: [], status, editedBeforeAnswer, worktreeOutside: false, indexReady: true, gitless: false, proposedAt,
   decidedAt: status === 'pending' ? null : 2,
 });
 
@@ -84,6 +84,7 @@ describe('statusChip', () => {
       ['an approved plan, idle', cardWith('idle', { plan: planView('approved') }), { text: 'Plan approved', tone: 'plan' }],
       ['an answered plan, unread', cardWith('unread', { plan: planView('answered') }), { text: 'Plan approved', tone: 'plan' }],
       ['an approved plan with a review already', cardWith('idle', { plan: planView('approved'), review: reviewView('accepted') }), { text: 'Idle', tone: 'idle' }],
+      ['an approved plan after the review it replaced', cardWith('idle', { plan: planView('approved', [], 5), review: reviewView('accepted') }), { text: 'Plan approved', tone: 'plan' }],
       ['a superseded plan has no chip', cardWith('idle', { plan: planView('superseded') }), { text: 'Idle', tone: 'idle' }],
       ['a plan sent back with notes has no chip', cardWith('unread', { plan: planView('notes') }), { text: 'Unread', tone: 'unread' }],
     ];
@@ -102,6 +103,12 @@ describe('metaParts', () => {
     expect(metaParts(haiku({ mcpConnected: true }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5']);
     expect(metaParts(haiku({ context: { used: 84_000, window: 200_000 }, filesChanged: 3 }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5', '42% context', '3 files changed']);
     expect(metaParts(haiku({ filesChanged: 3 }, 'feat/x'), THREE_ENGINES, 'Work')).toEqual(['Claude · Haiku 4.5', 'feat/x', 'Work', '3 files changed']);
+  });
+
+  it('says whole percents, 1 at least and 100 at most, and files changed in the singular and not at all for none', () => {
+    const percent = (used: number) => metaParts(haiku({ context: { used, window: 200_000 } }), THREE_ENGINES, null)[1];
+    expect([percent(123_456), percent(100), percent(250_000), percent(0)]).toEqual(['62% context', '1% context', '100% context', undefined]);
+    expect([1, 0].map((filesChanged) => metaParts(haiku({ filesChanged }), THREE_ENGINES, null)[1])).toEqual(['1 file changed', undefined]);
   });
 });
 

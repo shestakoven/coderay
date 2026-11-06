@@ -1,0 +1,183 @@
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CardEngine } from '@ide/protocol';
+import { AccountStore } from '../../src/accounts/account-store';
+import { BoardControl } from '../../src/board/board-control';
+import { BoardSessions } from '../../src/board/board-sessions';
+import { BoardStore } from '../../src/board/board-store';
+import type { CardCommands } from '../../src/board/card-launch';
+import { CardControlStore } from '../../src/board/card-control-store';
+import type { BoardEvent, StatusSignal } from '../../src/board/card-status';
+import { transcriptPath } from '../../src/board/context-use';
+import { LaunchSettingsStore } from '../../src/board/launch-settings';
+import { DatabaseSync } from '../../src/store/sqlite';
+import type { TerminalService } from '../../src/terminal/terminal-service';
+import { isolateGit, makeRepo } from '../git/fixture';
+import { tempDir } from '../helpers';
+
+vi.mock('../../src/accounts/shared-config', () => ({ linkSharedConfig: vi.fn() }));
+
+isolateGit();
+
+const COMMANDS: CardCommands = {
+  claude: { command: '/fake/claude', args: [] },
+  codex: { command: '/fake/codex', args: [] },
+  opencode: { command: '/fake/opencode', args: [] },
+  shell: '/bin/sh',
+};
+
+interface Rig {
+  sessions: BoardSessions;
+  control: BoardControl;
+  accounts: AccountStore;
+  columnId: string;
+  root: string;
+  /** What the owner's own homes are for this test: System cards read here. */
+  system: { claude: string; codex: string; data: string };
+}
+
+async function rig(): Promise<Rig> {
+  const root = await makeRepo({ 'src/a.ts': 'export const a = 1;\n' });
+  const home = tempDir('ide-ctx-home-');
+  const system = { claude: tempDir('ide-ctx-claude-'), codex: tempDir('ide-ctx-codex-'), data: tempDir('ide-ctx-data-') };
+  vi.stubEnv('CLAUDE_CONFIG_DIR', system.claude);
+  vi.stubEnv('CODEX_HOME', system.codex);
+  vi.stubEnv('XDG_DATA_HOME', system.data);
+  const terminals = { open: vi.fn(), input: vi.fn(), close: vi.fn(async () => {}) } as unknown as TerminalService;
+  const board = new BoardStore({ path: join(home, 'board.json') });
+  const accounts = new AccountStore({ home, engine: 'claude', logout: async () => {} });
+  let control!: BoardControl;
+  const sessions = new BoardSessions({
+    root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: { claude: accounts }, commands: COMMANDS, runDir: join(home, 'run'),
+    hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId: async () => null, branchOf: async () => 'main',
+    mcpUrl: () => 'http://127.0.0.1:4321/board-mcp', control: (cardId) => control.control(cardId), pending: (cardId) => control.pending(cardId),
+  });
+  control = new BoardControl({
+    root, store: new CardControlStore({ path: join(home, 'board-control.json') }), sessions, indexed: () => new Set(['src/a.ts']), edges: () => [], indexReady: () => true,
+    now: () => 1_000,
+  });
+  return { sessions, control, accounts, columnId: board.read().columns[0]!.id, root, system };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await vi.advanceTimersByTimeAsync(0);
+}
+
+async function startCard(r: Rig, engine: CardEngine = 'claude', accountId: string | null = null): Promise<string> {
+  const id = await r.sessions.start(r.columnId, { engine, accountId, model: null }, 100, 30);
+  r.sessions.connected(id);
+  return id;
+}
+
+async function send(r: Rig, cardId: string, signal: StatusSignal, extra: Partial<BoardEvent> = {}): Promise<void> {
+  r.sessions.event({ cardId, signal, ...extra });
+  await settle();
+}
+
+// Real file reads that are still running when a test's last call returns have ended after these.
+async function drainIo(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await stat(tmpdir());
+}
+
+const sessionOf = (r: Rig, id: string): string => r.sessions.record(id)!.engineSessionId!;
+const contextOf = (r: Rig, id: string) => r.control.control(id).context;
+const used = (total: number) => ({ used: total, window: 200_000 });
+
+// One assistant request that took `total` tokens of the context.
+const request = (total: number) => ({
+  type: 'assistant', isSidechain: false, message: { id: `msg_${total}`, role: 'assistant', model: 'claude-sonnet-5-5', usage: { input_tokens: total - 2_000, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 1_000 } },
+});
+
+function write(path: string, lines: unknown[], append = false): void {
+  mkdirSync(dirname(path), { recursive: true });
+  (append ? appendFileSync : writeFileSync)(path, lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+}
+
+const claudeFile = (r: Rig, id: string, dir = r.system.claude): string => transcriptPath(dir, r.root, sessionOf(r, id));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+describe('context use of a card', () => {
+  it('is read after the turn end wait, not at the turn end', async () => {
+    const r = await rig();
+    const id = await startCard(r);
+    write(claudeFile(r, id), [request(10_000)]);
+
+    await send(r, id, 'turn-end');
+    expect(contextOf(r, id)).toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    write(claudeFile(r, id), [request(50_000)], true);
+
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual(used(50_000)), { timeout: 5000 });
+  });
+
+  it('is read at once when a stopped card resumes', async () => {
+    const r = await rig();
+    const id = await startCard(r);
+    write(claudeFile(r, id), [request(42_000)]);
+    await r.sessions.stop(id);
+    expect(contextOf(r, id)).toBeNull();
+
+    const before = Date.now();
+    await r.sessions.resume(id, 100, 30);
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual(used(42_000)), { timeout: 5000, interval: 1 });
+    expect(Date.now() - before).toBeLessThan(500);
+  });
+
+  it('is dropped with a new conversation, and a read still running does not bring it back', async () => {
+    const r = await rig();
+    const id = await startCard(r);
+    write(claudeFile(r, id), [request(42_000)]);
+    await send(r, id, 'turn-end');
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual(used(42_000)), { timeout: 5000 });
+
+    await r.sessions.stop(id);
+    await r.sessions.restart(id, 100, 30);
+    expect(contextOf(r, id)).toBeNull();
+
+    write(claudeFile(r, id), [request(7_000)]);
+    await r.sessions.stop(id);
+    await r.sessions.resume(id, 100, 30);
+    await r.sessions.stop(id);
+    await r.sessions.restart(id, 100, 30);
+    await drainIo();
+    expect(contextOf(r, id)).toBeNull();
+  });
+
+  it("reads the files of the card's engine under its own home: System's, or a signed account's", async () => {
+    const r = await rig();
+    const account = randomUUID();
+    r.accounts.add({ id: account, email: 'work@example.test', createdAt: 1 });
+    const signed = await startCard(r, 'claude', account);
+    write(claudeFile(r, signed, r.accounts.home(account).dir!), [request(30_000)]);
+    write(claudeFile(r, signed), [request(90_000)]);
+
+    const codex = await startCard(r, 'codex');
+    const info = { last_token_usage: { total_tokens: 60_000 }, total_token_usage: { total_tokens: 99_000 }, model_context_window: 258_400 };
+    write(join(r.system.codex, 'sessions', '2026', '11', '06', 'rollout-2026-11-06T10-00-00-cx-1.jsonl'), [{ type: 'event_msg', payload: { type: 'token_count', info, rate_limits: null } }]);
+
+    const opencode = await startCard(r, 'opencode');
+    mkdirSync(join(r.system.data, 'opencode'), { recursive: true });
+    const db = new DatabaseSync(join(r.system.data, 'opencode', 'opencode.db'));
+    db.exec('CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)');
+    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run('m1', 'oc-1', 1, 1, JSON.stringify({ role: 'assistant', tokens: { total: 20_000 } }));
+    db.close();
+
+    await send(r, signed, 'turn-end');
+    await send(r, codex, 'turn-end', { sessionId: 'cx-1' });
+    await send(r, opencode, 'turn-end', { sessionId: 'oc-1' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect([contextOf(r, signed), contextOf(r, codex), contextOf(r, opencode)]).toEqual([used(30_000), { used: 60_000, window: 258_400 }, used(20_000)]), { timeout: 5000 });
+  });
+});
+

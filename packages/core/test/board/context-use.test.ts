@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { claudeContext, claudeWindow, codexContext, opencodeContext, rolloutPath, transcriptPath } from '../../src/board/context-use';
 import { DatabaseSync } from '../../src/store/sqlite';
 import { tempDir } from '../helpers';
@@ -24,12 +24,33 @@ describe('claude context', () => {
       { type: 'user', isSidechain: false, message: { role: 'user', content: 'again' } },
       assistant({ input_tokens: 20, cache_creation_input_tokens: 2_000, cache_read_input_tokens: 40_000, output_tokens: 50 }),
       assistant({ input_tokens: 1, cache_creation_input_tokens: 90_000, cache_read_input_tokens: 90_000, output_tokens: 9 }, true),
+      { type: 'assistant', isSidechain: false, message: { id: 'msg_synthetic', role: 'assistant', model: '<synthetic>', usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } },
       { type: 'permission-mode', permissionMode: 'default' },
     ]);
+    appendFileSync(path, '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":9');
     expect(await claudeContext(path, 'claude-sonnet-5-5')).toEqual({ used: 42_020, window: 200_000 });
     expect(await claudeContext(path, null)).toEqual({ used: 42_020, window: 200_000 });
     expect(await claudeContext(path, 'claude-sonnet-5-5[1m]')).toEqual({ used: 42_020, window: 1_000_000 });
     expect([claudeWindow(null), claudeWindow('haiku'), claudeWindow('opus[1m]')]).toEqual([200_000, 200_000, 1_000_000]);
+  });
+
+  it('over 200k can only be a 1M window, whatever the card says', async () => {
+    const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant({ input_tokens: 5, cache_creation_input_tokens: 10_000, cache_read_input_tokens: 240_000 })]);
+    expect(await claudeContext(path, 'sonnet')).toEqual({ used: 250_005, window: 1_000_000 });
+  });
+
+  it('is found at the end of a transcript far longer than what is read at once', async () => {
+    const dir = tempDir('ctx-claude-');
+    const filler = (index: number) => ({ type: 'user', isSidechain: false, message: { role: 'user', content: `${index} ${'x'.repeat(20_000)}` } });
+    const far = put(join(dir, 'far.jsonl'), [
+      assistant({ input_tokens: 20, cache_creation_input_tokens: 2_000, cache_read_input_tokens: 40_000 }),
+      ...Array.from({ length: 12 }, (_, index) => filler(index)),
+    ]);
+    const wide = put(join(dir, 'wide.jsonl'), [
+      filler(0),
+      { ...assistant({ input_tokens: 30, cache_creation_input_tokens: 3_000, cache_read_input_tokens: 60_000 }), note: 'y'.repeat(150_000) },
+    ]);
+    expect([await claudeContext(far, null), await claudeContext(wide, null)]).toEqual([{ used: 42_020, window: 200_000 }, { used: 63_030, window: 200_000 }]);
   });
 });
 
@@ -48,6 +69,7 @@ describe('codex context', () => {
       { type: 'event_msg', payload: { type: 'agent_message', message: 'done' } },
       tokenCount(41_000, 90_000),
       { type: 'event_msg', payload: { type: 'task_complete' } },
+      { type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: null } },
     ]);
     expect(await codexContext(path)).toEqual({ used: 41_000, window: 258_400 });
   });
@@ -90,11 +112,28 @@ describe('opencode context', () => {
       ['s1', 'm3', 3, user],
       ['s1', 'm4', 4, assistant({ total: 50_000, input: 1_000, output: 300, reasoning: 0, cache: { read: 40_000, write: 8_700 } })],
       ['s1', 'm5', 5, user],
+      ['s1', 'm5b', 6, assistant({ total: 0, input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })],
+      ['s4', 'm8', 8, assistant({ total: 250_000, input: 1, output: 1, reasoning: 0, cache: { read: 1, write: 1 } })],
       ['s2', 'm6', 6, assistant({ input: 1_000, output: 400, reasoning: 0, cache: { read: 4_000, write: 250 } })],
       ['s3', 'm7', 7, assistant({ total: 190_000, input: 1, output: 1, reasoning: 0, cache: { read: 1, write: 1 } })],
     ]);
     expect(opencodeContext(path, 's1')).toEqual({ used: 50_000, window: 200_000 });
     expect(opencodeContext(path, 's2')).toEqual({ used: 5_000, window: 200_000 });
+    // The window of a model with a larger one is not known: not shown rather than over 100%.
+    expect(opencodeContext(path, 's4')).toBeNull();
+  });
+
+  it('is not waited for when another process holds the db', () => {
+    const path = opencodeDb(join(tempDir('ctx-opencode-'), 'opencode.db'), [['s1', 'm1', 1, assistant({ total: 10_000 })]]);
+    const writer = new DatabaseSync(path);
+    writer.exec('BEGIN EXCLUSIVE');
+    onTestFinished(() => {
+      writer.exec('ROLLBACK');
+      writer.close();
+    });
+    const started = performance.now();
+    expect(opencodeContext(path, 's1')).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 
