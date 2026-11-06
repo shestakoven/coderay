@@ -273,10 +273,12 @@ describe('TerminalHub replay and first input', () => {
     refit(hub, 'agent');
     expect(terminalOf(0).written).toEqual([]);
 
+    // Output that arrives before the first fit comes after the replay, not before it and not lost.
+    hub.output('agent', ' + more');
     hub.attach('agent', hostElement());
     refit(hub, 'agent');
     refit(hub, 'agent');
-    expect([terminalOf(0).written, terminalOf(0).sizeAtWrite]).toEqual([['screen so far'], [[132, 41]]]);
+    expect([terminalOf(0).written.join(''), terminalOf(0).sizeAtWrite.every(([cols, rows]) => cols === 132 && rows === 41)]).toEqual(['screen so far + more', true]);
   });
 
   it('keeps the first keystroke typed before the terminal opens', () => {

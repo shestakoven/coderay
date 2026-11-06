@@ -14,12 +14,28 @@ vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof im
 
 const noop = () => undefined;
 
+// Document listeners (a menu's Escape, outside press and scroll) are kept so a test can send the event; `activeElement` is whatever a test sets.
+type Listener = (event: unknown) => void;
+const listeners = new Map<string, Set<Listener>>();
+const dispatch = (type: string, event: Record<string, unknown>) => [...(listeners.get(type) ?? [])].forEach((listener) => listener(event));
+const fakeDocument = {
+  activeElement: null as unknown,
+  addEventListener: (type: string, listener: Listener) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(listener),
+  removeEventListener: (type: string, listener: Listener) => void listeners.get(type)?.delete(listener),
+};
+class FakeNode {}
+/** The element a ref holds: the test's stand-in DOM node, whose focus() is a spy. */
+const domOf = (host: Host) => (host.props.ref as { current: { focus: ReturnType<typeof vi.fn> } }).current;
+
 beforeEach(() => {
+  listeners.clear();
+  fakeDocument.activeElement = null;
+  vi.stubGlobal('Node', FakeNode);
   vi.stubGlobal('window', {
     addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
   });
-  vi.stubGlobal('document', { addEventListener: noop, removeEventListener: noop, activeElement: null });
+  vi.stubGlobal('document', fakeDocument);
 });
 
 afterEach(() => {
@@ -196,6 +212,11 @@ describe('BoardScreen cards', () => {
     screen.type(input()!, 'Nope');
     screen.fire(input()!, 'onKeyDown', { key: 'Escape' });
     expect([send.mock.calls.length, input(), textOf(card('t2')).includes('Nope'), onOpen.mock.calls.length]).toEqual([1, undefined, false, 0]);
+
+    // Enter on a title nobody changed is not a rename.
+    screen.fire(card('t2'), 'onKeyDown', { key: 'F2' });
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([send.mock.calls.length, input()]).toEqual([1, undefined]);
   });
 
   it('stops a live card from its menu, and offers no Stop on a stopped or failed one', () => {
@@ -218,7 +239,9 @@ describe('BoardScreen cards', () => {
       return host.props.autoFocus === true || (element?.focus?.mock?.calls.length ?? 0) > 0;
     };
 
-    // Backspace asks, Escape withdraws the question.
+    // Backspace asks, Escape withdraws the question; Backspace with a modifier is not the card's key.
+    screen.fire(card('t3'), 'onKeyDown', { key: 'Backspace', metaKey: true });
+    expect(dialog()).toBeUndefined();
     screen.fire(card('t3'), 'onKeyDown', { key: 'Backspace' });
     expect(dialog()).toBeDefined();
     screen.fire(button('Cancel'), 'onKeyDown', { key: 'Escape' });
@@ -240,6 +263,74 @@ describe('BoardScreen cards', () => {
     const { card } = mountBoard({ view: boardWith(cardView('h1', 'idle', { model: 'claude-haiku-5-5' })), models: [haiku] });
     const text = textOf(card('h1'));
     expect([text.includes('Claude'), text.includes('Haiku 5.5'), text.includes('claude-haiku-5-5')]).toEqual([true, true, false]);
+  });
+
+  it('closes the menu on Escape', () => {
+    const { screen } = openCardMenu('t2');
+    const menus = () => screen.all((host) => host.props.role === 'menu').length;
+
+    expect(menus()).toBe(1);
+    dispatch('keydown', { key: 'Escape', isComposing: false, stopPropagation: noop });
+    expect(menus()).toBe(0);
+  });
+
+  it('keeps a menu open while something else scrolls, and closes a pointer menu when its own container does', () => {
+    const { screen, card } = mountBoard();
+    const menus = () => screen.all((host) => host.props.role === 'menu').length;
+    // A terminal printing scrolls its own viewport; the board scrolling carries the cards along.
+    const scroll = (carriesAnchor: boolean) => dispatch('scroll', { target: Object.assign(new FakeNode(), { contains: () => carriesAnchor }) });
+
+    // The menu listens once it is on screen, which in this harness is the first read of the tree after the click.
+    screen.fire(card('t2'), 'onContextMenu', { clientX: 40, clientY: 30 });
+    expect(menus()).toBe(1);
+    scroll(false);
+    expect(menus()).toBe(1);
+    scroll(true);
+    expect(menus()).toBe(0);
+
+    // Hanging under its … button, the menu travels with the container instead of closing.
+    screen.fire(descendants(card('t2')).find(isMenuTrigger)!, 'onClick');
+    expect(menus()).toBe(1);
+    scroll(false);
+    scroll(true);
+    expect(menus()).toBe(1);
+  });
+
+  it('gives the focus back to what had it when the confirm closes, and not when it only unmounts', () => {
+    const trigger = { isConnected: true, focus: vi.fn() };
+    const ask = () => {
+      const mounted = mountBoard();
+      fakeDocument.activeElement = trigger;
+      mounted.screen.fire(mounted.card('t3'), 'onKeyDown', { key: 'Delete' });
+      const button = (label: string) => mounted.screen.find((host) => host.tag === 'button' && labelOf(host) === label)!;
+      // The dialog is on screen, and so has taken its trigger, at the first read of the tree.
+      expect(button('Cancel')).toBeDefined();
+      return { ...mounted, button };
+    };
+
+    ask().screen.unmount();
+    expect(trigger.focus).not.toHaveBeenCalled();
+    const cancelled = ask();
+    cancelled.screen.fire(cancelled.button('Cancel'), 'onClick');
+    expect(trigger.focus).toHaveBeenCalledTimes(1);
+    const confirmed = ask();
+    confirmed.screen.fire(confirmed.button('Delete'), 'onClick');
+    expect([trigger.focus.mock.calls.length, confirmed.send.mock.calls.length]).toEqual([2, 1]);
+  });
+
+  it('keeps Tab inside the confirm', () => {
+    const { screen, card } = mountBoard();
+    screen.fire(card('t3'), 'onKeyDown', { key: 'Delete' });
+    const button = (label: string) => screen.find((host) => host.tag === 'button' && labelOf(host) === label)!;
+    const press = (from: string, shiftKey: boolean) => {
+      fakeDocument.activeElement = domOf(button(from));
+      return screen.fire(button(from), 'onKeyDown', { key: 'Tab', shiftKey }).prevented;
+    };
+
+    // Tab from the last button wraps to the first, Shift+Tab from the first to the last; elsewhere the browser's own step is left alone.
+    expect([press('Delete', false), domOf(button('Cancel')).focus.mock.calls.length]).toEqual([true, 1]);
+    expect([press('Cancel', true), domOf(button('Delete')).focus.mock.calls.length]).toEqual([true, 1]);
+    expect([press('Cancel', false), press('Delete', true)]).toEqual([false, false]);
   });
 
   it('shows a failed card in red with its line', () => {

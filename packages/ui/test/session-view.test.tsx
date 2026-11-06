@@ -118,6 +118,33 @@ describe('SessionView', () => {
     }
   });
 
+  it('opens the card menu from the header title: stop, rename, and delete after a confirm', () => {
+    const { screen, send, button } = mountView(card('p1', 'working'), false);
+    const trigger = () => screen.find((host) => host.props['aria-haspopup'] === 'menu')!;
+    const items = () => screen.all((host) => host.props.role === 'menuitem');
+    const item = (label: string) => items().find((host) => host.children.filter((child) => typeof child === 'string' || child.tag !== 'kbd').map(textOf).join('') === label)!;
+    const sent = () => send.mock.calls.map(([message]) => message);
+
+    screen.fire(trigger(), 'onClick');
+    expect(items().map((host) => textOf(host).replace(/(F2|⌫)$/, ''))).toEqual(['Rename', 'Stop', 'Delete']);
+    screen.fire(item('Stop'), 'onClick');
+    expect([sent(), items()]).toEqual([[{ type: 'board.session.stop', cardId: 'p1' }], []]);
+
+    screen.fire(trigger(), 'onClick');
+    screen.fire(item('Rename'), 'onClick');
+    const input = screen.find((host) => host.tag === 'input')!;
+    screen.type(input, 'Fix login');
+    screen.fire(input, 'onKeyDown', { key: 'Enter' });
+    expect([sent().at(-1), screen.find((host) => host.tag === 'input')]).toEqual([{ type: 'board.card.rename', cardId: 'p1', title: 'Fix login' }, undefined]);
+
+    screen.fire(trigger(), 'onClick');
+    screen.fire(item('Delete'), 'onClick');
+    expect(screen.find((host) => host.props.role === 'dialog')).toBeDefined();
+    expect(sent()).toHaveLength(2);
+    screen.fire(button('Delete')!, 'onClick');
+    expect([sent().at(-1), screen.find((host) => host.props.role === 'dialog')]).toEqual([{ type: 'board.card.delete', cardId: 'p1' }, undefined]);
+  });
+
   it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
     const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), false);
     const busy = () => button('Resume')!.props['aria-busy'] === true;
