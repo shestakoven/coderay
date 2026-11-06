@@ -793,7 +793,12 @@ describe('scheme pane', () => {
         for (let node = host?.parent ?? null; node; node = node.parent) if (node.props[marker] !== undefined) return true;
         return false;
       };
-      return { screen, viewOf, marked, inside };
+      // The box the stylesheet fills the body with and keeps the Overview toolbar at the top edge of.
+      const boxed = (host: Host | undefined) => {
+        for (let node = host?.parent ?? null; node; node = node.parent) if (classesOf(node).includes('scheme-map')) return true;
+        return false;
+      };
+      return { screen, viewOf, marked, inside, boxed };
     }
 
     it('shows Overview and C4 only with data, each map in one ReactFlowProvider', () => {
@@ -808,6 +813,7 @@ describe('scheme pane', () => {
       const drawn = paneOn(view, { tab: 'overview', snapshot: full, send, backgroundAi: off, onOpenSettings });
       expect([drawn.viewOf('overview') !== undefined, drawn.viewOf('pending'), drawn.viewOf('c4'), drawn.marked('data-flow'), drawn.inside(drawn.viewOf('overview'), 'data-flow'), drawn.marked('data-overlay')])
         .toEqual([true, undefined, undefined, 1, true, 0]);
+      expect(drawn.boxed(drawn.viewOf('overview'))).toBe(true);
       const given = seen.overview.at(-1)!;
       expect([given.snapshot, given.overview]).toEqual([full, full.overview]);
       expect(given.snapshot).toBe(full);
@@ -818,6 +824,7 @@ describe('scheme pane', () => {
       send.mockClear();
       const waiting = paneOn(view, { tab: 'overview', snapshot: { ...demoSnapshot(), overview, c4: c4Of([container]) }, send, backgroundAi: off, onOpenSettings });
       expect([waiting.viewOf('pending') !== undefined, waiting.viewOf('overview'), waiting.marked('data-overlay')]).toEqual([true, undefined, 0]);
+      expect(waiting.boxed(waiting.viewOf('pending'))).toBe(true);
       const asked = seen.pending.at(-1)!;
       expect([asked.overview, asked.backgroundAi]).toEqual([overview, off]);
       (asked.onRebuild as () => void)();
@@ -828,6 +835,7 @@ describe('scheme pane', () => {
       const containers = paneOn(view, { tab: 'c4', snapshot: full });
       expect([containers.viewOf('c4') !== undefined, containers.viewOf('overview'), containers.viewOf('pending'), containers.marked('data-flow'), containers.inside(containers.viewOf('c4'), 'data-flow')])
         .toEqual([true, undefined, undefined, 1, true]);
+      expect(containers.boxed(containers.viewOf('c4'))).toBe(true);
       const modeled = seen.c4.at(-1)!;
       expect([modeled.snapshot, modeled.model]).toEqual([full, full.c4]);
       expect(modeled.model).toBe(full.c4);
@@ -865,6 +873,36 @@ describe('scheme pane', () => {
       vi.advanceTimersByTime(SETTLE_MS);
       expect(seen.fit).toHaveBeenCalledTimes(1);
       resizeBodyTo(720);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(seen.fit).toHaveBeenCalledTimes(2);
+
+      // An observer that reports the size it already had (as one does when it starts watching) is no resize.
+      resizeBodyTo(720);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(seen.fit).toHaveBeenCalledTimes(2);
+    });
+
+    it('C4 waits out a splitter drag and refits once after it', () => {
+      const shown = paneOn(card('p1', 'working'), { tab: 'c4', snapshot: full });
+      vi.advanceTimersByTime(SETTLE_MS);
+      seen.fit.mockClear();
+      const bar = () => shown.screen.find((host) => host.props.role === 'separator')!;
+      const pointer = (name: string, clientX: number) => shown.screen.fire(bar(), name, { button: 0, pointerId: 1, clientX, clientY: 300 });
+
+      pointer('onPointerDown', 700);
+      for (const [x, width] of [[680, 600], [660, 640], [640, 680]] as const) {
+        pointer('onPointerMove', x);
+        resizeBodyTo(width);
+        vi.advanceTimersByTime(SETTLE_MS);
+      }
+      expect(seen.fit).not.toHaveBeenCalled();
+
+      pointer('onPointerUp', 640);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect(seen.fit).toHaveBeenCalledTimes(1);
+
+      // The drag is over: the next resize fits again.
+      resizeBodyTo(760);
       vi.advanceTimersByTime(SETTLE_MS);
       expect(seen.fit).toHaveBeenCalledTimes(2);
     });
