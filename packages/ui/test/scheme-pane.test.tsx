@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react';
 import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
-import { availableTabs, SchemePane, showsToggle, type SchemeTab } from '../src/scheme/SchemePane';
+import { availableTabs, freshMemory, SchemePane, showsToggle, type SchemeMemory, type SchemeResult, type SchemeTab } from '../src/scheme/SchemePane';
 import { Splitter } from '../src/scheme/Splitter';
 import type { TerminalHub } from '../src/terminal/terminal-hub';
 import { card } from './board-fixtures';
@@ -25,6 +25,7 @@ class FakeNode {}
 type Listener = (event: unknown) => void;
 const resizeListeners = new Set<Listener>();
 const fakeDocument = { activeElement: null as unknown, addEventListener: noop, removeEventListener: noop };
+let store: Storage;
 
 interface Sized {
   clientWidth?: number;
@@ -64,7 +65,7 @@ beforeEach(() => {
   resizeListeners.clear();
   FakeResizeObserver.live.clear();
   fakeDocument.activeElement = null;
-  const storage = memoryStorage();
+  store = memoryStorage();
   vi.stubGlobal('window', {
     addEventListener: (type: string, listener: Listener) => void (type === 'resize' && resizeListeners.add(listener)),
     removeEventListener: (type: string, listener: Listener) => void (type === 'resize' && resizeListeners.delete(listener)),
@@ -74,10 +75,10 @@ beforeEach(() => {
     clearTimeout: (handle: number) => clearTimeout(handle),
     innerWidth: 1280,
     innerHeight: 800,
-    localStorage: storage,
+    localStorage: store,
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
   });
-  vi.stubGlobal('localStorage', storage);
+  vi.stubGlobal('localStorage', store);
   vi.stubGlobal('document', fakeDocument);
   vi.stubGlobal('Node', FakeNode);
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
@@ -118,20 +119,27 @@ const paneProps = (view: CardView, overrides: Partial<ComponentProps<typeof Sche
   onDrafts: vi.fn(), hub: { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() } as unknown as TerminalHub, backgroundAi: ready, onOpenSettings: vi.fn(), ...overrides,
 });
 
-function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null } = {}) {
+// How long a press lets the fake clock run: past the pane's 220 ms opening.
+const SETTLE_MS = 300;
+
+function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; scheme?: SchemeMemory; root?: string } = {}) {
   const state = { card: initial, snapshot: extras.snapshot ?? null };
   const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
   const onBack = vi.fn();
   // Stands for the layers above the session view (the board's Esc handler): whatever the pane does not stop reaches it.
   const outerKeys = vi.fn();
-  const results = new Map<string, { error: string | null }>();
+  const results = new Map<string, SchemeResult>();
+  // What the board keeps: the pane memory the view reports and the toast line it asks for.
+  const onScheme = vi.fn<(memory: SchemeMemory) => void>();
+  const onNotice = vi.fn<(text: string) => void>();
   function Harness() {
     return (
       <div onKeyDown={outerKeys}>
         <SessionView
           card={state.card} hub={hub as unknown as TerminalHub} visible send={send} sendAny={send} onBack={onBack} permissionLabel="Use the CLI's own settings"
-          snapshot={state.snapshot} projectName="demo" results={results} drafts={[]} onDrafts={vi.fn()} backgroundAi={ready} onOpenSettings={vi.fn()}
+          snapshot={state.snapshot} projectName="demo" root={extras.root ?? '/work/demo'} results={results} drafts={[]} onDrafts={vi.fn()} backgroundAi={ready}
+          onOpenSettings={vi.fn()} scheme={extras.scheme} onScheme={onScheme} onNotice={onNotice}
         />
       </div>
     );
@@ -156,9 +164,9 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null } 
   const press = (host: Host | undefined, what: string) => {
     if (!host) throw new Error(`${what} is missing`);
     screen.fire(host, 'onClick');
-    vi.advanceTimersByTime(300);
+    vi.advanceTimersByTime(SETTLE_MS);
   };
-  return { screen, hub, send, onBack, outerKeys, update, button, toggle, pressed, pane, tabs, separator, closeButton, liveText, sent, press };
+  return { screen, hub, send, onBack, outerKeys, results, onScheme, onNotice, update, button, toggle, pressed, pane, tabs, separator, closeButton, liveText, sent, press };
 }
 
 describe('scheme pane', () => {
@@ -169,6 +177,7 @@ describe('scheme pane', () => {
     expect(availableTabs(EMPTY_CONTROL, null)).toEqual(['review']);
     expect(availableTabs(controlOf({ review: reviewView() }), null)).toEqual(['review']);
     expect(availableTabs(withPlan, null)).toEqual(['plan', 'review']);
+    expect(availableTabs(controlOf({ plan: planView({ status: 'approved', decidedAt: 150 }) }), null)).toEqual(['plan', 'review']);
     expect(availableTabs(EMPTY_CONTROL, { ...demoSnapshot(), overview })).toEqual(['review', 'overview']);
     expect(availableTabs(EMPTY_CONTROL, { ...demoSnapshot(), c4: c4Of([container]) })).toEqual(['review', 'c4']);
     expect(availableTabs(EMPTY_CONTROL, { ...demoSnapshot(), c4: c4Of([]) })).toEqual(['review']);
@@ -213,6 +222,14 @@ describe('scheme pane', () => {
     reviewed.press(reviewed.toggle(), 'the Scheme toggle');
     expect(reviewed.pane()).toBeDefined();
     expect(reviewed.sent()).toEqual([]);
+
+    // A last tab that is gone is not remembered: the plan went away, so the pane opens on Review and asks.
+    const gone = mountView(card('p3', 'needs-you', { control: controlOf({ plan: planView() }) }));
+    gone.update({ card: card('p3', 'needs-you', { control: controlOf({ plan: planView({ proposedAt: 500 }) }) }) });
+    gone.press(gone.closeButton(), 'the Close scheme button');
+    gone.update({ card: card('p3', 'working') });
+    gone.press(gone.toggle(), 'the Scheme toggle');
+    expect([gone.tabs().filter(selected).map((tab) => textOf(tab).trim()), gone.sent()]).toEqual([['Review'], [{ type: 'board.review.refresh', requestId: expect.any(String), cardId: 'p3' }]]);
   });
 
   it('close returns focus to the terminal', () => {
@@ -223,6 +240,14 @@ describe('scheme pane', () => {
     mounted.press(mounted.closeButton(), 'the Close scheme button');
     expect(mounted.hub.focus).toHaveBeenCalledWith('p1');
     expect([mounted.pane(), mounted.pressed()]).toEqual([undefined, 'false']);
+
+    // A stopped card has no terminal to type in: the focus goes to its Resume button.
+    const stopped = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }));
+    stopped.press(stopped.toggle(), 'the Scheme toggle');
+    const resumeFocus = () => refOf(stopped.button('Resume')!)!.focus.mock.calls.length;
+    const before = resumeFocus();
+    stopped.press(stopped.closeButton(), 'the Close scheme button');
+    expect([stopped.hub.focus.mock.calls, resumeFocus() - before]).toEqual([[], 1]);
   });
 
   it('the first Esc in the pane returns to the terminal and does not leave the session', () => {
@@ -238,7 +263,14 @@ describe('scheme pane', () => {
     expect(mounted.outerKeys).not.toHaveBeenCalled();
     expect(mounted.onBack).not.toHaveBeenCalled();
 
+    // Esc that ends an input method's composition, or that a field inside already took, is not a command for the pane.
+    mounted.hub.focus.mockClear();
+    mounted.screen.fire(firstTab, 'onKeyDown', { key: 'Escape', nativeEvent: { isComposing: true } });
+    mounted.screen.fire(firstTab, 'onKeyDown', { key: 'Escape', defaultPrevented: true });
+    expect(mounted.hub.focus).not.toHaveBeenCalled();
+
     // Outside the pane the same key still reaches the layers above.
+    mounted.outerKeys.mockClear();
     mounted.screen.fire(mounted.screen.all((host) => host.tag === 'button').find((host) => textOf(host).includes('Board'))!, 'onKeyDown', { key: 'Escape' });
     expect(mounted.outerKeys).toHaveBeenCalledTimes(1);
   });
@@ -257,11 +289,93 @@ describe('scheme pane', () => {
       shown(card('p3', 'working', { control: controlOf({ mcpConnected: true }) })),
     ]).toEqual([true, false, false]);
 
-    // The bar belongs to the card, not to the pane: it is there with the pane closed, and Connect types /mcp into claude.
-    const mounted = mountView(card('p1', 'working', { control: controlOf({ mcpConnected: false }) }));
-    expect(mounted.pane()).toBeUndefined();
-    mounted.press(mounted.button('Connect'), 'the Connect button');
-    expect(mounted.sent()).toEqual([{ type: 'terminal.input', id: 'p1', data: expect.stringMatching(/^\/mcp/) }]);
+    // The bar belongs to the card, not to the pane: it is there with the pane closed.
+    expect(mountView(card('p1', 'working', { control: controlOf({ mcpConnected: false }) })).pane()).toBeUndefined();
+  });
+
+  it('Connect types /mcp without Enter into claude and points to the MCP settings for codex and opencode', () => {
+    const bar = (engine: CardView['engine']) => mountView(card('p1', 'working', { engine, control: controlOf({ mcpConnected: false }) }));
+
+    const claude = bar('claude');
+    claude.press(claude.button('Connect'), 'the Connect button');
+    expect(claude.sent()).toEqual([{ type: 'terminal.input', id: 'p1', data: '/mcp' }]);
+    expect([claude.hub.focus.mock.calls, claude.onNotice.mock.calls]).toEqual([[['p1']], []]);
+
+    for (const [engine, notice] of [['codex', 'Check the MCP settings in Codex'], ['opencode', 'Check the MCP settings in opencode']] as const) {
+      const other = bar(engine);
+      other.press(other.button('Connect'), 'the Connect button');
+      expect([engine, other.sent(), other.onNotice.mock.calls]).toEqual([engine, [], [[notice]]]);
+    }
+  });
+
+  it('the not-connected bar is hidden on a stopped or failed card', () => {
+    const shown = (view: CardView) => {
+      const mounted = mountView(view);
+      const result = textOf(mounted.screen.tree).includes('CodeRay tools are not connected to this agent. Plans will not show.');
+      mounted.screen.unmount();
+      return result;
+    };
+    const control = controlOf({ mcpConnected: false });
+    expect([
+      shown(card('p1', 'working', { control })),
+      shown(card('p2', 'stopped', { engineSessionId: 'sess-1', control })),
+      shown(card('p3', 'failed', { failure: 'Error: not signed in', control })),
+    ]).toEqual([true, false, false]);
+  });
+
+  it('a card opened with a plan or review waiting opens the pane on it, and it stays closed once the owner closes it until something new arrives', () => {
+    const tabOf = (mounted: ReturnType<typeof mountView>) => mounted.tabs().filter(selected).map((tab) => textOf(tab).trim());
+    const withPlan = card('p1', 'needs-you', { control: controlOf({ plan: planView() }) });
+    const withReview = card('p2', 'needs-you', { control: controlOf({ review: reviewView() }) });
+    const answered = card('p3', 'working', { control: controlOf({ plan: planView({ status: 'approved', decidedAt: 150 }), review: reviewView({ status: 'accepted', decidedAt: 250 }) }) });
+    const opened = (view: CardView) => mountView(view, { scheme: freshMemory(view.control) });
+
+    const planned = opened(withPlan);
+    expect([planned.pane() !== undefined, planned.pressed(), tabOf(planned)]).toEqual([true, 'true', ['Plan']]);
+    const reviewed = opened(withReview);
+    expect([reviewed.pane() !== undefined, tabOf(reviewed)]).toEqual([true, ['Review']]);
+    expect(opened(answered).pane()).toBeUndefined();
+    const pill = (mounted: ReturnType<typeof mountView>) => mounted.screen.all((host) => host.props.role === 'status').map((host) => textOf(host).trim());
+    expect([pill(planned), pill(reviewed)]).toEqual([['Needs you · plan ready'], ['Needs you · review']]);
+
+    // The board hands the memory back when the card is shown again: closed stays closed, a new proposal opens it.
+    planned.press(planned.toggle(), 'the Scheme toggle');
+    expect(planned.pane()).toBeUndefined();
+    const kept = planned.onScheme.mock.calls.at(-1)![0];
+    planned.screen.unmount();
+    const again = mountView(withPlan, { scheme: kept });
+    expect([again.pane(), again.pressed()]).toEqual([undefined, 'false']);
+    again.update({ card: card('p1', 'needs-you', { control: controlOf({ plan: planView({ revision: 2, proposedAt: 400 }) }) }) });
+    expect(again.pane()).toBeDefined();
+  });
+
+  it('a review the core does not answer in 15 s says so and offers Try again', () => {
+    const mounted = mountView(card('p1', 'working'));
+    const text = () => textOf(mounted.screen.tree);
+    const asks = () => mounted.sent().filter((message) => message.type === 'board.review.refresh');
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    expect([asks().length, text().includes('Reading the real diff'), text().includes('The CodeRay core did not answer.')]).toEqual([1, true, false]);
+
+    vi.advanceTimersByTime(15_000 - 1 - SETTLE_MS);
+    expect(text().includes('The CodeRay core did not answer.')).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect([text().includes('The CodeRay core did not answer.'), text().includes('Reading the real diff'), mounted.button('Try again') !== undefined]).toEqual([true, false, true]);
+
+    // Try again asks once more, with a new request, and waits again.
+    mounted.press(mounted.button('Try again'), 'the Try again button');
+    const [first, second] = asks();
+    expect([asks().length, first!.requestId === second!.requestId, text().includes('Reading the real diff'), text().includes('The CodeRay core did not answer.')]).toEqual([2, false, true, false]);
+
+    // An answer that is an error shows as it is, without waiting.
+    mounted.results.set((second as { requestId: string }).requestId, { error: 'The review could not be computed.' });
+    mounted.update({});
+    expect([text().includes('The review could not be computed.'), text().includes('Reading the real diff')]).toEqual([true, false]);
+
+    // Without a connection to the core nothing is asked, and the pane says so.
+    const offline = mountView(card('p2', 'working'));
+    offline.send.mockReturnValue(false);
+    offline.press(offline.toggle(), 'the Scheme toggle');
+    expect([textOf(offline.screen.tree).includes('Not connected to the CodeRay core.'), offline.button('Try again') !== undefined]).toEqual([true, true]);
   });
 
   it('opening by itself keeps focus in the terminal', () => {
@@ -318,6 +432,71 @@ describe('scheme pane', () => {
     horizontal.fire(row, 'onKeyDown', { key: 'ArrowUp', shiftKey: true });
     horizontal.fire(row, 'onKeyDown', { key: 'ArrowDown', shiftKey: true });
     expect([row.props['aria-orientation'], change.mock.calls]).toEqual(['horizontal', [[584], [616], [536], [664]]]);
+
+    // It stops at the ends of its range, and Home and End go to them.
+    change.mockClear();
+    const pressAt = (value: number, name: string, shiftKey = false) => {
+      const bar = mountTree(<Splitter orientation="vertical" {...props} value={value} />);
+      bar.fire(bar.find((host) => host.props.role === 'separator')!, 'onKeyDown', { key: name, shiftKey });
+    };
+    pressAt(424, 'ArrowLeft');
+    pressAt(756, 'ArrowRight');
+    pressAt(430, 'ArrowLeft', true);
+    pressAt(600, 'Home');
+    pressAt(600, 'End');
+    expect(change.mock.calls).toEqual([[420], [760], [420], [420], [760]]);
+  });
+
+  it("the pane's splitter grows it toward the terminal", () => {
+    const view = card('p1', 'working');
+    const onWidth = vi.fn();
+    const beside = mountTree(<SchemePane {...paneProps(view, { tab: 'review', width: 560, onWidth })} />);
+    const bar = beside.find((host) => host.props.role === 'separator')!;
+    beside.fire(bar, 'onKeyDown', { key: 'ArrowLeft' });
+    beside.fire(bar, 'onKeyDown', { key: 'ArrowRight' });
+    const under = mountTree(<SchemePane {...paneProps(view, { tab: 'review', stacked: true, width: 300, onWidth })} />);
+    const row = under.find((host) => host.props.role === 'separator')!;
+    under.fire(row, 'onKeyDown', { key: 'ArrowUp' });
+    under.fire(row, 'onKeyDown', { key: 'ArrowDown' });
+    expect(onWidth.mock.calls).toEqual([[576], [544], [316], [284]]);
+  });
+
+  it("the pane's width starts at 44% of the body, stays between 420 and 760 and is kept per project, the height apart from it", () => {
+    const view = card('p1', 'working');
+    const mountOn = (root: string) => {
+      const mounted = mountView(view, { root });
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      return mounted;
+    };
+    const size = (mounted: ReturnType<typeof mountView>) => Number(mounted.separator()!.props['aria-valuenow']);
+
+    const first = mountOn('/work/a');
+    resizeBodyTo(1200);
+    expect(size(first)).toBe(528);
+    resizeBodyTo(2000);
+    expect(size(first)).toBe(760);
+    resizeBodyTo(940);
+    expect(size(first)).toBe(420);
+
+    resizeBodyTo(1200);
+    first.screen.fire(first.separator()!, 'onKeyDown', { key: 'ArrowLeft' });
+    expect([size(first), store.getItem('coderay.scheme.width./work/a')]).toEqual([544, '544']);
+    first.screen.unmount();
+
+    const same = mountOn('/work/a');
+    resizeBodyTo(1200);
+    expect(size(same)).toBe(544);
+    same.screen.unmount();
+
+    const other = mountOn('/work/b');
+    resizeBodyTo(1200);
+    expect(size(other)).toBe(528);
+
+    // Under the terminal the size is a height of its own: 45% of the body, kept apart from the width.
+    resizeBodyTo(900);
+    expect([other.separator()!.props['aria-orientation'], size(other)]).toEqual(['horizontal', 270]);
+    other.screen.fire(other.separator()!, 'onKeyDown', { key: 'ArrowUp' });
+    expect([size(other), store.getItem('coderay.scheme.height./work/b'), store.getItem('coderay.scheme.width./work/b')]).toEqual([286, '286', null]);
   });
 
   it('the tabs have one tab stop and the arrow keys move between them', () => {
@@ -362,5 +541,16 @@ describe('scheme pane', () => {
     expect(direction()).toBe('horizontal');
     resizeBodyTo(940);
     expect(direction()).toBe('vertical');
+    mounted.screen.unmount();
+
+    // A window below 900px stacks it whatever the body measures.
+    for (const [innerWidth, expected] of [[899, 'horizontal'], [900, 'vertical']] as const) {
+      (window as unknown as { innerWidth: number }).innerWidth = innerWidth;
+      const narrow = mountView(view);
+      narrow.press(narrow.toggle(), 'the Scheme toggle');
+      resizeBodyTo(1200);
+      expect([innerWidth, narrow.separator()?.props['aria-orientation']]).toEqual([innerWidth, expected]);
+      narrow.screen.unmount();
+    }
   });
 });
