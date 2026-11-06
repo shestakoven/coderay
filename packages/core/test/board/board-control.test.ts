@@ -311,6 +311,7 @@ describe('BoardControl', () => {
     h.changes.length = 0;
 
     answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
 
     expect(typedTexts(h)).toEqual(['Plan approved. Go ahead.']);
     expect(planOf(h, id)).toMatchObject({ status: 'approved', decidedAt: 2_000 });
@@ -483,6 +484,34 @@ describe('BoardControl', () => {
     await vi.waitFor(() => expect(planOf(h, id).links).toEqual([{ from: 'src/a.ts', to: 'src/b.ts', source: 'code' }]), { timeout: 5000 });
     expect(planOf(h, id)).toEqual({ ...before, indexReady: true, links: [{ from: 'src/a.ts', to: 'src/b.ts', source: 'code' }] });
     expect(h.changes).toContain(id);
+  });
+
+  it('a restart into a new conversation closes the pending plan, a resume keeps it', async () => {
+    const h = await setup();
+    const resumed = await startCard(h);
+    const restarted = await startCard(h);
+    for (const id of [resumed, restarted]) {
+      await propose(h, id);
+      await send(h, id, 'turn-end');
+    }
+    const kept = planOf(h, resumed);
+    const closed = planOf(h, restarted);
+    for (const id of [resumed, restarted]) await h.sessions.stop(id);
+
+    await h.sessions.resume(resumed, 100, 30);
+    await h.sessions.restart(restarted, 100, 30);
+
+    expect(h.control.pending(restarted)).toBe(false);
+    expect(h.control.control(restarted).plan?.status).not.toBe('pending');
+    expect(statusOf(h, restarted)).toBe('idle');
+    expect(thrown(() => answer(h, restarted, closed))).toBeInstanceOf(BoardError);
+    expect(typedTexts(h)).toEqual([]);
+
+    expect(h.control.pending(resumed)).toBe(true);
+    expect(planOf(h, resumed)).toMatchObject({ id: kept.id, status: 'pending' });
+    expect(statusOf(h, resumed)).toBe('needs-you');
+    answer(h, resumed, kept);
+    expect(typedTexts(h)).toEqual(['Plan approved. Go ahead.']);
   });
 
   describe('a button answer is refused while the agent cannot be answered', () => {
