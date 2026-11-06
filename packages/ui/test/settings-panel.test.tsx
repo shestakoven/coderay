@@ -222,15 +222,17 @@ describe('Settings: servers from Claude Code', () => {
 
 describe('Settings workspace', () => {
   const tabs = (root: Element): Element[] => all(root, (element) => element.attrs.role === 'tab');
+  // Sessions shows only when the page passes the board's launch settings, which this render does not.
+  const RAIL = CATEGORIES.filter((category) => category.id !== 'sessions');
 
-  it.each(CATEGORIES.map((category) => category.id))('lists the six categories in the rail with %s selected', (id) => {
+  it.each(RAIL.map((category) => category.id))('lists the six categories in the rail with %s selected', (id) => {
     const list = tabs(parse(render(claude, claudeSession, id)));
     expect(list).toHaveLength(6);
-    list.forEach((tab, index) => expect(textOf(tab)).toContain(CATEGORIES[index]!.label));
-    expect(list.map((tab) => tab.attrs['aria-selected'])).toEqual(CATEGORIES.map((category) => String(category.id === id)));
+    list.forEach((tab, index) => expect(textOf(tab)).toContain(RAIL[index]!.label));
+    expect(list.map((tab) => tab.attrs['aria-selected'])).toEqual(RAIL.map((category) => String(category.id === id)));
   });
 
-  it.each(CATEGORIES.map((category) => category.id))('shows only the settings of the %s category', (id) => {
+  it.each(RAIL.map((category) => category.id))('shows only the settings of the %s category', (id) => {
     // The fixture's core runs Claude alone, so the accounts blocks of Codex and opencode stay hidden.
     expect(settingTitles(parse(render(claude, claudeSession, id)))).toEqual(blocksOf(id).filter((block) => block.id !== 'accounts-codex' && block.id !== 'accounts-opencode').map((block) => block.title));
   });

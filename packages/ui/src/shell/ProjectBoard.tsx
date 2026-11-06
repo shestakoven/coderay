@@ -477,6 +477,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           onClose={() => setSettingsOpen(false)}
           initialCategory={settingsCategory}
           projectName={name}
+          launch={launch ?? undefined}
+          sendBoard={sendBoard}
         />
       )}
       {onboarding && settings && (

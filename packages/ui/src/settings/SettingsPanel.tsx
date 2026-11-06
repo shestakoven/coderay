@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { ClientMessage, EngineId, McpServerState, PolicyLevel, SettingsView } from '@ide/protocol';
+import type { BoardClientMessage, ClientMessage, EngineId, LaunchSettingsView, McpServerState, PolicyLevel, SettingsView } from '@ide/protocol';
 import { Icon } from '../layout/Icon';
 import { ACCOUNT_BLOCKS, engineAccounts, type ProviderList } from './accounts';
 import { AccountsSection } from './AccountsSection';
@@ -8,7 +8,7 @@ import { BackgroundAiBlock } from './BackgroundAiBlock';
 import { applyAppearance, loadAppearance, saveAppearance, systemReducesMotion, type Appearance } from './appearance';
 import { ClaudeCodeServersBlock, McpServersBlock, claudeRows } from './McpBlocks';
 import {
-  BLOCKS, CATEGORIES, blocksOf, categoryOf, countByCategory, matchBlocks, type BlockId, type CategoryId,
+  BLOCKS, CATEGORIES, DEFAULT_CATEGORY, blocksOf, categoryOf, countByCategory, matchBlocks, type BlockId, type CategoryId,
 } from './categories';
 import { Banner, Kbd, Setting } from './controls';
 import { POLICY_BLOCKS, PolicyBlock } from './PolicyBlocks';
@@ -17,6 +17,7 @@ import { usePolicyDrafts } from './policy-drafts';
 import { policyFromForm } from './policy-form';
 import { useRequests, useToasts, type SettingsResult } from './requests';
 import { SaveBar, Toasts } from './SaveBar';
+import { SessionsBlock } from './SessionsBlock';
 import { loadCategory, loadScope, localStorageOrUndefined, saveCategory, saveScope } from './storage';
 import './settings.css';
 
@@ -41,7 +42,7 @@ const typing = (target: EventTarget | null): boolean => {
   return element !== null && (/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable);
 };
 
-export function SettingsPanel({ settings, lastResult, providers, loadProviders, sessionServers, send, onClose, initialCategory, projectName }: {
+export function SettingsPanel({ settings, lastResult, providers, loadProviders, sessionServers, send, onClose, initialCategory, projectName, launch, sendBoard }: {
   settings: SettingsView | null;
   lastResult: SettingsResult | null;
   /** The opencode profiles' providers, by profile id, as `settings.providers` gave them. */
@@ -53,9 +54,16 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   onClose: () => void;
   initialCategory?: CategoryId;
   projectName?: string;
+  /** The board's launch settings and the way to save them; Sessions shows only when the page has both. */
+  launch?: LaunchSettingsView;
+  sendBoard?: (message: BoardClientMessage) => void;
 }) {
   const storage = useMemo(localStorageOrUndefined, []);
-  const [category, setCategory] = useState<CategoryId>(() => initialCategory ?? loadCategory(storage));
+  const [chosen, setChosen] = useState<CategoryId>(() => initialCategory ?? loadCategory(storage));
+  const hasSessions = launch !== undefined && sendBoard !== undefined;
+  const rail = CATEGORIES.filter((item) => item.id !== 'sessions' || hasSessions);
+  // A page the panel cannot show yet (Sessions before the core has sent the launch settings) shows the default one; the choice is kept.
+  const category = rail.some((item) => item.id === chosen) ? chosen : DEFAULT_CATEGORY;
   const [scope, setScope] = useState<PolicyLevel>(() => loadScope(storage));
   const [query, setQuery] = useState('');
   const [closing, setClosing] = useState(false);
@@ -87,7 +95,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
     const timer = setTimeout(() => setSlow(true), 4000);
     return () => clearTimeout(timer);
   }, [settings, attempt]);
-  useEffect(() => saveCategory(storage, category), [storage, category]);
+  useEffect(() => saveCategory(storage, chosen), [storage, chosen]);
   const onBackground = category === 'background' && query.trim() === '';
   useEffect(() => {
     // Under Off the core checks no engine on its own, so the page asks for their states when it opens.
@@ -99,7 +107,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   }, [changes.length]);
 
   const choose = (id: CategoryId): void => {
-    setCategory(id);
+    setChosen(id);
     setQuery('');
   };
 
@@ -152,6 +160,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
     accounts: 0,
     background: 0,
     appearance: 0,
+    sessions: 0,
   };
 
   const searching = query.trim() !== '';
@@ -159,7 +168,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   const engineLists = settings ? engineAccounts(settings.accounts) : [];
   const listOf = (id: BlockId) => engineLists.find((list) => list.engine === ACCOUNT_BLOCKS[id]);
   // A block shows when it has something to show: Claude Code's servers when there are any, an engine's accounts when the core runs it.
-  const shown = (id: BlockId): boolean => (id === 'claude-code-servers' ? hasClaudeRows : ACCOUNT_BLOCKS[id] === undefined || listOf(id) !== undefined);
+  const shown = (id: BlockId): boolean => (id === 'sessions' ? hasSessions : id === 'claude-code-servers' ? hasClaudeRows : ACCOUNT_BLOCKS[id] === undefined || listOf(id) !== undefined);
   const matched = useMemo(() => matchBlocks(query, {
     'mcp-servers': (settings?.servers ?? []).map((server) => server.name),
     'claude-code-servers': (settings?.claudeCodeServers ?? []).map((server) => server.name),
@@ -224,6 +233,9 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
           ) : <ClaudeCodeServersBlock settings={settings} sessionServers={sessionServers} />}
         </Setting>
       );
+    }
+    if (id === 'sessions') {
+      return launch && sendBoard ? <SessionsBlock key={id} launch={launch} accounts={engineLists} send={sendBoard} /> : null;
     }
     if (id === 'background-ai') {
       if (!settings) return null;
@@ -309,11 +321,11 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   }, []);
 
   const onRailKey = (event: KeyboardEvent<HTMLElement>): void => {
-    const index = CATEGORIES.findIndex((item) => item.id === category);
-    const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? CATEGORIES.length - 1 : null;
+    const index = rail.findIndex((item) => item.id === category);
+    const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? rail.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
-    const target = CATEGORIES[(next + CATEGORIES.length) % CATEGORIES.length]!;
+    const target = rail[(next + rail.length) % rail.length]!;
     choose(target.id);
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`#sw-tab-${target.id}`)?.focus());
   };
@@ -330,7 +342,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
         <nav className="sw-rail" aria-label="Settings categories">
           <div className="sw-rail-title"><b>Settings</b>{projectName && <span title={projectName}>{projectName}</span>}</div>
           <div className="sw-tabs" role="tablist" aria-orientation="vertical" onKeyDown={onRailKey}>
-            {CATEGORIES.map((item) => {
+            {rail.map((item) => {
               const on = !searching && item.id === category;
               const count = searching ? counts[item.id] : attention[item.id];
               return (
