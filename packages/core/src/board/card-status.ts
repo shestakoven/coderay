@@ -12,6 +12,8 @@ export interface BoardEvent {
   prompt?: string;
   cwd?: string;
   sessionId?: string;
+  /** Set on every 'prompt' a listener hears: true when CodeRay typed it, false for the owner's own. */
+  typed?: boolean;
 }
 
 export function nextStatus(status: CardStatus, signal: StatusSignal): CardStatus {

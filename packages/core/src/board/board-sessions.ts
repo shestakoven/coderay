@@ -1,13 +1,14 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { EMPTY_CONTROL } from '@ide/protocol';
+import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
 import type { BoardView, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
 import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
 import { linkSharedConfig } from '../accounts/shared-config';
 import type { TerminalService } from '../terminal/terminal-service';
 import { defaultTranscriptsDir, transcriptPath } from '../watchdog/recovery';
+import { typeable } from './answer-text';
 import { boardMcpConfigPath, removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
 import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
 import { BoardError, type BoardStore } from './board-store';
@@ -15,6 +16,7 @@ import { cardLaunch, LaunchError, type CardCommands, type CardMcp } from './card
 import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
 import type { LaunchSettingsStore } from './launch-settings';
 import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
+import { workdirOf } from './workdir';
 
 export interface BoardSessionsOptions {
   root: string;
@@ -46,7 +48,6 @@ interface Live {
   engine: CardEngine;
   status: CardStatus;
   workdir: CardView['workdir'];
-  cwd: string | null;
   startedAt: number;
   searched: boolean;
   quiet: NodeJS.Timeout | undefined;
@@ -59,6 +60,14 @@ interface Live {
   // The process's coderay token, held in memory only, and whether its CLI connected: null until it does or its first turn ends.
   token: string | null;
   mcpConnected: boolean | null;
+  // The last cwd whose workdir is known, and the cwd lookups asked and applied: a late answer never undoes a newer one.
+  place: { cwd: string; top: string } | null;
+  follows: number;
+  followed: number;
+  // Messages CodeRay types: those waiting for the previous one's Enter, and those whose claude hook prompt is yet to come.
+  outbox: string[];
+  typing: NodeJS.Timeout | undefined;
+  echoes: { text: string; at: number }[];
 }
 
 const DEFAULT_QUIET_MS = 4000;
@@ -71,6 +80,14 @@ const TERMINAL_REPLY = /^\x1b[[\]P]/;
 const ANSWER_KEYS = /^(?:[\r\x03\x04\x1b]|[1-9])$/;
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 const TOKEN_BYTES = 32;
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
+// An Enter in the same write as the paste can land inside it for a CLI that reads the paste in more than one chunk.
+const SUBMIT_DELAY_MS = 30;
+const ECHO_MS = 10_000;
+
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+const recent = (echoes: Live['echoes'], now: number): Live['echoes'] => echoes.filter((echo) => now - echo.at <= ECHO_MS);
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
 // After /clear or /resume inside the CLI its hooks report the session it moved to.
@@ -207,6 +224,7 @@ export class BoardSessions {
       if (live !== undefined) {
         clearTimeout(live.quiet);
         clearTimeout(live.asking);
+        clearTimeout(live.typing);
         this.dropToken(live);
       }
       this.live.delete(cardId);
@@ -238,6 +256,7 @@ export class BoardSessions {
     let card = this.record(event.cardId);
     if (live === undefined || card === undefined || ended(live.status)) return;
     let changed = false;
+    const heard = event.signal === 'prompt' ? { ...event, typed: this.echoed(live, event.prompt) } : event;
     if (event.cwd !== undefined) this.follow(live, event.cwd);
     if (event.sessionId !== undefined && takesReportedId(card.engine) && event.sessionId !== card.engineSessionId) {
       card = this.options.store.updateCard(card.id, { engineSessionId: event.sessionId });
@@ -246,8 +265,21 @@ export class BoardSessions {
     if (event.prompt !== undefined && card.titleSource === 'default' && this.retitle(card.id, event.prompt)) changed = true;
     if (event.signal === 'prompt' ? this.prompted(card, live) : this.step(live, event.signal)) changed = true;
     if (event.signal === 'turn-end' && this.turnEnded(live)) changed = true;
-    this.hear(event);
+    this.hear(heard);
     if (changed) this.emit();
+  }
+
+  /** Types `text` into a live card as the owner's message: pasted, then sent with Enter. */
+  typeMessage(cardId: string, text: string): void {
+    const live = this.live.get(cardId);
+    if (live === undefined || ended(live.status)) throw new BoardError('That session is not running.');
+    const message = typeable(text);
+    if (message.length > MAX_TYPED) throw new BoardError(`Too long to type: ${message.length} of ${MAX_TYPED} characters.`);
+    live.typed = true;
+    const now = Date.now();
+    live.echoes = [...recent(live.echoes, now), { text: message, at: now }];
+    live.outbox.push(message);
+    if (live.typing === undefined) this.paste(live);
   }
 
   input(cardId: string, data: string): void {
@@ -263,9 +295,7 @@ export class BoardSessions {
         return;
       }
     }
-    if (data !== '\r' || !promptsOnEnter(live.engine)) return;
-    const card = this.record(cardId);
-    if (card !== undefined && this.prompted(card, live)) this.emit();
+    if (data === '\r' && promptsOnEnter(live.engine)) this.entered(live, false);
   }
 
   output(cardId: string, data: string): void {
@@ -288,8 +318,9 @@ export class BoardSessions {
     const mcp: CardMcp | null = token === null ? null : { url: this.options.mcpUrl(), token, claudeConfigPath: boardMcpConfigPath(runDir, card.id) };
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify, mcp }));
     const live: Live = {
-      id: card.id, engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
+      id: card.id, engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, startedAt: Date.now(), searched: false, quiet: undefined,
       screen: new ScreenTail(), prompted: false, typed: false, failure: null, asking: undefined, token, mcpConnected: null,
+      place: null, follows: 0, followed: 0, outbox: [], typing: undefined, echoes: [],
     };
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
     live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
@@ -406,12 +437,55 @@ export class BoardSessions {
   }
 
   private follow(live: Live, cwd: string): void {
-    live.cwd = cwd;
-    void this.branchOf(cwd).then((branch) => {
-      if (live.cwd !== cwd || (live.workdir?.path === cwd && live.workdir.branch === branch)) return;
-      live.workdir = { path: cwd, branch };
-      this.emit();
+    const asked = (live.follows += 1);
+    const known = live.place?.cwd === cwd ? Promise.resolve(live.place.top) : workdirOf(this.options.root, cwd).then((workdir) => workdir?.top ?? null);
+    void known.then(async (top) => {
+      if (top === null) return;
+      const branch = await this.branchOf(top);
+      if (asked < live.followed || this.live.get(live.id) !== live || ended(live.status)) return;
+      live.followed = asked;
+      live.place = { cwd, top };
+      let changed = false;
+      if (this.record(live.id)?.workTop !== top) {
+        this.options.store.updateCard(live.id, { workTop: top });
+        changed = true;
+      }
+      if (live.workdir?.path !== top || live.workdir.branch !== branch) {
+        live.workdir = { path: top, branch };
+        changed = true;
+      }
+      if (changed) this.emit();
     }).catch((error: unknown) => console.error(`board: could not follow the workdir ${cwd}: ${String(error)}`));
+  }
+
+  private paste(live: Live): void {
+    const message = live.outbox.shift();
+    if (message === undefined) return;
+    this.options.terminals.input(live.id, `${PASTE_START}${message}${PASTE_END}`);
+    live.typing = setTimeout(() => {
+      this.options.terminals.input(live.id, '\r');
+      if (promptsOnEnter(live.engine)) this.entered(live, true);
+      // The next message goes into a fresh input line, not the one the CLI is still sending.
+      live.typing = live.outbox.length === 0 ? undefined : setTimeout(() => this.paste(live), SUBMIT_DELAY_MS);
+    }, SUBMIT_DELAY_MS);
+  }
+
+  private entered(live: Live, typed: boolean): void {
+    const card = this.record(live.id);
+    if (card === undefined || ended(live.status)) return;
+    const changed = this.prompted(card, live);
+    this.hear({ cardId: live.id, signal: 'prompt', typed });
+    if (changed) this.emit();
+  }
+
+  // claude's hook reports every prompt, a typed one too, clipped and a moment later.
+  private echoed(live: Live, prompt: string | undefined): boolean {
+    live.echoes = recent(live.echoes, Date.now());
+    const said = squash(prompt ?? '');
+    const at = said === '' ? -1 : live.echoes.findIndex((echo) => squash(echo.text).startsWith(said));
+    if (at === -1) return false;
+    live.echoes.splice(at, 1);
+    return true;
   }
 
   // opencode reports no turn end: a quiet screen after work is one.
@@ -439,6 +513,9 @@ export class BoardSessions {
     if (ended(status)) {
       clearTimeout(live.quiet);
       clearTimeout(live.asking);
+      clearTimeout(live.typing);
+      live.typing = undefined;
+      live.outbox = [];
       this.dropToken(live);
     }
     return true;
