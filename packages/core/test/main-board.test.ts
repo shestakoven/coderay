@@ -1,12 +1,13 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { WebSocket } from 'ws';
 import { DEFAULT_COLUMNS, type BoardView, type CardStatus, type LaunchSettingsView, type ServerMessage } from '@ide/protocol';
 import { isAlive } from '../src/os-process';
+import { FAKE_OPENCODE } from './fake-opencode/fake';
 import { FAKE_CLAUDE, readRecords } from './fake-claude/fake';
 import { fixture, pinBackgroundAi, tempDir, waitFor } from './helpers';
 
@@ -21,13 +22,27 @@ interface Client {
 interface StartOptions {
   base?: string;
   env?: Record<string, string>;
+  // Runs opencode as a stand-in whose card is a bare terminal; its server calls go to the fake opencode.
+  opencode?: boolean;
 }
+
+const OPENCODE_CARD = `#!/usr/bin/env node
+const [first] = process.argv.slice(2);
+if (first === '--version' || first === 'serve') await import(${JSON.stringify(pathToFileURL(FAKE_OPENCODE).href)});
+else {
+  process.stdout.write('OPENCODE CARD READY\\r\\n');
+  process.stdin.setRawMode?.(true);
+  process.stdin.resume();
+  await new Promise(() => {});
+}
+`;
 
 async function startMain(options: StartOptions = {}) {
   const base = options.base ?? tempDir('main-board-');
   const root = join(base, 'project');
   const bin = join(base, 'bin');
   const record = join(base, 'fake-record.jsonl');
+  const opencodeCard = join(base, 'opencode-card.mjs');
   if (options.base === undefined) {
     mkdirSync(bin);
     mkdirSync(join(base, 'ui'));
@@ -36,16 +51,19 @@ async function startMain(options: StartOptions = {}) {
     execFileSync('git', ['init', '-q'], { cwd: root });
     pinBackgroundAi(join(base, 'home'));
     writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    mkdirSync(join(base, 'user'));
+    writeFileSync(opencodeCard, OPENCODE_CARD);
+    chmodSync(opencodeCard, 0o755);
   }
   const child: ChildProcess = spawn(
     process.execPath,
-    ['--import', 'tsx', MAIN, '--project', root, '--ide-home', join(base, 'home'), '--port', '0', '--ui', join(base, 'ui'), '--claude', FAKE_CLAUDE, '--no-codex', '--no-opencode'],
+    ['--import', 'tsx', MAIN, '--project', root, '--ide-home', join(base, 'home'), '--port', '0', '--ui', join(base, 'ui'), '--claude', FAKE_CLAUDE, '--no-codex', ...(options.opencode ? ['--opencode', opencodeCard] : ['--no-opencode'])],
     {
       cwd: REPO,
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH ?? ''}`,
-        CLAUDE_CONFIG_DIR: join(base, 'claude-config'),
+        HOME: join(base, 'user'), CLAUDE_CONFIG_DIR: join(base, 'claude-config'),
         FAKE_CLAUDE_SCENARIO: fixture('stream/text-then-wait.jsonl'), FAKE_CLAUDE_RECORD: record, IDE_DEFAULT_MODEL: 'sonnet', ...options.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -217,6 +235,26 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     expect(boardOf(main.client)!.cards[cardId]?.status).toBe('idle');
     const [pid] = main.claudes() as [number];
     expect(isAlive(pid)).toBe(true);
+  });
+
+  it('marks a card stopped when its claude exits by itself', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitFor(() => terminalText(main.client, cardId).includes('FAKE CLAUDE INTERACTIVE'), 'the output of the claude of the card', 30_000);
+    prompt(main.client, cardId, '/exit');
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'stopped', 'the card stopped');
+    const [pid] = main.claudes() as [number];
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it('marks an opencode card working when Enter is typed into its terminal', async () => {
+    const main = await startMain({ opencode: true });
+    const cardId = await startCard(main, 'new-1', { engine: 'opencode' });
+    await waitFor(() => terminalText(main.client, cardId).includes('OPENCODE CARD READY'), 'the output of the opencode of the card', 30_000);
+    expect(boardOf(main.client)!.cards[cardId]).toMatchObject({ engine: 'opencode', status: 'idle' });
+    main.client.send({ type: 'terminal.input', id: cardId, data: 'fix it' });
+    main.client.send({ type: 'terminal.input', id: cardId, data: '\r' });
+    await waitFor(() => statuses(main.client, cardId).includes('working'), 'the card working', 30_000);
   });
 
   it('routes the column messages to the board', async () => {

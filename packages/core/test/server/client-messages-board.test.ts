@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { MAX_COLUMN_NAME, type BoardClientMessage, type CardEngine } from '@ide/protocol';
+import { MAX_CARD_TITLE, MAX_COLUMN_NAME, type BoardClientMessage, type CardEngine } from '@ide/protocol';
 import { parseClientMessage } from '../../src/server/client-messages';
 
 const parse = (value: unknown) => parseClientMessage(JSON.stringify(value));
@@ -50,6 +50,7 @@ describe('parseClientMessage board messages', () => {
   const OUT_OF_RANGE: [string, unknown][] = [
     ['a column name of 41 characters', { type: 'board.column.add', name: 'n'.repeat(MAX_COLUMN_NAME + 1) }],
     ['a renamed column of 41 characters', { type: 'board.column.rename', columnId: COLUMN, name: 'n'.repeat(MAX_COLUMN_NAME + 1) }],
+    ['a card title of 81 characters', { type: 'board.card.rename', cardId: CARD, title: 't'.repeat(MAX_CARD_TITLE + 1) }],
     ['a negative column index', { type: 'board.column.move', columnId: COLUMN, toIndex: -1 }],
     ['a negative card index', { type: 'board.card.move', cardId: CARD, columnId: COLUMN, toIndex: -1 }],
     ['the gemini engine', { ...NEW_SESSION, engine: 'gemini' }],
