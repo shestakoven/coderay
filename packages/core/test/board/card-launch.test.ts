@@ -1,13 +1,18 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CardRecord, EngineId, PermissionChoice } from '@ide/protocol';
 import { accountHome, SYSTEM_HOME } from '../../src/accounts/account-homes';
-import { cardLaunch, CODEX_EDITS_NOTE, LaunchError, type CardCommands, type CardLaunchInput } from '../../src/board/card-launch';
+import { cardLaunch, CODEX_EDITS_NOTE, CODEX_MCP_TOKEN_ENV, LaunchError, opencodeInlineConfig, type CardCommands, type CardLaunchInput, type CardMcp } from '../../src/board/card-launch';
+import { tempDir } from '../helpers';
 
 const SESSION = '3f2b8c1e-6a4d-4e7b-9c10-5d2a7e8f9b01';
 const SETTINGS = '/run/board/0123456789abcdef.settings.json';
 const NOTIFY = ['/usr/bin/node', '/app/hook/board-notify.mjs', '/run/board/0123456789abcdef.hook.json'];
 const NOTIFY_ARG = 'notify=["/usr/bin/node","/app/hook/board-notify.mjs","/run/board/0123456789abcdef.hook.json"]';
 const ROOT = '/work/project';
+const MCP_URL = 'http://127.0.0.1:4321/board-mcp';
+const MCP_TOKEN = 'dG9rZW4tZm9yLWEtY2FyZC0wMTIzNDU2Nzg5YWJjZGVm';
 
 const commands: CardCommands = {
   claude: { command: '/usr/bin/node', args: ['/fake/claude.js'] },
@@ -21,8 +26,14 @@ const card = (over: Partial<CardRecord>): CardRecord => ({
 });
 
 function launch(over: Partial<CardRecord>, extra: Partial<CardLaunchInput> = {}) {
-  return cardLaunch({ card: card(over), resume: false, root: ROOT, commands, home: SYSTEM_HOME, claudeSettingsPath: SETTINGS, codexNotify: NOTIFY, ...extra });
+  return cardLaunch({ card: card(over), resume: false, root: ROOT, commands, home: SYSTEM_HOME, claudeSettingsPath: SETTINGS, codexNotify: NOTIFY, mcp: null, ...extra });
 }
+
+function cardMcp(): CardMcp {
+  return { url: MCP_URL, token: MCP_TOKEN, claudeConfigPath: join(tempDir('ide-card-mcp-'), 'board-0123456789abcdef.mcp.json') };
+}
+
+const spawnEnv = (launched: { baseEnv?: NodeJS.ProcessEnv; env?: Record<string, string> }): NodeJS.ProcessEnv => ({ ...launched.baseEnv, ...launched.env });
 
 describe('cardLaunch', () => {
   it('new claude', () => {
@@ -159,5 +170,65 @@ describe('cardLaunch', () => {
       expect(attempt, engine).toThrow(LaunchError);
       expect(attempt, engine).toThrow(`${engine} is not installed.`);
     }
+  });
+
+  it('claude gets --mcp-config with a 0600 file naming coderay', () => {
+    const mcp = cardMcp();
+
+    const result = launch({ engine: 'claude', engineSessionId: SESSION }, { mcp });
+
+    expect(result.args).toEqual(['/fake/claude.js', '--session-id', SESSION, '--settings', SETTINGS, '--mcp-config', mcp.claudeConfigPath]);
+    expect(statSync(mcp.claudeConfigPath).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(mcp.claudeConfigPath, 'utf8'))).toEqual({
+      mcpServers: { coderay: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${MCP_TOKEN}` } } },
+    });
+  });
+
+  it('codex gets the coderay server, approval mode and the token env', () => {
+    const mcp = cardMcp();
+
+    const result = launch({ engine: 'codex', permission: 'edits' }, { mcp });
+
+    expect(result.args).toEqual([
+      '/fake/codex.js', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', NOTIFY_ARG,
+      '-c', `mcp_servers.coderay.url="${MCP_URL}?readOnlyHints=1"`,
+      '-c', 'mcp_servers.coderay.bearer_token_env_var="CODERAY_MCP_TOKEN"',
+      '-c', 'mcp_servers.coderay.tool_timeout_sec=86400',
+      '-c', 'mcp_servers.coderay.default_tools_approval_mode="approve"',
+    ]);
+    expect(spawnEnv(result).CODERAY_MCP_TOKEN).toBe(MCP_TOKEN);
+    expect(CODEX_MCP_TOKEN_ENV).toBe('CODERAY_MCP_TOKEN');
+    expect(existsSync(mcp.claudeConfigPath)).toBe(false);
+  });
+
+  it('opencode gets one inline config with mcp and permissions', () => {
+    const mcp = cardMcp();
+    const coderay = { type: 'remote', url: MCP_URL, headers: { Authorization: `Bearer ${MCP_TOKEN}` }, enabled: true };
+    const cells: [PermissionChoice, string[], Record<string, string>][] = [
+      ['cli', [], { 'coderay_*': 'allow' }],
+      ['edits', [], { 'coderay_*': 'allow', edit: 'allow', bash: 'ask' }],
+      ['all', ['--auto'], { 'coderay_*': 'allow' }],
+    ];
+
+    for (const [permission, flags, allowed] of cells) {
+      const result = launch({ engine: 'opencode', permission }, { mcp });
+      const config = spawnEnv(result).OPENCODE_CONFIG_CONTENT;
+      expect(result.args, permission).toEqual(['/fake/opencode.js', ...flags]);
+      expect(JSON.parse(config ?? 'null'), permission).toEqual({ mcp: { coderay }, permission: allowed });
+      expect(opencodeInlineConfig(permission, mcp), permission).toBe(config);
+    }
+    expect([opencodeInlineConfig('cli', null), opencodeInlineConfig('all', null)]).toEqual([null, null]);
+    expect(opencodeInlineConfig('edits', null)).toBe('{"permission":{"edit":"allow","bash":"ask"}}');
+  });
+
+  it('a shell card gets no mcp', () => {
+    const mcp = cardMcp();
+
+    const result = launch({ engine: 'shell' }, { mcp });
+
+    expect(result).toMatchObject({ file: '/bin/zsh', args: ['-l'] });
+    expect(Object.keys(spawnEnv(result))).not.toContain('CODERAY_MCP_TOKEN');
+    expect(Object.values(spawnEnv(result))).not.toContain(MCP_TOKEN);
+    expect(existsSync(mcp.claudeConfigPath)).toBe(false);
   });
 });

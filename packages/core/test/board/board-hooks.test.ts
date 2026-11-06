@@ -33,6 +33,15 @@ describe('writeBoardHookFiles', () => {
     expect(settings.hooks.Notification).toMatchObject([{ matcher: 'permission_prompt' }]);
   });
 
+  it("claude settings allow coderay's tools", () => {
+    const { claudeSettingsPath } = write();
+
+    const settings = JSON.parse(readFileSync(claudeSettingsPath, 'utf8')) as { hooks: unknown; permissions: unknown };
+
+    expect(settings.permissions).toEqual({ allow: ['mcp__coderay'] });
+    expect(Object.keys(settings).sort()).toEqual(['hooks', 'permissions']);
+  });
+
   it('keeps the url, the secret and the card in a private config file that codex is pointed at too', () => {
     const { codexNotify, config } = write();
 

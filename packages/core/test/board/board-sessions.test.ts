@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import type { BoardView, CardEngine, CardRecord, CardStatus, EngineId } from '@ide/protocol';
@@ -16,6 +16,9 @@ import { tempDir } from '../helpers';
 vi.mock('../../src/accounts/shared-config', () => ({ linkSharedConfig: vi.fn() }));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MCP_URL = 'http://127.0.0.1:4321/board-mcp';
+// 32 random bytes as base64url, without padding.
+const CARD_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const COMMANDS: CardCommands = {
   claude: { command: '/fake/claude', args: [] },
@@ -80,7 +83,7 @@ interface Harness {
   root: string;
 }
 
-function setup(options: { commands?: CardCommands; quietMs?: number } = {}): Harness {
+function setup(options: { commands?: CardCommands; quietMs?: number; onTokenDropped?: (cardId: string) => void } = {}): Harness {
   const home = tempDir('ide-board-sessions-home-');
   const root = tempDir('ide-board-sessions-root-');
   const runDir = join(home, 'run');
@@ -105,6 +108,7 @@ function setup(options: { commands?: CardCommands; quietMs?: number } = {}): Har
   const open = () => new BoardSessions({
     root, store, settings, terminals, accounts, commands: options.commands ?? COMMANDS, runDir,
     hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId, branchOf, quietMs: options.quietMs,
+    mcpUrl: () => MCP_URL, onTokenDropped: options.onTokenDropped,
   });
   const sessions = open();
   const changes: BoardView[] = [];
@@ -173,7 +177,7 @@ describe('BoardSessions', () => {
     expect(h.ptys).toHaveLength(1);
     expect(h.ptys[0]).toMatchObject({
       file: '/fake/claude',
-      args: ['--session-id', card.engineSessionId, '--model', 'opus', '--permission-mode', 'acceptEdits', '--settings', settingsPath],
+      args: ['--session-id', card.engineSessionId, '--model', 'opus', '--permission-mode', 'acceptEdits', '--settings', settingsPath, '--mcp-config', join(h.runDir, `board-${id}.mcp.json`)],
       options: { cols: 120, rows: 40, cwd: h.root, env: { CLAUDE_CONFIG_DIR: h.accounts.claude.homeDir(account) } },
     });
     expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', title: 'claude', exited: false }]);
@@ -423,7 +427,7 @@ describe('BoardSessions', () => {
     expect(h.ptys).toHaveLength(2);
     expect(h.ptys[1]).toMatchObject({
       file: '/fake/claude',
-      args: ['--resume', sessionId, '--permission-mode', 'acceptEdits', '--settings', join(h.runDir, `board-${id}.settings.json`)],
+      args: ['--resume', sessionId, '--permission-mode', 'acceptEdits', '--settings', join(h.runDir, `board-${id}.settings.json`), '--mcp-config', join(h.runDir, `board-${id}.mcp.json`)],
       options: { cols: 90, rows: 20 },
     });
     expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
@@ -557,7 +561,7 @@ describe('BoardSessions', () => {
     expect(h.ptys.every((pty) => pty.exited)).toBe(true);
   });
 
-  it('writes hook files only for claude and codex cards, and removes them on delete and after a failed start', async () => {
+  it('writes hook files only for claude and codex cards, the mcp file for claude alone, and removes them on delete and after a failed start', async () => {
     const h = setup();
     await startCard(h, 'opencode');
     await startCard(h, 'shell');
@@ -566,7 +570,8 @@ describe('BoardSessions', () => {
     const claude = await startCard(h, 'claude');
     const codex = await startCard(h, 'codex');
     const filesOf = (id: string) => [`board-${id}.hook.json`, `board-${id}.settings.json`];
-    expect(runFiles(h)).toEqual([...filesOf(claude), ...filesOf(codex)].sort());
+    const claudeFiles = [`board-${claude}.hook.json`, `board-${claude}.mcp.json`, `board-${claude}.settings.json`];
+    expect(runFiles(h)).toEqual([...claudeFiles, ...filesOf(codex)].sort());
 
     await h.sessions.deleteCard(claude);
     expect(runFiles(h)).toEqual(filesOf(codex));
@@ -684,7 +689,7 @@ describe('BoardSessions', () => {
     expect(h.ptys).toHaveLength(2);
     expect(h.ptys[1]).toMatchObject({
       file: '/fake/claude',
-      args: ['--session-id', fresh, '--settings', join(h.runDir, `board-${id}.settings.json`)],
+      args: ['--session-id', fresh, '--settings', join(h.runDir, `board-${id}.settings.json`), '--mcp-config', join(h.runDir, `board-${id}.mcp.json`)],
       options: { cols: 90, rows: 20 },
     });
     expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
@@ -949,5 +954,108 @@ describe('BoardSessions', () => {
     commands.codex = COMMANDS.codex;
     await h.sessions.resume(id, 90, 20);
     expect(h.ptys[1]!.args.slice(0, 2)).toEqual(['resume', 'thread-1']);
+  });
+
+  it('reports a card whose CLI never connected', async () => {
+    const h = setup({ quietMs: 50 });
+    const silent = await startCard(h, 'claude');
+    const joined = await startCard(h, 'claude');
+    const quiet = await startCard(h, 'opencode');
+    const heard: [string, string, boolean | null][] = [];
+    h.sessions.onSignal((cardId, event) => {
+      if (event.signal === 'turn-end') heard.push([cardId, event.signal, h.sessions.mcpConnected(cardId)]);
+    });
+
+    h.sessions.connected(joined);
+    expect([silent, joined, 'f'.repeat(16)].map((id) => h.sessions.mcpConnected(id))).toEqual([null, true, null]);
+    await send(h, silent, 'turn-end');
+    await send(h, joined, 'turn-end');
+    await type(h, quiet, 'fix it');
+    await type(h, quiet, '\r');
+    h.sessions.output(quiet, 'tick');
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(heard).toEqual([[silent, 'turn-end', false], [joined, 'turn-end', true], [quiet, 'turn-end', false]]);
+    h.ptys[1]!.exit(0);
+    h.sessions.exited(joined, 0);
+    expect(h.sessions.mcpConnected(joined)).toBeNull();
+  });
+
+  it('an opencode quiet period is a turn end for listeners', async () => {
+    const h = setup({ quietMs: 50 });
+    const heard: [string, string][] = [];
+    h.sessions.onSignal((cardId, event) => {
+      if (event.signal === 'turn-end') heard.push([cardId, event.signal]);
+    });
+    const working = await startCard(h, 'opencode');
+    const idle = await startCard(h, 'opencode');
+    await type(h, working, 'fix it');
+    await type(h, working, '\r');
+
+    h.sessions.output(working, 'tick');
+    h.sessions.output(idle, 'tick');
+    await vi.advanceTimersByTimeAsync(40);
+    expect(heard).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(statusOf(h, working)).toBe('unread');
+    expect(heard).toEqual([[working, 'turn-end']]);
+  });
+
+  it('lets listeners hear a card start, every event it receives, its exit and its failure', async () => {
+    const h = setup();
+    const heard: [string, string][] = [];
+    const unsubscribe = h.sessions.onSignal((cardId, event) => heard.push([cardId, event.signal]));
+
+    const finished = await startCard(h, 'claude');
+    await send(h, finished, 'prompt', { prompt: 'Fix it' });
+    await send(h, finished, 'permission');
+    h.sessions.exited(finished, 0);
+    const failed = await startCard(h, 'codex');
+    h.sessions.output(failed, 'error: boom\r\n');
+    h.sessions.exited(failed, 2);
+
+    expect(heard).toEqual([[finished, 'start'], [finished, 'prompt'], [finished, 'permission'], [finished, 'exit'], [failed, 'start'], [failed, 'fail']]);
+    unsubscribe();
+    await startCard(h, 'claude');
+    expect(heard).toHaveLength(6);
+  });
+
+  it('lets a card in by its own token, and drops the token when the process goes', async () => {
+    const dropped: string[] = [];
+    const h = setup({ onTokenDropped: (cardId) => dropped.push(cardId) });
+    const claude = await startCard(h, 'claude');
+    const codex = await startCard(h, 'codex');
+    const opencode = await startCard(h, 'opencode');
+    await startCard(h, 'shell');
+    const claudeToken = (): string => {
+      const config = JSON.parse(readFileSync(join(h.runDir, `board-${claude}.mcp.json`), 'utf8')) as { mcpServers: { coderay: { url: string; headers: { Authorization: string } } } };
+      expect(config.mcpServers.coderay.url).toBe(MCP_URL);
+      return config.mcpServers.coderay.headers.Authorization.replace('Bearer ', '');
+    };
+    const opencodeConfig = JSON.parse(h.ptys[2]!.options.env.OPENCODE_CONFIG_CONTENT ?? 'null') as { mcp: { coderay: { url: string; headers: { Authorization: string } } } };
+    const tokens = [claudeToken(), h.ptys[1]!.options.env.CODERAY_MCP_TOKEN!, opencodeConfig.mcp.coderay.headers.Authorization.replace('Bearer ', '')];
+
+    for (const token of tokens) expect(token).toMatch(CARD_TOKEN);
+    expect(new Set(tokens).size).toBe(3);
+    expect(h.ptys[1]!.args).toContain(`mcp_servers.coderay.url="${MCP_URL}?readOnlyHints=1"`);
+    expect(opencodeConfig.mcp.coderay.url).toBe(MCP_URL);
+    expect(h.ptys[3]!.options.env.CODERAY_MCP_TOKEN).toBeUndefined();
+    expect(tokens.map((token) => h.sessions.cardOfToken(token))).toEqual([claude, codex, opencode]);
+    expect(['', 'nope', tokens[0]!.slice(0, -1), `${tokens[0]}x`].map((token) => h.sessions.cardOfToken(token))).toEqual([null, null, null, null]);
+
+    await h.sessions.stop(claude);
+    expect(h.sessions.cardOfToken(tokens[0]!)).toBeNull();
+    h.ptys[1]!.exit(0);
+    h.sessions.exited(codex, 0);
+    expect(h.sessions.cardOfToken(tokens[1]!)).toBeNull();
+    await h.sessions.deleteCard(opencode);
+    expect(h.sessions.cardOfToken(tokens[2]!)).toBeNull();
+    expect(dropped).toEqual(expect.arrayContaining([claude, codex, opencode]));
+
+    await h.sessions.restart(claude, 90, 20);
+    const fresh = claudeToken();
+    expect(fresh).toMatch(CARD_TOKEN);
+    expect([fresh === tokens[0], h.sessions.cardOfToken(fresh), h.sessions.cardOfToken(tokens[0]!)]).toEqual([false, claude, null]);
   });
 });
