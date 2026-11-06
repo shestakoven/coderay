@@ -361,6 +361,20 @@ describe('plan scheme', () => {
     expect(checked.paneText()).not.toContain("agent's claim");
   });
 
+  it('parts carry their kind and links their tone, and a missing part shows its closest path', async () => {
+    // Contract for the styling hooks: a part's class list names its kind, a link's <g class="slink"> names how it is drawn (code, claim, missing).
+    const view = await open(planOf({ links: [link(ENTRY, ROUTE, 'code'), link(ROUTE, HOOK_GATE, 'agent'), link(HOOK_GATE, POLICY, 'agent')] }));
+
+    const kinds = PARTS.map((entry) => classesOf(view.partButton(entry.path)!).filter((name) => ['read', 'change', 'new', 'missing'].includes(name)));
+    expect(kinds).toEqual([['read'], ['read'], ['change'], ['new'], ['change'], ['missing']]);
+    const tones = view.screen.all((host) => host.tag === 'g' && classesOf(host).includes('slink')).map((host) => classesOf(host).filter((name) => name !== 'slink'));
+    expect(tones).toEqual([['code'], ['claim'], ['missing']]);
+
+    // The part shows the closest real path from where it parts from its own, since its directory line is right above.
+    expect(textOf(view.partButton(POLICY)!)).toContain('not in code → policy/policy.ts');
+    expect(textOf(view.partButton(POLICY)!)).not.toContain(CLOSEST);
+  });
+
   it('a stopped card offers resume instead of the bar', async () => {
     for (const status of ['stopped', 'failed'] as const) {
       const view = await open(planOf(), { status });
@@ -443,12 +457,32 @@ describe('plan scheme', () => {
       expect(isDisabled(send)).toBe(true);
       expect(isDisabled(view.button('Approve plan')!)).toBe(true);
       expect(view.readable()).toMatch(limit);
+
+      // A disabled button still takes a click or Enter in the browser: nothing goes to the core.
+      view.click(send, 'the Send button');
+      view.click(view.button('Approve plan'), 'the Approve plan button');
+      expect(view.answers()).toEqual([]);
       view.screen.unmount();
     }
 
     const fine = await open(planOf(), { drafts: atLimit });
     expect(isDisabled(fine.button('Send 40 notes')!)).toBe(false);
     expect(isDisabled(fine.button('Approve plan')!)).toBe(false);
+    fine.screen.unmount();
+
+    // A note of exactly 500 characters goes, and so does a typed text of exactly 8000; one more character does not.
+    const exact: PlanNote[] = [{ path: HOOK_GATE, text: 'x'.repeat(500) }];
+    const edge = await open(planOf(), { drafts: exact });
+    expect(isDisabled(edge.button('Approve plan')!)).toBe(false);
+    edge.screen.unmount();
+
+    const typedAt = (last: number): PlanNote[] => [...Array.from({ length: 15 }, () => ({ path: null, text: 'y'.repeat(500) })), { path: null, text: 'y'.repeat(last) }];
+    expect(notesLength(typedAt(426))).toBe(8000);
+    const full = await open(planOf(), { drafts: typedAt(426) });
+    expect(isDisabled(full.button('Approve plan')!)).toBe(false);
+    full.screen.unmount();
+    const over = await open(planOf(), { drafts: typedAt(427) });
+    expect(isDisabled(over.button('Approve plan')!)).toBe(true);
   });
 
   it('counts the typed length past 6000 and stops sending past 8000', async () => {

@@ -80,4 +80,26 @@ describe('scheme layout', () => {
       }
     }
   });
+
+  it('wraps a scheme wider than the room it has into rows, or runs it top to bottom, and leaves one that fits alone', async () => {
+    const chain = [ENTRY, ROUTE, GATE, SCOPE, BUDGET, ALONE];
+    const links = chain.slice(1).map((to, index) => ({ from: chain[index]!, to }));
+    const natural = await layoutScheme(chain, links);
+    expect(natural.width).toBeGreaterThan(1500);
+
+    const room = 600;
+    const fitted = await layoutScheme(chain, links, room);
+    expect(fitted.width).toBeLessThanOrEqual(room);
+    expect(fitted.height).toBeGreaterThan(natural.height);
+    expect(fitted.parts.map((entry) => entry.path).sort()).toEqual([...chain].sort());
+    expect(fitted.links).toHaveLength(links.length);
+    for (const [index, one] of fitted.parts.entries()) {
+      expect(one.x + WIDTH).toBeLessThanOrEqual(fitted.width);
+      expect(one.y + HEIGHT).toBeLessThanOrEqual(fitted.height);
+      for (const other of fitted.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= WIDTH || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
+    }
+
+    // Room to spare changes nothing.
+    expect(await layoutScheme(chain, links, natural.width + 100)).toEqual(natural);
+  });
 });
