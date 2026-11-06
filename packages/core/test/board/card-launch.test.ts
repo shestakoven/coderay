@@ -69,7 +69,7 @@ describe('cardLaunch', () => {
   });
 
   it('shell', () => {
-    expect(launch({ engine: 'shell' })).toMatchObject({ kind: 'board', title: 'Terminal', file: '/bin/zsh', cwd: ROOT, args: ['-l'] });
+    expect(launch({ engine: 'shell' })).toMatchObject({ kind: 'board', title: 'Terminal', file: '/bin/zsh', cwd: ROOT, args: ['-l'], stopSignal: 'SIGHUP' });
   });
 
   it('permission choices map per engine', () => {

@@ -4,7 +4,7 @@ import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
 import { linkSharedConfig } from '../accounts/shared-config';
 import type { TerminalService } from '../terminal/terminal-service';
-import { writeBoardHookFiles } from './board-hooks';
+import { removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
 import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
 import { BoardError, type BoardStore } from './board-store';
 import { cardLaunch, LaunchError, type CardCommands } from './card-launch';
@@ -43,6 +43,7 @@ interface Live {
 }
 
 const DEFAULT_QUIET_MS = 4000;
+const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
 // claude reports its prompts through hooks; codex and opencode only show them as an Enter in the PTY.
@@ -54,6 +55,7 @@ export class BoardSessions {
   private readonly branchOf: (cwd: string) => Promise<string | null>;
   private readonly quietMs: number;
   private readonly live = new Map<string, Live>();
+  private readonly busy = new Map<string, Promise<void>>();
   private readonly listeners = new Set<(board: BoardView) => void>();
 
   constructor(options: BoardSessionsOptions) {
@@ -97,33 +99,38 @@ export class BoardSessions {
       this.launch(card, false, cols, rows);
     } catch (error) {
       this.options.store.deleteCard(card.id);
+      removeBoardHookFiles(this.options.runDir, card.id);
       throw error;
     }
     this.emit();
     return card.id;
   }
 
-  async resume(cardId: string, cols: number, rows: number): Promise<void> {
-    this.cardOf(cardId);
-    if ((this.live.get(cardId)?.status ?? 'stopped') !== 'stopped') throw new LaunchError('This session is already running.');
-    await this.options.terminals.close(cardId);
-    this.launch(this.cardOf(cardId), true, cols, rows);
-    this.emit();
+  resume(cardId: string, cols: number, rows: number): Promise<void> {
+    return this.serial(cardId, async () => {
+      if ((this.live.get(cardId)?.status ?? 'stopped') !== 'stopped') throw new LaunchError('This session is already running.');
+      await this.options.terminals.close(cardId);
+      this.launch(this.cardOf(cardId), true, cols, rows);
+      this.emit();
+    });
   }
 
-  async stop(cardId: string): Promise<void> {
-    this.cardOf(cardId);
-    await this.options.terminals.close(cardId);
-    this.exited(cardId);
+  stop(cardId: string): Promise<void> {
+    return this.serial(cardId, async () => {
+      await this.options.terminals.close(cardId);
+      this.exited(cardId);
+    });
   }
 
-  async deleteCard(cardId: string): Promise<void> {
-    this.cardOf(cardId);
-    await this.options.terminals.close(cardId);
-    clearTimeout(this.live.get(cardId)?.quiet);
-    this.live.delete(cardId);
-    this.options.store.deleteCard(cardId);
-    this.emit();
+  deleteCard(cardId: string): Promise<void> {
+    return this.serial(cardId, async () => {
+      await this.options.terminals.close(cardId);
+      clearTimeout(this.live.get(cardId)?.quiet);
+      this.live.delete(cardId);
+      this.options.store.deleteCard(cardId);
+      removeBoardHookFiles(this.options.runDir, cardId);
+      this.emit();
+    });
   }
 
   seen(cardId: string): void {
@@ -135,16 +142,19 @@ export class BoardSessions {
   }
 
   event(event: BoardEvent): void {
+    // Only the process itself starts and stops a card.
+    if (event.signal === 'start' || event.signal === 'exit') return;
     const live = this.live.get(event.cardId);
     let card = this.record(event.cardId);
-    if (live === undefined || card === undefined) return;
+    if (live === undefined || card === undefined || live.status === 'stopped') return;
     let changed = false;
     if (event.cwd !== undefined) this.follow(live, event.cwd);
     if (event.sessionId !== undefined && learnsSessionId(card.engine) && event.sessionId !== card.engineSessionId) {
       card = this.options.store.updateCard(card.id, { engineSessionId: event.sessionId });
       changed = true;
     }
-    if (event.signal === 'prompt' ? this.prompted(card, live, event.prompt) : this.step(live, event.signal)) changed = true;
+    if (event.prompt !== undefined && card.titleSource === 'default' && this.retitle(card.id, event.prompt)) changed = true;
+    if (event.signal === 'prompt' ? this.prompted(card, live) : this.step(live, event.signal)) changed = true;
     if (changed) this.emit();
   }
 
@@ -166,10 +176,11 @@ export class BoardSessions {
     const home = this.homeOf(card.engine, card.accountId);
     if (card.engine !== 'shell' && home.dir !== null) this.link(card.engine, home.dir);
     const { root, commands, runDir, hookTarget, terminals } = this.options;
-    const { claudeSettingsPath, codexNotify } = writeBoardHookFiles(runDir, card.id, hookTarget);
+    const hooked = card.engine === 'claude' || card.engine === 'codex';
+    const { claudeSettingsPath, codexNotify } = hooked ? writeBoardHookFiles(runDir, card.id, hookTarget) : NO_HOOK_FILES;
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify }));
     this.live.set(card.id, {
-      engine: card.engine, status: 'idle', workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
+      engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
     });
   }
 
@@ -191,10 +202,9 @@ export class BoardSessions {
     }
   }
 
-  private prompted(card: CardRecord, live: Live, prompt?: string): boolean {
+  private prompted(card: CardRecord, live: Live): boolean {
     if (live.status === 'stopped') return false;
-    let changed = this.step(live, 'prompt');
-    if (prompt !== undefined && card.titleSource === 'default' && this.retitle(card.id, prompt)) changed = true;
+    const changed = this.step(live, 'prompt');
     if (live.engine === 'opencode') this.arm(live);
     this.search(card, live);
     return changed;
@@ -252,6 +262,18 @@ export class BoardSessions {
     live.status = status;
     if (status === 'stopped') clearTimeout(live.quiet);
     return true;
+  }
+
+  // stop, delete and resume of one card run one after another: none acts while another still waits for the process to go.
+  private async serial(cardId: string, task: () => Promise<void>): Promise<void> {
+    this.cardOf(cardId);
+    const run = (this.busy.get(cardId) ?? Promise.resolve()).then(task);
+    const settled = run.catch(() => {});
+    this.busy.set(cardId, settled);
+    void settled.then(() => {
+      if (this.busy.get(cardId) === settled) this.busy.delete(cardId);
+    });
+    return run;
   }
 
   private record(cardId: string): CardRecord | undefined {

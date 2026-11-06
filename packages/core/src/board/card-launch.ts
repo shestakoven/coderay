@@ -86,7 +86,8 @@ function opencodeLaunch({ card, resume, commands, home }: CardLaunchInput): Engi
 
 export function cardLaunch(input: CardLaunchInput): TerminalLaunch {
   const { card, root, commands } = input;
-  if (card.engine === 'shell') return { kind: 'board', title: 'Terminal', file: commands.shell, args: ['-l'], cwd: root, env: {} };
+  // A login shell ignores SIGTERM.
+  if (card.engine === 'shell') return { kind: 'board', title: 'Terminal', file: commands.shell, args: ['-l'], cwd: root, env: {}, stopSignal: 'SIGHUP' };
   const launch = card.engine === 'claude' ? claudeLaunch(input) : card.engine === 'codex' ? codexLaunch(input) : opencodeLaunch(input);
   return { kind: 'board', title: card.engine, cwd: root, env: {}, ...launch };
 }

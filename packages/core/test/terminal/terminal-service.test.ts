@@ -876,6 +876,13 @@ describe('TerminalService.open of a board terminal', () => {
     expect([ptys[0]!.kills, ptys[1]!.kills]).toEqual([['SIGTERM'], ['SIGHUP']]);
   });
 
+  it("stops a terminal with its launch's stop signal when it names one", () => {
+    const { service, ptys } = setup();
+    service.open('b', 80, 24, { ...BOARD, stopSignal: 'SIGHUP' });
+    void service.close('b');
+    expect(ptys[0]!.kills).toEqual(['SIGHUP']);
+  });
+
   it('a launch with baseEnv still hides the terminal-identity variables and layers launch.env on top', () => {
     const { service, ptys } = setup();
     service.open('b', 80, 24, { ...BOARD, env: { EXTRA: 'y' }, baseEnv: { ONLY: '1', CLAUDECODE: '1', TMUX: '/tmp/tmux-1' } });

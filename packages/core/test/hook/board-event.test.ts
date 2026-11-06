@@ -140,7 +140,15 @@ describe('board-notify hook script', () => {
     const { url, requests } = await core();
     expect(await run(BOARD_NOTIFY_SCRIPT, [config(url), JSON.stringify(COMPLETE)])).toEqual({ code: 0, stdout: '' });
     expect(requests.map((r) => [r.method, r.url, r.authorization])).toEqual([['POST', '/board-event', 'Bearer s3cret']]);
-    expect(posted(requests)).toEqual([{ cardId: CARD, signal: 'turn-end', cwd: '/work/tree', sessionId: '019a2b3c-thread' }]);
+    expect(posted(requests)).toEqual([{ cardId: CARD, signal: 'turn-end', cwd: '/work/tree', sessionId: '019a2b3c-thread', prompt: 'fix the login' }]);
+  });
+
+  it("sends the turn's first non-empty input message as its prompt, cut to 4000 characters, and no prompt without one", async () => {
+    const { url, requests } = await core();
+    const path = config(url);
+    await run(BOARD_NOTIFY_SCRIPT, [path, JSON.stringify({ ...COMPLETE, 'input-messages': ['', ' \n', 7, 'x'.repeat(5000), 'later'] })]);
+    await run(BOARD_NOTIFY_SCRIPT, [path, JSON.stringify({ ...COMPLETE, 'input-messages': [] })]);
+    expect(posted(requests).map((body) => (body as { prompt?: string }).prompt)).toEqual(['x'.repeat(4000), undefined]);
   });
 
   it('prints nothing when the core answers with a body', async () => {

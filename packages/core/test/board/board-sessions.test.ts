@@ -263,6 +263,19 @@ describe('BoardSessions', () => {
     expect(cardOf(h, named).title).toBe('Fix the login bug');
   });
 
+  it('names a codex card after the prompt its turn-end reports', async () => {
+    const h = setup();
+    const id = await startCard(h, 'codex');
+    await type(h, id, '\r');
+
+    await send(h, id, 'turn-end', { prompt: ' \nFix the login bug\nand the logout one', sessionId: 'thread-1' });
+    expect(cardOf(h, id)).toMatchObject({ title: 'Fix the login bug', titleSource: 'prompt', status: 'unread' });
+    expect(h.changes.at(-1)!.cards[id]!.title).toBe('Fix the login bug');
+
+    await send(h, id, 'turn-end', { prompt: 'A second task' });
+    expect(cardOf(h, id).title).toBe('Fix the login bug');
+  });
+
   it('marks an opencode card unread after the quiet period', async () => {
     const h = setup({ quietMs: 50 });
     const opencode = await startCard(h, 'opencode');
