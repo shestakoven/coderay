@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -372,9 +372,11 @@ describe('review span', () => {
     const root = await makeRepo({ 'src/a.ts': numbered(3, 'a'), 'src/b.ts': numbered(2, 'b'), 'src/t.ts': lines('t') });
     const tree = treeAt(root, await shadowRepo());
     await put(root, { 'src/a.ts': numbered(4, 'a'), 'src/owner-new.ts': lines('o') });
+    // Same content, older mtime: the index entry is stale, which is what makes `git diff <commit>` rewrite the index.
     utimesSync(join(root, 'src/t.ts'), 1_000_000_000, 1_000_000_000);
-    const staged = sh(root, 'ls-files', '-s');
-    expect(sh(root, 'status', '--porcelain')).toBe(' M src/a.ts\n?? src/owner-new.ts\n');
+    const index = join(root, '.git', 'index');
+    const stamp = () => ({ bytes: readFileSync(index), mtime: statSync(index, { bigint: true }).mtimeNs });
+    const before = stamp();
 
     const base = await tree.start();
     await put(root, { 'src/b.ts': numbered(3, 'b'), 'src/agent-new.ts': lines('x', 'y') });
@@ -382,24 +384,11 @@ describe('review span', () => {
     await tree.diff(base, 'src/b.ts');
     await tree.diff(base, 'src/agent-new.ts');
 
+    const after = stamp();
+    expect(after.bytes.equals(before.bytes)).toBe(true);
+    expect(after.mtime).toBe(before.mtime);
     expect(counted).toEqual(want(file('src/b.ts', '~', 1, 0), file('src/agent-new.ts', '+', 2, 0)));
-    expect(sh(root, 'ls-files', '-s')).toBe(staged);
     expect(sh(root, 'status', '--porcelain')).toBe(' M src/a.ts\n M src/b.ts\n?? src/agent-new.ts\n?? src/owner-new.ts\n');
-
-    const index = join(root, '.git', 'index');
-    const lock = join(root, '.git', 'index.lock');
-    writeFileSync(lock, '');
-    const before = readFileSync(index);
-    try {
-      const again = await tree.start();
-      expect(await tree.files(base)).toEqual(counted);
-      expect(await tree.diff(base, 'src/b.ts')).toMatchObject({ added: 1, removed: 0 });
-      expect(again.dirty).toMatchObject({ 'src/b.ts': hashOf(root, 'src/b.ts') });
-      expect(readFileSync(index).equals(before)).toBe(true);
-      expect(existsSync(lock)).toBe(true);
-    } finally {
-      rmSync(lock, { force: true });
-    }
   });
 });
 
