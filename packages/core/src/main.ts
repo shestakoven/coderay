@@ -611,6 +611,13 @@ try {
   if (models.choice().mode === 'off' && models.onboarded()) models.refresh();
   else refreshEngines();
 
+  // A refusal reaches the owner as it is; a failure of the core's own is logged, and the owner asked to try again.
+  const toOwner = (failure: unknown, request: string): string => {
+    if (failure instanceof BoardError) return failure.message;
+    console.error(`board: could not answer ${request}: ${String(failure)}`);
+    return 'Something went wrong. Try again.';
+  };
+
   const handleBoard = async (message: BoardClientMessage, reply: Reply): Promise<void> => {
     try {
       switch (message.type) {
@@ -798,18 +805,27 @@ try {
       case 'launch.settings.save':
         await handleBoard(message, reply);
         return;
-      case 'board.plan.answer': {
+      case 'board.plan.answer':
+      case 'board.review.answer':
+      case 'board.review.refresh': {
         let error: string | null = null;
         try {
-          boardControl.answerPlan(message.cardId, message.planId, message.revision, message.answer);
+          if (message.type === 'board.plan.answer') boardControl.answerPlan(message.cardId, message.planId, message.revision, message.answer);
+          else if (message.type === 'board.review.answer') boardControl.answerReview(message.cardId, message.reviewId, message.answer);
+          else await boardControl.refresh(message.cardId);
         } catch (failure) {
-          if (failure instanceof BoardError) error = failure.message;
-          else {
-            error = 'Something went wrong. Try again.';
-            console.error(`board: could not answer the plan of card ${message.cardId}: ${String(failure)}`);
-          }
+          error = toOwner(failure, `${message.type} of card ${message.cardId}`);
         }
         reply({ type: 'board.control.result', requestId: message.requestId, error });
+        return;
+      }
+      case 'board.review.diff': {
+        const { requestId, cardId, path } = message;
+        try {
+          reply({ type: 'board.review.result', requestId, error: null, diff: await boardControl.diff(cardId, path) });
+        } catch (failure) {
+          reply({ type: 'board.review.result', requestId, error: `Could not read the diff: ${toOwner(failure, `board.review.diff of card ${cardId}`)}` });
+        }
         return;
       }
       case 'fs.list':

@@ -301,6 +301,23 @@ describe('BoardControl spans', () => {
     expect(await changed(h, id)).toEqual([file('src/c.ts', '~', 1, 1)]);
   });
 
+  it('an approval is not typed once the agent got busy while its span was taken', async () => {
+    const h = await rig();
+    const id = await startCard(h);
+    await planPending(h, id);
+    const plan = h.control.control(id).plan!;
+    const typed: string[] = [];
+    h.hooks.onInput = (data) => typed.push(data);
+
+    h.control.answerPlan(id, plan.id, plan.revision, { kind: 'approve', notes: [] });
+    h.sessions.event({ cardId: id, signal: 'prompt', prompt: 'One more thing first' });
+    await h.control.changedFiles(id);
+    await settle();
+
+    expect(typed).toEqual([]);
+    expect(h.control.control(id).plan).toMatchObject({ id: plan.id, status: 'pending', decidedAt: null });
+  });
+
   it('a file changed in two spans reports the span that counted it', async () => {
     const h = await rig();
     const id = await startCard(h);

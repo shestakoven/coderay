@@ -39,6 +39,7 @@ const proposeInput = {
 };
 export const proposeSchema = z.object(proposeInput);
 const reviewInput = { summary: z.string().max(2000), files: z.array(z.string()).max(500, 'At most 500 files.') };
+export const reviewSchema = z.object(reviewInput);
 const titleInput = { title: z.string().min(1).max(80) };
 
 const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });

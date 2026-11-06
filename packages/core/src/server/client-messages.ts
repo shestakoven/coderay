@@ -1,7 +1,7 @@
 import {
   AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME, MAX_NOTE, MAX_NOTES,
   MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type PlanAnswerInput, type LoginMethod, type Policy, type PromptAnswer,
-  type ReviewGraphFile, type ServerMessage, type WatchdogAnswer,
+  type ReviewAnswerInput, type ReviewGraphFile, type ServerMessage, type WatchdogAnswer,
 } from '@ide/protocol';
 import { isAccountId } from '../accounts/account-store';
 import { parseLaunchSettings } from '../board/launch-settings';
@@ -14,6 +14,15 @@ const MAX_TITLE_LENGTH = 200;
 const isLevel = (value: unknown): value is McpLevel => value === 'ide' || value === 'project';
 
 const UNREADABLE_ANSWER = `That answer could not be read: at most ${MAX_NOTES} notes, each up to ${MAX_NOTE} characters.`;
+const UNREADABLE_REQUEST = 'That request could not be read.';
+
+// Each of these answers with a result of its own, under its request id, so the client waiting on it hears back.
+const UNPARSED: Record<string, (requestId: string) => ServerMessage> = {
+  'board.plan.answer': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_ANSWER }),
+  'board.review.answer': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_ANSWER }),
+  'board.review.refresh': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_REQUEST }),
+  'board.review.diff': (requestId) => ({ type: 'board.review.result', requestId, error: `Could not read the diff: ${UNREADABLE_REQUEST}` }),
+};
 
 /** The reply to a request that did not parse when its type answers with a result of its own; null for the generic error. */
 export function unparsedResult(raw: string): ServerMessage | null {
@@ -23,8 +32,8 @@ export function unparsedResult(raw: string): ServerMessage | null {
   } catch {
     return null;
   }
-  if (!isRecord(value) || value.type !== 'board.plan.answer' || typeof value.requestId !== 'string') return null;
-  return { type: 'board.control.result', requestId: value.requestId, error: UNREADABLE_ANSWER };
+  if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(UNPARSED, value.type) || typeof value.requestId !== 'string') return null;
+  return UNPARSED[value.type]!(value.requestId);
 }
 
 export function parseClientMessage(raw: string): ClientMessage | null {
@@ -38,7 +47,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const {
     type, text, requestId, answer, level, name, entry, previousName, entryHash, fileHashes, policy, hashes, planId, version, promptId, eventId, path, before,
     after, revertId, changeIds, stepKey, confirm, id, ids, modelChoice, effort, cols, rows, kind, data, images, title, parent, url, code, paths, side, message, key, files,
-    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings, revision,
+    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings, revision, reviewId,
   } = value;
   switch (type) {
     case 'chat.send':
@@ -205,6 +214,14 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const parsed = parseBoardPlanAnswer(answer);
       return isBoardId(cardId) && isBoardId(planId) && isSize(revision) && parsed ? { type, requestId, cardId, planId, revision, answer: parsed } : null;
     }
+    case 'board.review.answer': {
+      const parsed = parseBoardReviewAnswer(answer);
+      return isBoardId(cardId) && isBoardId(reviewId) && parsed ? { type, requestId, cardId, reviewId, answer: parsed } : null;
+    }
+    case 'board.review.refresh':
+      return isBoardId(cardId) ? { type, requestId, cardId } : null;
+    case 'board.review.diff':
+      return isBoardId(cardId) && isProjectPath(path) ? { type, requestId, cardId, path } : null;
     case 'launch.settings.save': {
       const parsed = parseLaunchSettings(settings);
       return isLevel(level) && typeof parsed !== 'string' ? { type, requestId, level, settings: parsed } : null;
@@ -293,6 +310,15 @@ function parseBoardPlanAnswer(value: unknown): PlanAnswerInput | null {
   return parsed.every((note) => note !== null) ? { kind: value.kind, notes: parsed } : null;
 }
 
+function parseBoardReviewAnswer(value: unknown): ReviewAnswerInput | null {
+  if (!isRecord(value)) return null;
+  if (value.kind === 'accept') return { kind: 'accept' };
+  if (value.kind === 'ask-why') return isProjectPath(value.path) ? { kind: 'ask-why', path: value.path } : null;
+  const { notes } = value;
+  if (value.kind !== 'send-back' || !Array.isArray(notes) || notes.length > MAX_NOTES) return null;
+  return notes.every((note: unknown) => isBoundedString(note, MAX_NOTE)) ? { kind: 'send-back', notes: notes as string[] } : null;
+}
+
 function parsePlanAnswer(value: unknown): PlanAnswer | null {
   if (!isRecord(value)) return null;
   if (value.kind === 'approve' || value.kind === 'accept') return { kind: value.kind };
@@ -324,6 +350,9 @@ const isBoundedString = (value: unknown, max: number): value is string => typeof
 const isTerminalId = (value: unknown): value is string => typeof value === 'string' && TERMINAL_ID.test(value);
 
 const isBoardId = (value: unknown): value is string => isBoundedString(value, MAX_ID_LENGTH);
+
+// A review names its files from the project root; a step out of it is never one of them.
+const isProjectPath = (value: unknown): value is string => isBoundedString(value, MAX_PATH_LENGTH) && !value.split(/[\\/]/).includes('..');
 
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
