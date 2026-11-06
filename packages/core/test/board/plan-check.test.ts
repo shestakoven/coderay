@@ -239,6 +239,21 @@ describe('plan-check', () => {
     expect(links).toEqual([{ from: 'src/a.ts', to: 'src/c.ts', source: 'agent' }]);
   });
 
+  it('checks 40 missing parts against a 50k index within 500 ms', () => {
+    const indexed = new Set(Array.from({ length: 50_000 }, (_, i) => `${i.toString(36).padStart(8, 'k')}/${(i * 7).toString(36).padStart(8, 'm')}/${(i * 13).toString(36).padStart(8, 'n')}/p.md`));
+    const twins = Array.from({ length: 40 }, (_, k) => `packages/core/src/policy/handler${k}.ts`);
+    for (const twin of twins) indexed.add(twin);
+    const parts = twins.map((_, k) => ({ path: `packages/core/src/gate/handler${k}.ts`, role: 'edit', kind: 'change' as const }));
+
+    const started = performance.now();
+    const checked = checkPlan(input(tempDir('plan-check-'), { indexed, parts })).parts;
+    const elapsed = performance.now() - started;
+
+    expect(checked.map((part) => part.kind)).toEqual(twins.map(() => 'missing'));
+    expect(checked.map((part) => part.closest)).toEqual(twins);
+    expect(elapsed).toBeLessThan(500);
+  });
+
   it('marks every link a claim before the index is ready', () => {
     const onDisk = set('src/a.ts', 'src/b.ts', 'src/c.ts');
     const { parts, links } = checkPlan(input(tempDir('plan-check-'), {
@@ -275,6 +290,15 @@ describe('normalizePlanPath', () => {
     expect(normalizePlanPath(join(top, 'src/a.ts'), root, outside)).toBe('src/a.ts');
     expect(normalizePlanPath(join(elsewhere, 'x.ts'), root, outside)).toBeNull();
   });
+
+  it('a relative path does not resolve against the repository top above a monorepo root', async () => {
+    const repo = await makeRepo({ 'app/x.ts': 'x' });
+    const root = join(repo, 'app');
+    const workdir: Workdir = { top: repo, relation: 'root' };
+
+    expect(normalizePlanPath('x.ts', root, workdir)).toBe('x.ts');
+    expect(normalizePlanPath(`../${basename(repo)}/app/x.ts`, root, workdir)).toBeNull();
+  });
 });
 
 describe('closestPath', () => {
@@ -290,6 +314,21 @@ describe('closestPath', () => {
 
     expect(closestPath(path, candidates)).toBe('src/gate/util.ts');
     expect(closestPath(path, [...candidates].reverse())).toBe('src/gate/util.ts');
+  });
+
+  it('closestPath ranks the same basename and shared directories by the smaller edit distance, however far', () => {
+    const gate = 'packages/core/src/gate/policy.ts';
+    const near = ['apps/web/src/policy/policy.ts', 'packages/core/src/policy/policy.ts'];
+    expect(closestPath(gate, near)).toBe('packages/core/src/policy/policy.ts');
+    expect(closestPath(gate, [...near].reverse())).toBe('packages/core/src/policy/policy.ts');
+
+    const index = ['apps/web/index.ts', 'packages/core/src/gates/index.ts'];
+    expect(closestPath('packages/core/src/gate/index.ts', index)).toBe('packages/core/src/gates/index.ts');
+    expect(closestPath('packages/core/src/gate/index.ts', [...index].reverse())).toBe('packages/core/src/gates/index.ts');
+
+    const far = ['apps/web/lib/policy.ts', 'packages/web/src/lib/x/policy.ts'];
+    expect(closestPath(gate, far)).toBe('packages/web/src/lib/x/policy.ts');
+    expect(closestPath(gate, [...far].reverse())).toBe('packages/web/src/lib/x/policy.ts');
   });
 
   it('closestPath accepts a distance up to a third of the path, at most 8', () => {
