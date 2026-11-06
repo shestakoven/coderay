@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CardPlanView } from '@ide/protocol';
@@ -64,5 +64,31 @@ describe('CardControlStore', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ version: 1, cards: { c2: { plans: [{ id: 'p2' }] } } });
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readdirSync(dirname(path))).toEqual(['board-control.json']);
+  });
+
+  it('replaces the file instead of rewriting it', () => {
+    const { path, store } = setup();
+    store.write('c1', record({ plans: [plan('p1')] }));
+    const before = readFileSync(path, 'utf8');
+    const kept = join(dirname(path), 'kept.json');
+    linkSync(path, kept);
+
+    store.write('c2', record({ plans: [plan('p2')] }));
+
+    expect(readFileSync(kept, 'utf8')).toBe(before);
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).cards)).toEqual(['c1', 'c2']);
+  });
+
+  it('hands out and keeps copies', () => {
+    const { store } = setup();
+    const given = record({ plans: [plan('p1')] });
+    store.write('c1', given);
+    given.plans.length = 0;
+
+    const read = store.read('c1');
+    read.plans.length = 0;
+    store.all().c1!.plans.length = 0;
+
+    expect(store.read('c1').plans.map((p) => p.id)).toEqual(['p1']);
   });
 });

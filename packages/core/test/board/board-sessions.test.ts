@@ -1155,12 +1155,12 @@ describe('BoardSessions', () => {
       const id = await startCard(h, 'claude');
       const pty = h.ptys[0]!;
 
-      h.sessions.typeMessage(id, 'a\x1b[201~b\x07c\r\nd\te\x00');
+      h.sessions.typeMessage(id, 'a\x1b[201~b\x07c\r\nd\te\x00\x7f\x85\x9b');
       await vi.advanceTimersByTimeAsync(30);
       const cleaned = `${PASTE('a[201~bc\nd\te')}\r`;
       expect(written(pty)).toBe(cleaned);
 
-      h.sessions.typeMessage(id, 'a'.repeat(MAX_TYPED));
+      h.sessions.typeMessage(id, `${'a'.repeat(MAX_TYPED)}\x07\x07`);
       const error = thrown(() => h.sessions.typeMessage(id, 'a'.repeat(MAX_TYPED + 1)));
       await vi.advanceTimersByTimeAsync(100);
 
@@ -1188,6 +1188,44 @@ describe('BoardSessions', () => {
 
       expect(pty.writes).toHaveLength(before);
       expect(h.ptys).toHaveLength(1);
+    });
+
+    it('two answers sent together are pasted one after the other', async () => {
+      const h = setup();
+      const id = await startCard(h, 'claude');
+      const pty = h.ptys[0]!;
+
+      h.sessions.typeMessage(id, 'first');
+      h.sessions.typeMessage(id, 'second');
+      expect(written(pty)).toBe(PASTE('first'));
+      await vi.advanceTimersByTimeAsync(30);
+      expect(written(pty)).toBe(`${PASTE('first')}\r`);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(written(pty)).toBe(`${PASTE('first')}\r${PASTE('second')}`);
+      await vi.advanceTimersByTimeAsync(30);
+      expect(written(pty)).toBe(`${PASTE('first')}\r${PASTE('second')}\r`);
+    });
+
+    it('each typed message is matched by one hook prompt, whichever comes first', async () => {
+      const h = setup();
+      const id = await startCard(h, 'claude');
+      const typed: (boolean | undefined)[] = [];
+      h.sessions.onSignal((_cardId, event) => {
+        if (event.signal === 'prompt') typed.push(event.typed);
+      });
+
+      h.sessions.typeMessage(id, 'Why did you change src/a.ts? It was not in the approved plan.');
+      h.sessions.typeMessage(id, 'Why did you change src/b.ts? It was not in the approved plan.');
+      h.sessions.typeMessage(id, 'Plan approved,\twith  notes:\n1. src/a.ts: Keep it small');
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await send(h, id, 'prompt');
+      await send(h, id, 'prompt', { prompt: 'Why did you change src/b.ts?' });
+      await send(h, id, 'prompt', { prompt: 'Why did you change src/a.ts?' });
+      await send(h, id, 'prompt', { prompt: 'Why did you change src/a.ts?' });
+      await send(h, id, 'prompt', { prompt: 'Plan approved, with notes: 1. src/a.ts' });
+
+      expect(typed).toEqual([false, true, true, false, true]);
     });
 
     it('a claude hook prompt matching the typed text within 10 s is typed', async () => {
