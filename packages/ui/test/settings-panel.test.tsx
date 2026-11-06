@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { McpLevel, McpServerState, McpServerView, Policy, SettingsView } from '@ide/protocol';
+import type { BoardClientMessage, LaunchSettingsView, McpLevel, McpServerState, McpServerView, Policy, SettingsView } from '@ide/protocol';
 import { SettingsPanel } from '../src/settings/SettingsPanel';
 import { CATEGORIES, blocksOf, type CategoryId } from '../src/settings/categories';
 
@@ -235,6 +235,22 @@ describe('Settings workspace', () => {
   it.each(RAIL.map((category) => category.id))('shows only the settings of the %s category', (id) => {
     // The fixture's core runs Claude alone, so the accounts blocks of Codex and opencode stay hidden.
     expect(settingTitles(parse(render(claude, claudeSession, id)))).toEqual(blocksOf(id).filter((block) => block.id !== 'accounts-codex' && block.id !== 'accounts-opencode').map((block) => block.title));
+  });
+
+  it('shows the Sessions page only when the page has the launch settings and a way to save them', () => {
+    const launch: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
+    const page = (props: { launch?: LaunchSettingsView; sendBoard?: (message: BoardClientMessage) => void }): Element => parse(renderToStaticMarkup(
+      <SettingsPanel settings={claude} lastResult={null} providers={{}} loadProviders={() => undefined} sessionServers={[]} send={() => true} onClose={() => undefined} initialCategory="sessions" {...props} />,
+    ));
+    const label = CATEGORIES.find((category) => category.id === 'sessions')!.label;
+    const rail = (root: Element) => tabs(root).map((tab) => textOf(tab));
+
+    const shown = page({ launch, sendBoard: () => undefined });
+    expect([
+      rail(shown).length, rail(shown).filter((text) => text.includes(label)).length, tabs(shown).filter((tab) => tab.attrs['aria-selected'] === 'true').map(textOf).map((text) => text.includes(label)),
+      settingTitles(shown), all(shown, (element) => element.tag === 'select').map((select) => select.attrs['aria-label']),
+    ]).toEqual([7, 1, [true], blocksOf('sessions').map((block) => block.title), ['CodeRay permission mode', 'Project permission mode', 'Claude account for this project']]);
+    expect([{ launch }, { sendBoard: () => undefined }, {}].map((props) => rail(page(props)).filter((text) => text.includes(label)).length)).toEqual([0, 0, 0]);
   });
 
   const modeGroup = (root: Element): Element[] => {

@@ -71,14 +71,15 @@ function mountBlock(ide: LaunchSettings, project: LaunchSettings) {
     return sent;
   };
 
-  return { send, optionTexts, selectedText, choose };
+  return { send, optionTexts, selectedText, choose, text: () => textOf(screen.tree) };
 }
 
 describe('SessionsBlock', () => {
   it("saves the project's permission mode", () => {
-    const { send, optionTexts, selectedText, choose } = mountBlock({}, { defaultAccounts: { claude: 'acc-work' } });
+    const { send, optionTexts, selectedText, choose, text } = mountBlock({}, { defaultAccounts: { claude: 'acc-work' } });
 
     expect(send).not.toHaveBeenCalled();
+    expect(text()).toMatch(/running sessions/i);
     expect([optionTexts(CODERAY), optionTexts(PROJECT).sort(), selectedText(CODERAY), selectedText(PROJECT)]).toEqual([
       [CLI, EDITS, ALL], [ALL, CLI, EDITS, SAME].sort(), CLI, SAME,
     ]);
