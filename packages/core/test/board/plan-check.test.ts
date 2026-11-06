@@ -169,13 +169,29 @@ describe('plan-check', () => {
         { from: join(root, 'src/a.ts'), to: 'src/b.ts' },
         { from: 'src/a.ts', to: join(root, 'src/a.ts') },
         { from: 'src/c.ts', to: 'src/c.ts' },
+        { from: join(root, 'src/b.ts'), to: join(root, 'src/c.ts') },
       ],
     }));
 
     expect(links).toEqual([
       { from: 'src/a.ts', to: 'src/b.ts', source: 'agent' },
       { from: 'src/c.ts', to: 'src/b.ts', source: 'agent' },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'agent' },
     ]);
+  });
+
+  it('a link to a missing part stays a claim', () => {
+    const { links } = checkPlan(input(tempDir('plan-check-'), {
+      indexed: set('src/a.ts'),
+      edges: [edge('src/a.ts', 'src/m.ts')],
+      parts: [
+        { path: 'src/a.ts', role: 'edit', kind: 'change' },
+        { path: 'src/m.ts', role: 'edit', kind: 'change' },
+      ],
+      links: [{ from: 'src/a.ts', to: 'src/m.ts' }],
+    }));
+
+    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/m.ts', source: 'agent' }]);
   });
 
   it('a ../ path that escapes both the root and the worktree is missing without a closest', () => {

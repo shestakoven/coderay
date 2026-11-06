@@ -46,10 +46,11 @@ describe('workdir', () => {
     const root = tempDir('no-git-');
     mkdirSync(join(root, 'src'));
     expect(await workdirOf(root, join(root, 'src'))).toEqual({ top: root, relation: 'gitless' });
+    expect(await workdirOf(root, tempDir('no-git-elsewhere-'))).toBeNull();
   });
 
   it('a git failure other than not a git repository gives null', async () => {
-    const root = await makeRepo({ 'a.ts': 'a' });
+    const root = tempDir('no-git-');
     const sub = join(root, 'sub');
     mkdirSync(sub);
     const broken = () => Promise.reject(new GitError('fatal: detected dubious ownership in repository', 128));
@@ -64,6 +65,7 @@ describe('workdir', () => {
     const root = join(repo, 'app');
     const workdir = await workdirOf(root, join(root, 'src'));
     expect(workdir).toEqual({ top: repo, relation: 'root' });
+    expect(worktreeOutside(workdir!, root)).toBe(false);
 
     expect(toRootRelative(workdir!, root, 'app/src/a.ts')).toBe('src/a.ts');
     expect(toRootRelative(workdir!, root, 'lib/x.ts')).toBeNull();
