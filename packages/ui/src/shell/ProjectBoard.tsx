@@ -1,0 +1,496 @@
+import { ReactFlowProvider } from '@xyflow/react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type {
+  BackgroundAiChoice, BoardClientMessage, BoardView, CardView, ClientMessage, EngineStatus, GitStatus, HubProject, LaunchSettingsView, LimitWindow,
+  MapSnapshot, McpServerState, ModelInfo, PermissionChoice, SettingsView,
+} from '@ide/protocol';
+import { BoardScreen } from '../board/BoardScreen';
+import { loadLastPick, NewSessionDialog, saveLastPick, type SessionPick } from '../board/NewSessionDialog';
+import { SessionView } from '../board/SessionView';
+import { C4View } from '../c4/C4View';
+import { storage } from '../layout/dom';
+import { connect, fitsFrame, type Connection, type ConnectionStatus } from '../net/socket';
+import { Onboarding } from '../onboarding/Onboarding';
+import { OverviewPending, OverviewView } from '../overview/OverviewView';
+import { IDLE, type ProjectStatus } from '../project/project-status';
+import type { ProviderList } from '../settings/accounts';
+import type { CategoryId } from '../settings/categories';
+import { SettingsPanel, type SettingsResult } from '../settings/SettingsPanel';
+import { TerminalHub, type TerminalTab } from '../terminal/terminal-hub';
+import './shell.css';
+
+export interface ProjectBoardProps {
+  project: HubProject;
+  token: string;
+  // Where the project core listens; the page's own address when it is the core serving this page.
+  url?: string;
+  active: boolean;
+  // Bumped by the sidebar's gear; only the shown project opens its settings.
+  settingsRequest: number;
+  onBadge: (id: string, count: number) => void;
+  /** The titles of the cards in `working` or `needs-you`, each time that set changes. */
+  onBusy: (id: string, titles: string[]) => void;
+  onStatus: (id: string, status: ProjectStatus) => void;
+  /** Settings items waiting for a review (unapproved servers, external edits). */
+  onReview: (id: string, count: number) => void;
+  onLimits: (id: string, limits: LimitWindow[]) => void;
+}
+
+type ProjectViewMode = 'board' | 'overview' | 'c4';
+type BoardError = { requestId: string | null; message: string };
+
+const VIEW_LABELS: Record<ProjectViewMode, string> = { board: 'Board', overview: 'Overview', c4: 'C4' };
+const PERMISSION_LABELS: Record<PermissionChoice, string> = { cli: 'Permissions: CLI settings', edits: 'Permissions: accept edits', all: 'Permissions: skip all' };
+// Until a terminal has been fitted, a new session starts at about the size of a board session on a laptop screen.
+const START_SIZE = { cols: 120, rows: 32 };
+const NOTICE_MS = 10_000;
+const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
+
+const cardsOf = (board: BoardView | null): CardView[] =>
+  board ? board.columns.flatMap((column) => column.cardIds.flatMap((id) => (board.cards[id] ? [board.cards[id]] : []))) : [];
+
+function statusFrom(connection: ConnectionStatus, cards: CardView[]): ProjectStatus {
+  if (connection === 'closed') return { kind: 'error', line: 'The CodeRay core is not reachable' };
+  const needs = cards.filter((card) => card.status === 'needs-you');
+  if (needs.length > 0) return { kind: 'attention', line: needs.length === 1 ? needs[0]!.title : `${needs.length} sessions need you` };
+  const working = cards.filter((card) => card.status === 'working');
+  if (working.length > 0) return { kind: 'working', line: working.length === 1 ? working[0]!.title : `${working.length} sessions working` };
+  return IDLE;
+}
+
+const BranchIcon = () => (
+  <svg className="sico small" viewBox="0 0 16 16" aria-hidden="true">
+    <circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4" />
+  </svg>
+);
+
+export function ProjectBoard({ project, token, url, active, settingsRequest, onBadge, onBusy, onStatus, onReview, onLimits }: ProjectBoardProps) {
+  const [connection, setConnection] = useState<ConnectionStatus>('connecting');
+  const [board, setBoard] = useState<BoardView | null>(null);
+  const [launch, setLaunch] = useState<LaunchSettingsView | null>(null);
+  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [engines, setEngines] = useState<EngineStatus[]>([]);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerState[]>([]);
+  const [limits, setLimits] = useState<LimitWindow[]>([]);
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  // The first-run screen trusts only a snapshot read while this project is shown: another project's window may have answered it.
+  const [settingsFresh, setSettingsFresh] = useState(false);
+  const [answered, setAnswered] = useState(false);
+  const [settingsResult, setSettingsResult] = useState<SettingsResult | null>(null);
+  const [providers, setProviders] = useState<Record<string, ProviderList>>({});
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<CategoryId | undefined>(undefined);
+  const [tabs, setTabs] = useState<TerminalTab[]>([]);
+  const [view, setView] = useState<ProjectViewMode>('board');
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [newIn, setNewIn] = useState<string | null>(null);
+  const [error, setError] = useState<BoardError | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const link = useRef<Connection | null>(null);
+  const sendRef = useRef<(message: ClientMessage) => boolean>(() => false);
+  const hub = useMemo(() => new TerminalHub((message) => sendRef.current(message), setTabs), []);
+  useEffect(() => () => hub.dispose(), [hub]);
+  const size = useRef(START_SIZE);
+  // Sessions this window asked for: the card each one starts opens.
+  const starts = useRef(new Set<string>());
+  const live = useRef({ active, openId });
+  live.current = { active, openId };
+  const boardRef = useRef<HTMLDivElement>(null);
+  const focusCard = useRef<string | null>(null);
+
+  const showError = useCallback((next: BoardError) => {
+    setError(next);
+    const mine = next.requestId !== null && starts.current.has(next.requestId);
+    if (next.requestId !== null) starts.current.delete(next.requestId);
+    // A resume's failure belongs to the open session's stopped bar; the rest show over the board.
+    if (mine || next.requestId === null || live.current.openId === null) setNotice(next.message);
+  }, []);
+
+  useEffect(() => {
+    const current = connect(token, (message) => {
+      switch (message.type) {
+        case 'board.snapshot':
+          setBoard(message.board);
+          break;
+        case 'launch.settings':
+          setLaunch(message.view);
+          break;
+        case 'board.session.started':
+          if (starts.current.delete(message.requestId)) {
+            setOpenId(message.cardId);
+            setView('board');
+          }
+          break;
+        case 'board.error':
+          showError({ requestId: message.requestId, message: message.message });
+          break;
+        case 'map.snapshot':
+          setSnapshot(message.snapshot);
+          break;
+        case 'git.snapshot':
+          setGitStatus(message.status);
+          break;
+        case 'session.snapshot':
+          setMcpServers(message.state.mcpServers);
+          setLimits(message.state.usage.limits ?? []);
+          break;
+        case 'session.patch':
+          if (message.patch.mcpServers) setMcpServers(message.patch.mcpServers);
+          if (message.patch.usage) setLimits(message.patch.usage.limits ?? []);
+          break;
+        case 'settings.snapshot':
+          setSettings(message.settings);
+          setSettingsFresh(live.current.active);
+          if (message.settings.backgroundAi.onboarded) setAnswered(false);
+          break;
+        case 'settings.result':
+          setSettingsResult({ requestId: message.requestId, error: message.error });
+          break;
+        case 'settings.providers': {
+          const { id, providers: list, loginCommand, error: failure } = message;
+          setProviders((lists) => ({ ...lists, [id]: { loading: false, providers: list, loginCommand, error: failure } }));
+          break;
+        }
+        case 'models.snapshot':
+          setModels(message.models);
+          break;
+        case 'engines.snapshot':
+          setEngines(message.engines);
+          break;
+        case 'terminal.snapshot':
+          hub.restore(message.terminals);
+          break;
+        case 'terminal.opened':
+          hub.opened(message.terminal);
+          break;
+        case 'terminal.output':
+          hub.output(message.id, message.data);
+          break;
+        case 'terminal.exit':
+          hub.exited(message.id, message.code);
+          break;
+        case 'terminal.closed':
+          hub.closed(message.id);
+          break;
+      }
+    }, (next) => {
+      setConnection(next);
+      if (next !== 'open') setSettingsFresh(false);
+      if (next === 'open') link.current?.send({ type: 'models.list' });
+    }, url);
+    link.current = current;
+    return () => current.close();
+  }, [token, url, hub, showError]);
+
+  // The last size a terminal was fitted to is the size the next new session starts at.
+  const transmit = (message: ClientMessage): boolean => {
+    if (message.type === 'terminal.resize') size.current = { cols: message.cols, rows: message.rows };
+    return link.current?.send(message) ?? false;
+  };
+  sendRef.current = transmit;
+  const send = (message: ClientMessage): boolean => {
+    if (!fitsFrame(message)) {
+      setNotice('This change is too large to send: the limit is 64 KiB.');
+      return false;
+    }
+    if (transmit(message)) return true;
+    setNotice('Not connected to the CodeRay core. It reconnects on its own; try again in a moment.');
+    return false;
+  };
+  const sendBoard = (message: BoardClientMessage): void => {
+    send(message);
+  };
+
+  // Settings, as the classic view keeps them.
+  const loadProviders = (id: string): void => {
+    const sent = send({ type: 'account.providers', requestId: crypto.randomUUID(), id });
+    setProviders((lists) => ({
+      ...lists,
+      [id]: { providers: [], loginCommand: '', ...lists[id], loading: sent, error: sent ? null : 'Not connected to the core. Check the connection and try again.' },
+    }));
+  };
+  const openSettings = (category?: CategoryId): void => {
+    send({ type: 'settings.get' });
+    setSettingsCategory(category);
+    setSettingsOpen(true);
+  };
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
+  useEffect(() => {
+    if (!active) {
+      setSettingsFresh(false);
+      return;
+    }
+    sendRef.current({ type: 'settings.get' });
+  }, [active]);
+  const lastSettingsRequest = useRef(settingsRequest);
+  useEffect(() => {
+    if (settingsRequest === lastSettingsRequest.current) return;
+    lastSettingsRequest.current = settingsRequest;
+    if (live.current.active) openSettingsRef.current();
+  }, [settingsRequest]);
+  const onboarding = active && settingsFresh && !answered && !settingsOpen && settings?.backgroundAi.onboarded === false;
+  const finishOnboarding = (choice: BackgroundAiChoice | null): void => {
+    if (!send({ type: 'background-ai.onboarded', requestId: crypto.randomUUID(), onboarded: true })) return;
+    if (choice) send({ type: 'background-ai.save', requestId: crypto.randomUUID(), choice });
+    setAnswered(true);
+  };
+  const toReview = (settings?.servers.filter((server) => server.status === 'unapproved').length ?? 0)
+    + (settings?.externalEdits.ideServers || settings?.externalEdits.trust ? 1 : 0)
+    + (settings?.policy.externalEdits.ide || settings?.policy.externalEdits.project ? 1 : 0);
+  useEffect(() => {
+    onReview(project.id, toReview);
+  }, [onReview, project.id, toReview]);
+  useEffect(() => {
+    onLimits(project.id, limits);
+  }, [onLimits, project.id, limits]);
+
+  // What the sidebar and the app hear about this project.
+  const cards = useMemo(() => cardsOf(board), [board]);
+  const needsYou = cards.filter((card) => card.status === 'needs-you').length;
+  useEffect(() => {
+    onBadge(project.id, needsYou);
+  }, [onBadge, project.id, needsYou]);
+  const busy = cards.filter((card) => card.status === 'working' || card.status === 'needs-you');
+  const busyKey = busy.map((card) => `${card.id}\u0000${card.title}`).join('\u0001');
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  useEffect(() => {
+    onBusy(project.id, busyRef.current.map((card) => card.title));
+  }, [onBusy, project.id, busyKey]);
+  const status = statusFrom(connection, cards);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  useEffect(() => {
+    onStatus(project.id, statusRef.current);
+  }, [onStatus, project.id, status.kind, status.line]);
+
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  // Sessions.
+  const openCard = openId !== null ? (board?.cards[openId] ?? null) : null;
+  const shownOnce = useRef<string | null>(null);
+  useEffect(() => {
+    if (openCard) shownOnce.current = openCard.id;
+    // A card deleted while it is open closes the view; a card the core has started but not yet listed keeps waiting for it.
+    else if (openId !== null && shownOnce.current === openId) {
+      shownOnce.current = null;
+      setOpenId(null);
+    }
+  }, [openCard, openId]);
+  const start = (columnId: string, pick: SessionPick): void => {
+    const requestId = crypto.randomUUID();
+    starts.current.add(requestId);
+    if (!send({ type: 'board.session.new', requestId, columnId, engine: pick.engine, accountId: pick.accountId, model: pick.model, ...size.current })) {
+      starts.current.delete(requestId);
+    }
+  };
+  const columnOf = (cardId: string): string | null => board?.columns.find((column) => column.cardIds.includes(cardId))?.id ?? null;
+  const back = useCallback(() => {
+    focusCard.current = live.current.openId;
+    setOpenId(null);
+  }, []);
+  useLayoutEffect(() => {
+    if (openId !== null || focusCard.current === null) return;
+    const id = focusCard.current;
+    focusCard.current = null;
+    boardRef.current?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.focus();
+  }, [openId]);
+
+  const accountLabel = useCallback((card: CardView): string | null => {
+    if (card.engine === 'shell') return null;
+    if (card.accountId === null) return 'System';
+    const account = settings?.accounts.engines.find((entry) => entry.engine === card.engine)?.accounts.find((entry) => entry.id === card.accountId);
+    return account?.email ?? null;
+  }, [settings]);
+
+  // Esc goes back to the board, except inside the terminal, where it belongs to the agent (it interrupts claude).
+  useEffect(() => {
+    if (!active || !openCard || settingsOpen || newIn !== null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if ((event.target as HTMLElement | null)?.closest?.('.xterm, [role="dialog"], [role="menu"]')) return;
+      event.preventDefault();
+      back();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, openCard, settingsOpen, newIn, back]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!live.current.active || !(event.metaKey || event.ctrlKey) || event.key !== ',') return;
+      event.preventDefault();
+      openSettingsRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Views.
+  const c4 = snapshot?.c4 && snapshot.c4.containers.length > 0 ? snapshot.c4 : null;
+  const views: ProjectViewMode[] = ['board', ...(snapshot?.overview !== undefined ? ['overview' as const] : []), ...(c4 ? ['c4' as const] : [])];
+  const shownView: ProjectViewMode = views.includes(view) ? view : 'board';
+  const branch = gitStatus?.repo ? (gitStatus.branch ?? (gitStatus.sha ? gitStatus.sha.slice(0, 7) : null)) : null;
+  const name = snapshot?.projectName ?? project.name;
+  const sessionShown = openCard !== null && shownView === 'board';
+
+  return (
+    <div className={`pboard${active ? '' : ' away'}`} inert={!active}>
+      <div className="pboard-body" inert={onboarding}>
+        {!sessionShown && (
+          <header className={shownView === 'board' ? 'pb-head on-board' : 'pb-head'}>
+            <div className="pb-title">
+              <h1 className="pb-name" title={project.root}>{name}</h1>
+              {branch && (
+                <span className="pb-branch" title={gitStatus?.detached ? `Detached at ${branch}` : branch}>
+                  <BranchIcon />
+                  <span className="pb-mono">{branch}</span>
+                </span>
+              )}
+            </div>
+            {views.length > 1 && (
+              <div className="pb-views" role="tablist" aria-label="Project view">
+                {views.map((entry) => (
+                  <button
+                    key={entry}
+                    type="button"
+                    role="tab"
+                    className="pb-view"
+                    aria-selected={shownView === entry}
+                    tabIndex={shownView === entry ? 0 : -1}
+                    onClick={() => setView(entry)}
+                    onKeyDown={(event) => {
+                      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+                      if (step === 0) return;
+                      event.preventDefault();
+                      const next = views[(views.indexOf(entry) + step + views.length) % views.length]!;
+                      setView(next);
+                      (event.currentTarget.parentElement?.children[views.indexOf(next)] as HTMLElement | undefined)?.focus();
+                    }}
+                  >
+                    {VIEW_LABELS[entry]}
+                  </button>
+                ))}
+              </div>
+            )}
+            {connection !== 'open' && (
+              <span className={`pb-conn ${connection}`} role="status">
+                <span className="pb-conn-dot" aria-hidden="true" />
+                {connection === 'closed' ? 'Core not reachable · reconnecting' : 'Connecting…'}
+              </span>
+            )}
+          </header>
+        )}
+        <div className="pb-main">
+          <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown}>
+            {board ? (
+              <BoardScreen board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} accountLabel={accountLabel} />
+            ) : (
+              <div className="pb-wait" aria-busy="true">
+                <div className="pb-wait-cols" aria-hidden="true">
+                  {[0, 1, 2, 3].map((index) => <div key={index} className="pb-wait-col" />)}
+                </div>
+                <p className="pb-wait-line">{connection === 'closed' ? 'The CodeRay core is not reachable. It reconnects on its own.' : 'Loading the board…'}</p>
+              </div>
+            )}
+          </div>
+          {sessionShown && openCard && (
+            <div className="pb-pane pb-session">
+              <SessionView
+                key={openCard.id}
+                card={openCard}
+                hub={hub}
+                visible={active}
+                send={sendBoard}
+                onBack={back}
+                permissionLabel={PERMISSION_LABELS[openCard.permission]}
+                tab={tabs.find((entry) => entry.id === openCard.id) ?? null}
+                onStartAgain={columnOf(openCard.id) ? () => {
+                  const columnId = columnOf(openCard.id);
+                  if (columnId) start(columnId, { engine: openCard.engine, accountId: openCard.accountId, model: openCard.model });
+                } : undefined}
+                error={error}
+                models={models}
+              />
+            </div>
+          )}
+          {shownView === 'overview' && snapshot && (
+            <div className="pb-pane pb-scheme">
+              <ReactFlowProvider>
+                {snapshot.overview && snapshot.overview.groups.length > 0 ? (
+                  <OverviewView snapshot={snapshot} overview={snapshot.overview} onRebuild={() => send({ type: 'map.overview' })} />
+                ) : (
+                  <OverviewPending overview={snapshot.overview} backgroundAi={snapshot.status.backgroundAi} onRebuild={() => send({ type: 'map.overview' })} onOpenSettings={() => openSettings('background')} />
+                )}
+              </ReactFlowProvider>
+            </div>
+          )}
+          {shownView === 'c4' && snapshot && c4 && (
+            <div className="pb-pane pb-scheme">
+              <ReactFlowProvider>
+                <C4View snapshot={snapshot} model={c4} />
+              </ReactFlowProvider>
+            </div>
+          )}
+          {notice !== null && (
+            <div className="pb-toast" role="alert">
+              <span className="pb-toast-dot" aria-hidden="true" />
+              <span className="pb-toast-text">{notice}</span>
+              <button type="button" className="pb-toast-x" aria-label="Dismiss" onClick={() => setNotice(null)}>
+                <svg className="sico small" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      {newIn !== null && (
+        <NewSessionDialog
+          columnId={newIn}
+          engines={engines}
+          accounts={settings?.accounts.engines ?? []}
+          models={models}
+          launch={launch ?? NO_LAUNCH}
+          last={loadLastPick(storage(), project.id)}
+          onStart={(pick) => {
+            saveLastPick(storage(), project.id, { engine: pick.engine, model: pick.model });
+            const columnId = newIn;
+            setNewIn(null);
+            start(columnId, pick);
+          }}
+          onCancel={() => setNewIn(null)}
+        />
+      )}
+      {settingsOpen && (
+        <SettingsPanel
+          settings={settings}
+          lastResult={settingsResult}
+          providers={providers}
+          loadProviders={loadProviders}
+          sessionServers={mcpServers}
+          send={send}
+          onClose={() => setSettingsOpen(false)}
+          initialCategory={settingsCategory}
+          projectName={name}
+        />
+      )}
+      {onboarding && settings && (
+        <Onboarding
+          view={settings.backgroundAi}
+          onUseFound={() => finishOnboarding({ mode: 'auto' })}
+          onChoose={() => {
+            finishOnboarding(null);
+            openSettings('background');
+          }}
+          onWithoutAi={() => finishOnboarding({ mode: 'off' })}
+          onSkip={() => finishOnboarding(null)}
+        />
+      )}
+    </div>
+  );
+}

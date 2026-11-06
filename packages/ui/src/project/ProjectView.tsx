@@ -438,7 +438,7 @@ export function ProjectView({ project, token, url, active, settingsRequest, onSt
   );
   const showRight = panels.right;
   const agentTab = terminalTabs.find((tab) => tab.kind === 'agent') ?? null;
-  const shellTabs = useMemo(() => terminalTabs.filter((tab) => tab.kind !== 'agent'), [terminalTabs]);
+  const shellTabs = useMemo(() => terminalTabs.filter((tab) => tab.kind !== 'agent' && tab.kind !== 'board'), [terminalTabs]);
   const agentView: AgentView = agentTab !== null || agentOpening ? 'terminal' : 'chat';
   const changeAgentView = (view: AgentView): void => {
     if (view === agentView) return;

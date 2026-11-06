@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { ClientMessage, ProjectInfo } from '@ide/protocol';
+import type { ClientMessage, HubProject, LimitWindow, ProjectInfo } from '@ide/protocol';
 import { Tooltips } from './layout/Tooltips';
 import { TopBar } from './layout/TopBar';
 import { playChime } from './plan/chime';
@@ -11,6 +11,8 @@ import { anchorOf, NewMenu, OverflowMenu, type MenuAnchor } from './project/Proj
 import { ProjectPalette } from './project/ProjectPalette';
 import { ProjectTabs } from './project/ProjectTabs';
 import { ProjectView } from './project/ProjectView';
+import { ProjectBoard } from './shell/ProjectBoard';
+import { ProjectSidebar } from './shell/ProjectSidebar';
 import { UpdateToast } from './desktop/UpdateToast';
 import { Notices } from './project/Notices';
 import { noticesReducer } from './project/notice-state';
@@ -24,10 +26,13 @@ import { initialStart, startReducer } from './project/start-state';
 const SETTLE_MS = 2500;
 type Dialog = 'open' | 'create' | 'clone' | null;
 type Menu = { kind: 'new'; anchor: MenuAnchor } | { kind: 'overflow'; anchor: MenuAnchor; ids: string[] } | null;
+// The screen before the session board, kept reachable for comparison only by opening the page with ?classic=1.
+const isClassic = (): boolean => new URLSearchParams(location.search).get('classic') === '1';
 
 export function App() {
   const token = useMemo(launchToken, []);
   const mac = useMemo(isMac, []);
+  const classic = useMemo(isClassic, []);
   const [projects, dispatchProjects] = useReducer(projectsReducer, initialProjects);
   const [notices, dispatchNotices] = useReducer(noticesReducer, []);
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
@@ -43,6 +48,10 @@ export function App() {
   const [settingsRequest, setSettingsRequest] = useState(0);
   const [branchSlot, setBranchSlot] = useState<HTMLElement | null>(null);
   const [badges, setBadges] = useState<Record<string, number>>({});
+  const [needsYou, setNeedsYou] = useState<Record<string, number>>({});
+  const [limits, setLimits] = useState<Record<string, LimitWindow[]>>({});
+  // The titles of each project's cards in working or needs-you, latest first asked for when the app quits.
+  const busy = useRef<Record<string, string[]>>({});
   const seen = useRef<Record<string, ProjectStatus>>({});
   const born = useRef<Record<string, number>>({});
   const live = useRef(projects);
@@ -161,6 +170,11 @@ export function App() {
     }
   }, [projects.projects, projects.activeId, notify]);
   const onBadge = useCallback((id: string, count: number) => setBadges((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
+  const onNeedsYou = useCallback((id: string, count: number) => setNeedsYou((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
+  const onLimits = useCallback((id: string, windows: LimitWindow[]) => setLimits((current) => (current[id] === windows ? current : { ...current, [id]: windows })), []);
+  const onBusy = useCallback((id: string, titles: string[]) => {
+    busy.current[id] = titles;
+  }, []);
 
   const activate = useCallback((id: string) => {
     if (live.current.activeId === id) return;
@@ -175,6 +189,7 @@ export function App() {
     const ids = new Set(projects.projects.map((project) => project.id));
     for (const id of Object.keys(seen.current)) if (!ids.has(id)) delete seen.current[id];
     for (const id of Object.keys(born.current)) if (!ids.has(id)) delete born.current[id];
+    for (const id of Object.keys(busy.current)) if (!ids.has(id)) delete busy.current[id];
   }, [projects.projects]);
 
   const closeProject = useCallback((id: string) => {
@@ -213,7 +228,7 @@ export function App() {
   }, [requestClose]);
 
   const openNewMenu = useCallback(() => {
-    const button = document.querySelector<HTMLElement>('.pbar-new');
+    const button = document.querySelector<HTMLElement>('.pbar-new, .side-new');
     if (button) setMenu({ kind: 'new', anchor: anchorOf(button) });
   }, []);
   useEffect(() => {
@@ -277,57 +292,8 @@ export function App() {
 
   const active = activeProject(projects);
   const closing = confirmClose ? projects.projects.find((project) => project.id === confirmClose) : undefined;
-  return (
-    <div className="app shell">
-      <TopBar
-        mac={mac}
-        branchSlot={setBranchSlot}
-        reviewCount={active ? (badges[active.id] ?? 0) : 0}
-        onSettings={() => setSettingsRequest((count) => count + 1)}
-        tabs={(
-          <ProjectTabs
-            projects={projects.projects}
-            labels={labels}
-            activeId={projects.activeId}
-            statusOf={statusOf}
-            mac={mac}
-            newOpen={menu?.kind === 'new'}
-            overflowOpen={menu?.kind === 'overflow'}
-            onActivate={activate}
-            onClose={requestClose}
-            onReorder={(ids) => {
-              dispatchProjects({ type: 'order', ids });
-              if (hub) control.current?.send({ type: 'hub.order', ids });
-            }}
-            onNew={(anchor) => setMenu((current) => (current?.kind === 'new' ? null : { kind: 'new', anchor: anchorOf(anchor) }))}
-            onOverflow={(anchor, ids) => setMenu((current) => (current?.kind === 'overflow' ? null : { kind: 'overflow', anchor: anchorOf(anchor), ids }))}
-          />
-        )}
-      />
-      <div className="views">
-        {projects.projects.map((project) => (project.state === 'running' && (project.port !== null || projects.mode === 'legacy')
-          ? (
-            <ProjectView
-              key={project.id}
-              project={project}
-              token={project.token ?? token}
-              url={project.port !== null ? `ws://127.0.0.1:${project.port}/ws` : undefined}
-              active={project.id === projects.activeId}
-              settingsRequest={settingsRequest}
-              onStatus={onStatus}
-              onBadge={onBadge}
-              branchSlot={branchSlot}
-            />
-          )
-          : project.id === projects.activeId && (
-            <ProjectNote
-              key={project.id}
-              project={project}
-              onRestart={() => control.current?.send({ type: 'hub.restart', requestId: crypto.randomUUID(), id: project.id })}
-              onClose={() => closeProject(project.id)}
-            />
-          )))}
-      </div>
+  const overlays = (
+    <>
       {menu?.kind === 'new' && (
         <NewMenu
           anchor={menu.anchor}
@@ -383,6 +349,106 @@ export function App() {
       <Notices notices={notices} projects={projects.projects} keyOf={keyOf} onOpen={(id) => { activate(id); dispatchNotices({ type: 'shown', projectId: id }); }} onDismiss={(id) => dispatchNotices({ type: 'dismiss', id })} />
       <UpdateToast />
       <Tooltips />
+    </>
+  );
+  const runs = (project: HubProject): boolean => project.state === 'running' && (project.port !== null || projects.mode === 'legacy');
+  const note = (project: HubProject) => (
+    <ProjectNote
+      key={project.id}
+      project={project}
+      onRestart={() => control.current?.send({ type: 'hub.restart', requestId: crypto.randomUUID(), id: project.id })}
+      onClose={() => closeProject(project.id)}
+    />
+  );
+  const reorder = (ids: string[]) => {
+    dispatchProjects({ type: 'order', ids });
+    if (hub) control.current?.send({ type: 'hub.order', ids });
+  };
+  if (classic) {
+    return (
+      <div className="app shell">
+        <TopBar
+          mac={mac}
+          branchSlot={setBranchSlot}
+          reviewCount={active ? (badges[active.id] ?? 0) : 0}
+          onSettings={() => setSettingsRequest((count) => count + 1)}
+          tabs={(
+            <ProjectTabs
+              projects={projects.projects}
+              labels={labels}
+              activeId={projects.activeId}
+              statusOf={statusOf}
+              mac={mac}
+              newOpen={menu?.kind === 'new'}
+              overflowOpen={menu?.kind === 'overflow'}
+              onActivate={activate}
+              onClose={requestClose}
+              onReorder={reorder}
+              onNew={(anchor) => setMenu((current) => (current?.kind === 'new' ? null : { kind: 'new', anchor: anchorOf(anchor) }))}
+              onOverflow={(anchor, ids) => setMenu((current) => (current?.kind === 'overflow' ? null : { kind: 'overflow', anchor: anchorOf(anchor), ids }))}
+            />
+          )}
+        />
+        <div className="views">
+          {projects.projects.map((project) => (runs(project)
+            ? (
+              <ProjectView
+                key={project.id}
+                project={project}
+                token={project.token ?? token}
+                url={project.port !== null ? `ws://127.0.0.1:${project.port}/ws` : undefined}
+                active={project.id === projects.activeId}
+                settingsRequest={settingsRequest}
+                onStatus={onStatus}
+                onBadge={onBadge}
+                branchSlot={branchSlot}
+              />
+            )
+            : project.id === projects.activeId && note(project)))}
+        </div>
+        {overlays}
+      </div>
+    );
+  }
+  return (
+    <div className="app frame">
+      <ProjectSidebar
+        projects={projects.projects}
+        labels={labels}
+        activeId={projects.activeId}
+        statusOf={statusOf}
+        badges={needsYou}
+        mac={mac}
+        newOpen={menu?.kind === 'new'}
+        settingsCount={active ? (badges[active.id] ?? 0) : 0}
+        limits={active ? limits[active.id] : undefined}
+        onActivate={activate}
+        onClose={requestClose}
+        onReorder={reorder}
+        onNew={(anchor) => setMenu((current) => (current?.kind === 'new' ? null : { kind: 'new', anchor: anchorOf(anchor) }))}
+        onSettings={() => setSettingsRequest((count) => count + 1)}
+        onSearch={() => { setMenu(null); setPalette(true); }}
+      />
+      <div className="frame-main">
+        {projects.projects.map((project) => (runs(project)
+          ? (
+            <ProjectBoard
+              key={project.id}
+              project={project}
+              token={project.token ?? token}
+              url={project.port !== null ? `ws://127.0.0.1:${project.port}/ws` : undefined}
+              active={project.id === projects.activeId}
+              settingsRequest={settingsRequest}
+              onBadge={onNeedsYou}
+              onBusy={onBusy}
+              onStatus={onStatus}
+              onReview={onBadge}
+              onLimits={onLimits}
+            />
+          )
+          : project.id === projects.activeId && note(project)))}
+      </div>
+      {overlays}
     </div>
   );
 }
