@@ -14,7 +14,7 @@ import { Onboarding } from '../onboarding/Onboarding';
 import { OverviewPending, OverviewView } from '../overview/OverviewView';
 import { IDLE, type ProjectStatus } from '../project/project-status';
 import { isMac } from '../project/shortcuts';
-import { freshMemory, showsToggle, type SchemeMemory, type SchemeResult } from '../scheme/SchemePane';
+import { freshMemory, showsToggle, type AskedQuestion, type SchemeMemory, type SchemeResult } from '../scheme/SchemePane';
 import type { ProviderList } from '../settings/accounts';
 import type { CategoryId } from '../settings/categories';
 import { PERMISSIONS } from '../settings/SessionsBlock';
@@ -50,6 +50,7 @@ const NOTICE_MS = 10_000;
 const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
 const NO_LIMITS: LimitWindow[] = [];
 const NO_NOTES: PlanNote[] = [];
+const NO_QUESTIONS: AskedQuestion[] = [];
 const CHECKING: BackgroundAiStatus = { state: 'checking' };
 // The answers the scheme pane waits on are looked up by request id; older ones are dropped past this many.
 const MAX_RESULTS = 100;
@@ -111,9 +112,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const [newIn, setNewIn] = useState<string | null>(null);
   const [error, setError] = useState<BoardError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // The scheme pane's state that outlives an open card: answers by request id, note drafts per plan revision, and each card's pane.
+  // The scheme pane's state that outlives an open card: answers by request id, note drafts per plan revision, questions per review, and each
+  // card's pane.
   const [results, setResults] = useState<ReadonlyMap<string, SchemeResult>>(() => new Map());
   const [drafts, setDrafts] = useState<Record<string, PlanNote[]>>({});
+  const [questions, setQuestions] = useState<Record<string, AskedQuestion[]>>({});
   const [schemes, setSchemes] = useState<Record<string, SchemeMemory>>({});
   const [schemeRequest, setSchemeRequest] = useState(0);
   const link = useRef<Connection | null>(null);
@@ -427,6 +430,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   schemeShown.current = sessionShown && showsToggle(openCard, snapshot);
   const plan = openCard?.control.plan ?? null;
   const draftKey = openCard && plan ? `${openCard.id}:${plan.id}:${plan.revision}` : null;
+  const review = openCard?.control.review ?? null;
+  const questionKey = openCard && review ? `${openCard.id}:${review.id}` : null;
   const tabbed = views.length > 1;
   const tabId = (entry: ProjectViewMode) => `${ids}-tab-${entry}`;
   const paneId = (entry: ProjectViewMode) => `${ids}-pane-${entry}`;
@@ -517,6 +522,10 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 drafts={draftKey ? (drafts[draftKey] ?? NO_NOTES) : NO_NOTES}
                 onDrafts={(notes) => {
                   if (draftKey) setDrafts((previous) => ({ ...previous, [draftKey]: notes }));
+                }}
+                questions={questionKey ? (questions[questionKey] ?? NO_QUESTIONS) : NO_QUESTIONS}
+                onQuestions={(asked) => {
+                  if (questionKey) setQuestions((previous) => ({ ...previous, [questionKey]: asked }));
                 }}
                 backgroundAi={snapshot?.status.backgroundAi ?? CHECKING}
                 onOpenSettings={() => openSettings('background')}

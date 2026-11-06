@@ -91,6 +91,11 @@ export const MAX_NOTE = 500;
 export const MAX_NOTES = 40;
 export const MAX_TYPED = 8000;
 
+/** What the core types for a review sent back: the UI keeps a note within what one answer can type. */
+export function sendBackText(notes: string[]): string {
+  return ['Changes sent back. Notes:', ...notes.map((note) => `- ${note}`), 'Fix these and show the review again.'].join('\n');
+}
+
 export type BoardControlClientMessage =
   | { type: 'board.plan.answer'; requestId: string; cardId: string; planId: string; revision: number; answer: PlanAnswerInput }
   | { type: 'board.review.answer'; requestId: string; cardId: string; reviewId: string; answer: ReviewAnswerInput }

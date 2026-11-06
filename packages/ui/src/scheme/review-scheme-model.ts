@@ -5,8 +5,8 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 /** Files git found no change in: they have no diff to open. */
 export const UNCHANGED: ReadonlySet<ReviewFileKind> = new Set(['not-changed', 'reported-unchanged']);
 
-/** The kinds worth a look before accepting, in the order they are listed and drawn. */
-const FLAGGED: ReviewFileKind[] = ['off-plan', 'not-changed', 'unreported', 'reported-unchanged'];
+/** The kinds worth a look before accepting. */
+const FLAGGED: ReadonlySet<ReviewFileKind> = new Set(['off-plan', 'not-changed', 'unreported', 'reported-unchanged']);
 
 const KIND_WORD: Partial<Record<ReviewFileKind, string>> = { 'as-planned': 'as planned', 'off-plan': 'not in the plan', unreported: 'not in your review' };
 
@@ -58,13 +58,9 @@ export function reviewCountLine(review: CardReviewView, total: number | null): s
   return `${plural(total ?? changed.length, 'file', 'files')}${lines} · ${tail}`;
 }
 
-const flagOrder = (file: ReviewFileView): number => FLAGGED.indexOf(file.kind);
-
-const flaggedOf = (files: ReviewFileView[]): ReviewFileView[] =>
-  files.filter((file) => flagOrder(file) !== -1).sort((a, b) => flagOrder(a) - flagOrder(b));
-
+/** The flagged files in the core's order. */
 export function worthALook(review: CardReviewView): { file: ReviewFileView; text: string }[] {
-  return flaggedOf(review.files).map((file) => ({ file, text: WORTH[file.kind]! }));
+  return review.files.filter((file) => FLAGGED.has(file.kind)).map((file) => ({ file, text: WORTH[file.kind]! }));
 }
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'e2e']);
@@ -80,18 +76,23 @@ const plain = (file: ReviewFileView): boolean => file.kind === 'as-planned' || f
 // Fewer plain test files than this stay parts of their own.
 const TESTS_FROM = 3;
 
-/** The parts of the scheme: flagged files first, then the rest in the review's order; plain test files as one group; past the limit, the overflow. */
+/**
+ * The parts of the scheme in the core's order, plain test files as one group, and past the limit of boxes on the canvas (the group and the
+ * overflow part among them) the rest as one overflow part.
+ */
 export function drawn(files: ReviewFileView[]): { parts: ReviewFileView[]; tests: ReviewFileView[]; more: ReviewFileView[] } {
   const testFiles = files.filter((file) => plain(file) && isTestFile(file.path));
   const tests = testFiles.length >= TESTS_FROM ? testFiles : [];
   const grouped = new Set(tests);
-  const ordered = [...flaggedOf(files), ...files.filter((file) => flagOrder(file) === -1 && !grouped.has(file))];
-  return { parts: ordered.slice(0, MAX_DRAWN_PARTS), tests, more: ordered.slice(MAX_DRAWN_PARTS) };
+  const rest = files.filter((file) => !grouped.has(file));
+  const room = MAX_DRAWN_PARTS - (tests.length > 0 ? 1 : 0);
+  if (rest.length <= room) return { parts: rest, tests, more: [] };
+  return { parts: rest.slice(0, room - 1), tests, more: rest.slice(room - 1) };
 }
 
-/** The directories of a group of files, each once, in the order they come. */
+/** The directories of a group of files, each once with its slash, in the order they come. */
 export function directoriesOf(files: ReviewFileView[]): string {
-  return [...new Set(files.map((file) => file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')))))].filter(Boolean).join(', ');
+  return [...new Set(files.map((file) => file.path.slice(0, file.path.lastIndexOf('/') + 1)))].filter(Boolean).join(', ');
 }
 
 /** The review's name: the first line of its summary, else what kind of review it is. */

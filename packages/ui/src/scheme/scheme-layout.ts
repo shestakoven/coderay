@@ -172,3 +172,54 @@ export async function layoutScheme(paths: string[], links: Link[], fit?: number)
   const narrowest = partWidth === PART_SIZE.width ? column : columnOf(paths, drawn, partWidth);
   return best !== null && best.width < narrowest.width ? best : narrowest;
 }
+
+// A review's parts that nothing links to sit this far apart, as a list of cards does.
+const GRID_GAP = 16;
+
+/** Parts in rows, left to right, top down from `top`, in the order they come; as many columns at `partWidth` as `room` holds. */
+function gridOf(paths: string[], partWidth: number, room: number, top: number): LaidOut {
+  const columns = Math.max(1, Math.min(paths.length, Math.floor((room - 2 * PADDING + GRID_GAP) / (partWidth + GRID_GAP))));
+  const rows = Math.ceil(paths.length / columns);
+  return {
+    parts: paths.map((path, index) => ({ path, x: PADDING + (index % columns) * (partWidth + GRID_GAP), y: top + Math.floor(index / columns) * (PART_SIZE.height + GRID_GAP) })),
+    links: [],
+    width: 2 * PADDING + columns * partWidth + (columns - 1) * GRID_GAP,
+    height: rows === 0 ? 0 : top + rows * PART_SIZE.height + (rows - 1) * GRID_GAP + PADDING,
+    partWidth,
+  };
+}
+
+/** The widest part, down to 200 px, that lets the most columns of a grid fit the room: two columns of 232 px when the room is not known. */
+function gridWidth(count: number, fit: number | undefined): { partWidth: number; room: number } {
+  if (fit === undefined) return { partWidth: PART_SIZE.width, room: 2 * PADDING + 2 * PART_SIZE.width + GRID_GAP };
+  const columns = Math.max(1, Math.min(count, Math.floor((fit - 2 * PADDING + GRID_GAP) / (MIN_PART_WIDTH + GRID_GAP))));
+  const partWidth = Math.min(PART_SIZE.width, Math.max(MIN_PART_WIDTH, Math.floor((fit - 2 * PADDING - (columns - 1) * GRID_GAP) / columns)));
+  return { partWidth, room: fit };
+}
+
+/**
+ * A review's layout: the parts nothing links to are a grid in the order they come, 16 px apart; only the linked parts go through ELK, above
+ * the grid, and both share one part width. Without links the grid is returned at once.
+ */
+export function layoutReview(paths: string[], links: Link[], fit?: number): LaidOut | Promise<LaidOut> {
+  const known = new Set(paths);
+  const drawn = links.filter(({ from, to }) => from !== to && known.has(from) && known.has(to));
+  const linked = new Set(drawn.flatMap(({ from, to }) => [from, to]));
+  const loose = paths.filter((path) => !linked.has(path));
+  if (linked.size === 0) {
+    const { partWidth, room } = gridWidth(paths.length, fit);
+    return gridOf(paths, partWidth, room, PADDING);
+  }
+  return layoutScheme(paths.filter((path) => linked.has(path)), drawn, fit).then((graph) => {
+    const room = Math.max(graph.width, fit ?? graph.width);
+    const grid = gridOf(loose, graph.partWidth, room, graph.height + GRID_GAP - PADDING);
+    const at = new Map([...graph.parts, ...grid.parts].map((part) => [part.path, part]));
+    return {
+      parts: paths.map((path) => at.get(path)!),
+      links: graph.links,
+      width: Math.max(graph.width, loose.length === 0 ? 0 : grid.width),
+      height: loose.length === 0 ? graph.height : grid.height,
+      partWidth: graph.partWidth,
+    };
+  });
+}

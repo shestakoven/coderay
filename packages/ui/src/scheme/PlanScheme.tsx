@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { MAX_NOTE, MAX_TYPED, type CardPlanView, type CardView, type ClientMessage, type PlanNote, type PlanPartView } from '@ide/protocol';
 import { isLive } from '../board/board-model';
-import { answerLimit, COUNT_FROM, countLine, noteList, notesLength, splitPath, statusLine, type ListedNote } from './plan-scheme-model';
+import { answerLimit, COUNT_FROM, countLine, noteList, notesLength, statusLine, type ListedNote } from './plan-scheme-model';
 import { SchemeCanvas, type LinkTone } from './SchemeCanvas';
-import { layoutScheme, PART_SIZE, type LaidOut } from './scheme-layout';
+import { layoutScheme, type LaidOut } from './scheme-layout';
+import { ANSWER_WAIT_MS, CheckIcon, clock, files, FRAME_BLEED, gridOf, NO_ANSWER, NOT_CONNECTED, Path, REFIT_MS, useResume, WarnIcon } from './scheme-shared';
 import type { SchemeResult } from './SchemePane';
 import { SchemePart } from './SchemePart';
 
@@ -30,42 +31,15 @@ interface Answering {
   unanswered: boolean;
 }
 
-// An answer the core never confirms frees the bar again after this long; so does a resume that never brings the session back.
-export const ANSWER_WAIT_MS = 15_000;
-const RESUME_WAIT_MS = 10_000;
 // The note field shows its count from here on.
 const NOTE_COUNT_FROM = 400;
 const LONG_LINE = 32;
 const GHOSTS = 6;
-// The canvas reaches this far into the padding on each side of the scroll area (scheme.css, .scanvas-frame).
-export const FRAME_BLEED = 8;
-// A resize lays the scheme out again once it has settled for this long.
-export const REFIT_MS = 150;
-export const NOT_CONNECTED = 'Not connected to the CodeRay core.';
-export const NO_ANSWER = 'The CodeRay core did not answer.';
 const GUARD_HINT = 'The agent was asked to wait for your answer. Its edits are not blocked.';
 const DECIDED: Record<'approved' | 'notes' | 'answered', string> = { approved: 'Approved', notes: 'Notes sent', answered: 'Answered in the terminal' };
 
-export const files = (count: number): string => `${count} ${count === 1 ? 'file' : 'files'}`;
 
-export function clock(at: number): string {
-  const date = new Date(at);
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
-}
 
-/** The parts in a two-column grid with no links: what shows if the layout cannot be computed, so the plan can still be read and answered. */
-export function gridOf(paths: string[]): LaidOut {
-  const step = { x: PART_SIZE.width + 48, y: PART_SIZE.height + 48 };
-  const rows = Math.ceil(paths.length / 2);
-  return {
-    parts: paths.map((path, index) => ({ path, x: 12 + (index % 2) * step.x, y: 12 + Math.floor(index / 2) * step.y })),
-    links: [],
-    width: 24 + Math.min(paths.length, 2) * step.x - 48,
-    height: 24 + rows * step.y - 48,
-    partWidth: PART_SIZE.width,
-  };
-}
 
 /** The note on `path` set to `text`, in place; an empty text removes it. */
 function withNote(notes: PlanNote[], path: string, text: string): PlanNote[] {
@@ -76,43 +50,9 @@ function withNote(notes: PlanNote[], path: string, text: string): PlanNote[] {
   return notes[at]!.text === trimmed ? notes : notes.map((note, index) => (index === at ? { path, text: trimmed } : note));
 }
 
-export const CheckIcon = () => (
-  <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" /></svg>
-);
 
-export const WarnIcon = () => (
-  <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14 13H2z" /><path d="M8 6.5v3M8 11.5h.01" /></svg>
-);
 
-export const Path = ({ path }: { path: string }) => {
-  const { dir, file } = splitPath(path);
-  return (
-    <span className="spath">
-      <span className="spath-dir">{dir}</span>
-      <span className="spath-file">{file}</span>
-    </span>
-  );
-};
 
-/** Resumes a stopped card so its plan or review can be answered: waits for the session to run again, or gives up after a while. */
-export function useResume(card: CardView, send: (message: ClientMessage) => boolean, onResume?: () => void) {
-  const [resuming, setResuming] = useState(false);
-  useEffect(() => {
-    setResuming(false);
-  }, [card.status]);
-  useEffect(() => {
-    if (!resuming) return;
-    const timer = setTimeout(() => setResuming(false), RESUME_WAIT_MS);
-    return () => clearTimeout(timer);
-  }, [resuming]);
-  const resume = () => {
-    if (resuming) return;
-    setResuming(true);
-    if (onResume) onResume();
-    else send({ type: 'board.session.resume', requestId: crypto.randomUUID(), cardId: card.id, cols: 80, rows: 24 });
-  };
-  return { resuming, resume };
-}
 
 export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone, onResume }: PlanSchemeProps) {
   const ids = useId();

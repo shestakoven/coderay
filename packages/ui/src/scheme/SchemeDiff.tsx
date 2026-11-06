@@ -1,6 +1,6 @@
 import type { FileDiff, ReviewFileView } from '@ide/protocol';
 import { DiffView } from '../history/DiffView';
-import { Path } from './PlanScheme';
+import { Path } from './scheme-shared';
 import { counts } from './review-scheme-model';
 import { Numbers } from './SchemePart';
 

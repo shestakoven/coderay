@@ -6,7 +6,7 @@ import { modelLabel } from '../chat/chats';
 import { storage } from '../layout/dom';
 import {
   availableTabs, openingTab, PANE_HEIGHT, PANE_WIDTH, SchemePane, shortcutLabel, showsToggle, STACK_BELOW, STACK_WINDOW_BELOW, TERMINAL_MIN,
-  type SchemeMemory, type SchemeResult, type SchemeTab,
+  type AskedQuestion, type SchemeMemory, type SchemeResult, type SchemeTab,
 } from '../scheme/SchemePane';
 import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
 import { ContextUse } from './BoardCard';
@@ -42,6 +42,9 @@ export interface SessionViewProps {
   /** The notes drafted on the card's current plan, kept by the board while the card is closed. */
   drafts?: PlanNote[];
   onDrafts?: (notes: PlanNote[]) => void;
+  /** The questions asked about the card's review: the board keeps them so they outlive the pane. */
+  questions?: AskedQuestion[];
+  onQuestions?: (questions: AskedQuestion[]) => void;
   backgroundAi?: BackgroundAiStatus;
   onOpenSettings?: () => void;
   /** Shows a line in the board's toast. */
@@ -66,6 +69,7 @@ type Relaunch = 'board.session.resume' | 'board.session.restart';
 
 const NO_RESULTS: ReadonlyMap<string, SchemeResult> = new Map();
 const NO_DRAFTS: PlanNote[] = [];
+const NO_QUESTIONS: AskedQuestion[] = [];
 const CHECKING: BackgroundAiStatus = { state: 'checking' };
 const noop = () => undefined;
 const notSent = () => false;
@@ -136,7 +140,7 @@ const BranchIcon = () => (
 );
 
 export function SessionView({
-  card, hub, visible, send, onBack, permissionLabel, tab, error, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, backgroundAi,
+  card, hub, visible, send, onBack, permissionLabel, tab, error, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
   onOpenSettings, onNotice, scheme, onScheme, schemeRequest,
 }: SessionViewProps) {
   const element = useRef<HTMLDivElement | null>(null);
@@ -564,6 +568,8 @@ export function SessionView({
             results={results ?? NO_RESULTS}
             drafts={drafts ?? NO_DRAFTS}
             onDrafts={onDrafts ?? noop}
+            questions={questions ?? NO_QUESTIONS}
+            onQuestions={onQuestions ?? noop}
             hub={hub}
             backgroundAi={backgroundAi ?? CHECKING}
             onOpenSettings={onOpenSettings ?? noop}

@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { MAX_REVIEW_FILES, MAX_TYPED, type CardReviewView, type CardView, type ClientMessage, type ReviewAnswerInput, type ReviewFileKind } from '@ide/protocol';
+import { MAX_REVIEW_FILES, MAX_TYPED, sendBackText, type CardReviewView, type CardView, type ClientMessage, type ReviewAnswerInput, type ReviewFileKind } from '@ide/protocol';
 import { isLive } from '../board/board-model';
-import { ANSWER_WAIT_MS, CheckIcon, clock, files, gridOf, NO_ANSWER, NOT_CONNECTED, Path, REFIT_MS, FRAME_BLEED, useResume, WarnIcon } from './PlanScheme';
+import { ANSWER_WAIT_MS, CheckIcon, clock, files, FRAME_BLEED, NO_ANSWER, NOT_CONNECTED, Path, REFIT_MS, useResume, WarnIcon } from './scheme-shared';
 import { changedFiles, directoriesOf, drawn, groupCounts, reviewCountLine, reviewStatusLine, summaryBody, UNCHANGED, worthALook } from './review-scheme-model';
 import { SchemeCanvas, type LinkTone } from './SchemeCanvas';
 import { SchemeDiff } from './SchemeDiff';
-import { layoutScheme, type LaidOut } from './scheme-layout';
-import type { SchemeResult } from './SchemePane';
+import { layoutReview, type LaidOut } from './scheme-layout';
+import type { AskedQuestion, SchemeResult } from './SchemePane';
 import { Numbers, SchemePart, type PartKind } from './SchemePart';
 
 export interface ReviewSchemeProps {
@@ -18,11 +18,16 @@ export interface ReviewSchemeProps {
   onDone: () => void;
   /** Resumes a stopped card; without it the pane asks the core itself. */
   onResume?: () => void;
+  /** The questions asked about this review, kept by the board so they outlive the pane. */
+  questions: AskedQuestion[];
+  onQuestions: (questions: AskedQuestion[]) => void;
 }
 
 type AnswerKind = ReviewAnswerInput['kind'] | 'refresh';
 
 interface Answering {
+  /** The review it answers: a new review leaves it behind. */
+  reviewId: string;
   /** null when it could not be sent. */
   requestId: string | null;
   kind: AnswerKind;
@@ -51,7 +56,7 @@ const DECIDED: Record<'accepted' | 'sent-back' | 'answered', string> = { accepte
 const LONG_LINE = 32;
 const GHOSTS = 6;
 // What the core types around a send back note: the note may take the rest of what one answer can type.
-const SEND_BACK_ROOM = MAX_TYPED - 'Changes sent back. Notes:\n- \nFix these and show the review again.'.length;
+const SEND_BACK_ROOM = MAX_TYPED - sendBackText(['']).length;
 const NO_DIFF = 'The CodeRay core sent no diff.';
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
@@ -61,7 +66,7 @@ const MinusIcon = () => (
   <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><path d="M5.5 8h5" /></svg>
 );
 
-export function ReviewScheme({ card, review, send, results, onDone, onResume }: ReviewSchemeProps) {
+export function ReviewScheme({ card, review, send, results, onDone, onResume, questions, onQuestions }: ReviewSchemeProps) {
   const ids = useId();
   const owner = review.source === 'owner';
   const pending = !owner && review.status === 'pending';
@@ -121,13 +126,20 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
     };
   }, [showing]);
 
-  // The layout, kept while a new one is worked out for the same parts, so a refresh does not flash.
+  // Parts nothing links to are a grid there at once; linked ones wait for ELK, and that layout is kept while a new one is worked out for the
+  // same parts, so a refresh does not flash.
+  const grid = useMemo(() => {
+    if (keys.length === 0 || links.length > 0) return null;
+    const now = layoutReview(keys, [], fit);
+    return now instanceof Promise ? null : now;
+    // The key stands for the parts and links: their arrays are new with every snapshot.
+  }, [layoutKey, fit]);
   const [laid, setLaid] = useState<LaidOut | null>(null);
   const [unlinked, setUnlinked] = useState(false);
   useEffect(() => {
-    if (keys.length === 0) return;
+    if (keys.length === 0 || links.length === 0) return;
     let current = true;
-    layoutScheme(keys, links, fit).then(
+    Promise.resolve(layoutReview(keys, links, fit)).then(
       (next) => {
         if (!current) return;
         setLaid(next);
@@ -135,7 +147,7 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
       },
       () => {
         if (!current) return;
-        setLaid(gridOf(keys));
+        setLaid(layoutReview(keys, [], fit) as LaidOut);
         setUnlinked(true);
       },
     );
@@ -145,7 +157,7 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
     // The key stands for the parts and links: their arrays are new with every snapshot.
   }, [layoutKey, fit]);
   const keySet = useMemo(() => new Set(keys), [keys]);
-  const shown = laid !== null && laid.parts.length === keys.length && laid.parts.every((part) => keySet.has(part.path)) ? laid : null;
+  const shown = grid ?? (laid !== null && laid.parts.length === keys.length && laid.parts.every((part) => keySet.has(part.path)) ? laid : null);
 
   // The summary under the heading is clamped to three lines, with More when it runs past them.
   const body = summaryBody(review);
@@ -212,7 +224,8 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
         : open.unanswered ? NO_ANSWER : null;
 
   // The answer, a question or a refresh: sent with a request id, waited for until the core's result.
-  const [answering, setAnswering] = useState<Answering | null>(null);
+  const [lastAnswer, setAnswering] = useState<Answering | null>(null);
+  const answering = lastAnswer?.reviewId === review.id ? lastAnswer : null;
   const result = answering?.requestId ? results.get(answering.requestId) : undefined;
   const busy = answering !== null && answering.requestId !== null && result === undefined && !answering.unanswered;
   const failure = answering === null ? null
@@ -226,13 +239,17 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
     return () => clearTimeout(timer);
   }, [waitingFor]);
 
-  // Questions asked about this review: a file reads Asked once the core has typed its question.
-  const [asks, setAsks] = useState<{ reviewId: string; path: string; requestId: string }[]>([]);
-  const asked = (path: string) => asks.some((ask) => ask.reviewId === review.id && ask.path === path && results.get(ask.requestId)?.error === null);
+  // A file reads Asked once the core has typed its question.
+  const asked = (path: string) => questions.some((question) => question.path === path && results.get(question.requestId)?.error === null);
 
   // Send back takes a note in a field over the bar; what is typed there goes with Send back, and Accept waits until it is sent or cleared.
-  const [noteOpen, setNoteOpen] = useState(false);
-  const [note, setNote] = useState('');
+  // The note belongs to its review: a new one closes it.
+  const [noteState, setNoteState] = useState<{ reviewId: string; text: string } | null>(null);
+  const noteOpen = noteState?.reviewId === review.id;
+  const note = noteOpen ? noteState!.text : '';
+  const setNote = (text: string) => setNoteState({ reviewId: review.id, text });
+  const closeNote = () => setNoteState(null);
+  const [cut, setCut] = useState(false);
   const noteField = useRef<HTMLTextAreaElement | null>(null);
   const sendBackButton = useRef<HTMLButtonElement | null>(null);
   const noteTyped = noteOpen && note.trim() !== '';
@@ -241,21 +258,21 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
     if (busy) return;
     const requestId = crypto.randomUUID();
     const sent = send({ type: 'board.review.answer', requestId, cardId: card.id, reviewId: review.id, answer: input });
-    setAnswering({ requestId: sent ? requestId : null, kind: input.kind, path: input.kind === 'ask-why' ? input.path : null, unanswered: false });
-    if (sent && input.kind === 'ask-why') setAsks((current) => [...current, { reviewId: review.id, path: input.path, requestId }]);
+    setAnswering({ reviewId: review.id, requestId: sent ? requestId : null, kind: input.kind, path: input.kind === 'ask-why' ? input.path : null, unanswered: false });
+    if (sent && input.kind === 'ask-why') onQuestions([...questions, { path: input.path, requestId }]);
   };
 
   const refresh = () => {
     if (busy) return;
     const requestId = crypto.randomUUID();
     const sent = send({ type: 'board.review.refresh', requestId, cardId: card.id });
-    setAnswering({ requestId: sent ? requestId : null, kind: 'refresh', path: null, unanswered: false });
+    setAnswering({ reviewId: review.id, requestId: sent ? requestId : null, kind: 'refresh', path: null, unanswered: false });
   };
 
   const sendBack = () => {
     if (busy) return;
     if (!noteOpen) {
-      setNoteOpen(true);
+      setNote('');
       return;
     }
     const text = note.trim();
@@ -268,8 +285,8 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
     if (event.key === 'Escape') {
       event.stopPropagation();
       event.preventDefault();
-      setNoteOpen(false);
-      setNote('');
+      closeNote();
+      setCut(false);
       sendBackButton.current?.focus();
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
@@ -285,8 +302,8 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
   // The answer's buttons are gone once the review shows as answered: the keyboard goes back to the work unless the owner has moved it elsewhere.
   useEffect(() => {
     if (decided === null) return;
-    setNoteOpen(false);
-    setNote('');
+    closeNote();
+    setCut(false);
     const active = document.activeElement;
     if (active === null || active === document.body || bar.current?.contains(active)) done.current();
   }, [decided]);
@@ -603,9 +620,18 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume }: 
                     maxLength={SEND_BACK_ROOM}
                     rows={2}
                     autoFocus
-                    onChange={(event) => setNote(event.target.value)}
+                    onChange={(event) => {
+                      setNote(event.target.value);
+                      if (event.target.value.length < SEND_BACK_ROOM) setCut(false);
+                    }}
+                    onPaste={(event) => {
+                      const field = event.currentTarget;
+                      const kept = note.length - (field.selectionEnd - field.selectionStart);
+                      setCut(kept + event.clipboardData.getData('text').length > SEND_BACK_ROOM);
+                    }}
                     onKeyDown={onNoteKey}
                   />
+                  {cut && <span className="pscheme-count is-over" role="status">{`The paste was cut to ${SEND_BACK_ROOM} characters, the most one answer can type.`}</span>}
                 </div>
               )}
               <div className="pscheme-actions">

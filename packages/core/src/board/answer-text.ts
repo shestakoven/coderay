@@ -1,4 +1,4 @@
-import type { PlanAnswerInput, PlanNote, ReviewAnswerInput, ReviewFileKind, ReviewFileView } from '@ide/protocol';
+import { sendBackText, type PlanAnswerInput, type PlanNote, type ReviewAnswerInput, type ReviewFileKind, type ReviewFileView } from '@ide/protocol';
 import { BoardError } from './board-store';
 
 // C0 controls but tab and newline, DEL and C1: an ESC would end the bracketed paste early, CR would submit half a message.
@@ -37,7 +37,7 @@ export function reviewAnswerText(answer: ReviewAnswerInput, file: ReviewFileView
     case 'accept':
       return 'Changes accepted.';
     case 'send-back':
-      return ['Changes sent back. Notes:', ...answer.notes.map((note) => `- ${note}`), 'Fix these and show the review again.'].join('\n');
+      return sendBackText(answer.notes);
     case 'ask-why': {
       if (file === null) throw new BoardError('That file is not in this review.');
       const question = ASK_WHY[file.kind];

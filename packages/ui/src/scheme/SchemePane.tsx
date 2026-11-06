@@ -1,4 +1,4 @@
-import { useId, type KeyboardEvent } from 'react';
+import { useId, useState, type KeyboardEvent } from 'react';
 import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
 import { isMac } from '../project/shortcuts';
 import type { TerminalHub } from '../terminal/terminal-hub';
@@ -11,6 +11,12 @@ import './scheme.css';
 export type SchemeTab = 'plan' | 'review' | 'overview' | 'c4';
 
 export type SchemeResult = { error: string | null; diff?: FileDiff };
+
+/** A question asked about a file of a review, by the request that asked it. */
+export interface AskedQuestion {
+  path: string;
+  requestId: string;
+}
 
 export const TAB_LABELS: Record<SchemeTab, string> = { plan: 'Plan', review: 'Review', overview: 'Overview', c4: 'C4' };
 
@@ -72,6 +78,9 @@ export interface SchemePaneProps {
   results: ReadonlyMap<string, SchemeResult>;
   drafts: PlanNote[];
   onDrafts: (notes: PlanNote[]) => void;
+  /** The questions asked about the card's review, kept above the pane; without them the pane keeps its own while it is open. */
+  questions?: AskedQuestion[];
+  onQuestions?: (questions: AskedQuestion[]) => void;
   hub: TerminalHub;
   backgroundAi: BackgroundAiStatus;
   onOpenSettings: () => void;
@@ -98,11 +107,12 @@ const CloseIcon = () => (
 );
 
 const GHOSTS = [0, 1, 2, 3, 4, 5];
+const NO_QUESTIONS: AskedQuestion[] = [];
 
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
 export function SchemePane({
-  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, hub, reviewAsk, onDragStart, onDragEnd, onEscape, onResume,
+  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, reviewAsk, onDragStart, onDragEnd, onEscape, onResume,
 }: SchemePaneProps) {
   const ids = useId();
   const tabs = availableTabs(card.control, snapshot);
@@ -145,6 +155,11 @@ export function SchemePane({
 
   const plan = shown === 'plan' ? card.control.plan : null;
   const review = shown === 'review' ? card.control.review : null;
+  const [ownQuestions, setOwnQuestions] = useState<Record<string, AskedQuestion[]>>({});
+  const asked = questions ?? (review ? (ownQuestions[review.id] ?? NO_QUESTIONS) : NO_QUESTIONS);
+  const onAsked = onQuestions ?? ((next: AskedQuestion[]) => {
+    if (review) setOwnQuestions((previous) => ({ ...previous, [review.id]: next }));
+  });
   // The heading names what the pane shows; the tabs name the view.
   const heading = plan?.title.trim() ? plan.title : review ? reviewHeading(review) : TAB_LABELS[shown];
 
@@ -199,7 +214,7 @@ export function SchemePane({
             onResume={onResume}
           />
         )}
-        {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} />}
+        {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} questions={asked} onQuestions={onAsked} />}
         {wantsReview && (reviewError !== null ? (
           <div className="scheme-error">
             <p className="scheme-error-line" role="alert">{reviewError}</p>
