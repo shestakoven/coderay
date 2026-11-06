@@ -40,7 +40,7 @@ describe('cardLaunch', () => {
   });
 
   it('resumed codex', () => {
-    const result = launch({ engine: 'codex', engineSessionId: SESSION, model: 'gpt-5.1', permission: 'edits' }, { resume: true });
+    const result = launch({ engine: 'codex', engineSessionId: SESSION, model: 'codex:gpt-5.1', permission: 'edits' }, { resume: true });
     expect(result).toMatchObject({
       kind: 'board', title: 'codex', file: '/usr/bin/node', cwd: ROOT,
       args: ['/fake/codex.js', 'resume', SESSION, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG],
@@ -52,7 +52,7 @@ describe('cardLaunch', () => {
     const flags = [...home.args];
     expect(flags).not.toEqual([]);
 
-    const resumed = launch({ engine: 'codex', engineSessionId: SESSION, model: 'gpt-5.1', permission: 'edits' }, { resume: true, home });
+    const resumed = launch({ engine: 'codex', engineSessionId: SESSION, model: 'codex:gpt-5.1', permission: 'edits' }, { resume: true, home });
     expect(resumed.args).toEqual([
       '/fake/codex.js', 'resume', SESSION, ...flags, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG,
     ]);
@@ -62,10 +62,32 @@ describe('cardLaunch', () => {
   });
 
   it('resumed opencode', () => {
-    const result = launch({ engine: 'opencode', engineSessionId: 'ses_abc123', model: 'anthropic/claude-sonnet-4-5', permission: 'all' }, { resume: true });
+    const result = launch({ engine: 'opencode', engineSessionId: 'ses_abc123', model: 'opencode:anthropic/claude-sonnet-4-5', permission: 'all' }, { resume: true });
     expect(result).toMatchObject({
       kind: 'board', title: 'opencode', file: '/usr/bin/node', cwd: ROOT, args: ['/fake/opencode.js', '-s', 'ses_abc123', '-m', 'anthropic/claude-sonnet-4-5', '--auto'],
     });
+  });
+
+  it('passes the bare model the CLI takes, whichever form the card keeps', () => {
+    const modelOf = (engine: EngineId, model: string) => {
+      const args = launch({ engine, model, engineSessionId: engine === 'claude' ? SESSION : null }).args ?? [];
+      const at = args.findIndex((arg) => arg === '-m' || arg === '--model');
+      return args.slice(at, at + 2);
+    };
+    expect(modelOf('claude', 'sonnet')).toEqual(['--model', 'sonnet']);
+    expect(modelOf('claude', 'claude:claude-opus-4-1')).toEqual(['--model', 'claude-opus-4-1']);
+    expect(modelOf('codex', 'codex:gpt-6-luna')).toEqual(['-m', 'gpt-6-luna']);
+    expect(modelOf('opencode', 'opencode:openrouter/anthropic/claude-3.5:beta')).toEqual(['-m', 'openrouter/anthropic/claude-3.5:beta']);
+  });
+
+  it("refuses a model of another engine", () => {
+    const cells: [EngineId, string][] = [['claude', 'codex:gpt-6-luna'], ['codex', 'sonnet'], ['codex', 'opencode:opencode/big'], ['opencode', 'codex:gpt-6-luna']];
+    for (const [engine, model] of cells) {
+      const attempt = () => launch({ engine, model, engineSessionId: engine === 'claude' ? SESSION : null });
+      expect(attempt, `${engine} ${model}`).toThrow(LaunchError);
+      expect(attempt, `${engine} ${model}`).toThrow('That model belongs to another engine.');
+    }
+    expect(() => launch({ engine: 'claude', model: '-p', engineSessionId: SESSION })).toThrow('That model name is not valid.');
   });
 
   it('shell', () => {

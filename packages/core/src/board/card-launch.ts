@@ -1,4 +1,4 @@
-import type { CardRecord, EngineId, PermissionChoice } from '@ide/protocol';
+import { parseModelId, type CardRecord, type EngineId, type PermissionChoice } from '@ide/protocol';
 import type { AccountHome } from '../accounts/account-homes';
 import { claudeEnv, claudeUnder, type ClaudeCommand } from '../agent/claude-process';
 import { codexEnv, codexUnder, type CodexCommand } from '../agent/codex/command';
@@ -44,11 +44,23 @@ function resumeId(card: CardRecord, resume: boolean): string | null {
   return card.engineSessionId;
 }
 
+const CLAUDE_PREFIX = 'claude:';
+
+// The card keeps the model as the dialog sent it, prefixed for codex and opencode; their CLIs take the bare name.
+function modelArgs(card: CardRecord, flag: string): string[] {
+  if (card.model === null) return [];
+  const value = card.engine === 'claude' && card.model.startsWith(CLAUDE_PREFIX) ? card.model.slice(CLAUDE_PREFIX.length) : card.model;
+  const ref = parseModelId(value);
+  if (ref === null) throw new LaunchError('That model name is not valid.');
+  if (ref.engine !== card.engine) throw new LaunchError('That model belongs to another engine.');
+  return [flag, ref.model];
+}
+
 function claudeLaunch({ card, resume, commands, home, claudeSettingsPath }: CardLaunchInput): EngineLaunch {
   const base = claudeUnder(commands.claude, home);
   const id = card.engineSessionId;
   if (id === null) throw new LaunchError(resume ? 'Nothing to resume for this card.' : 'A claude card has no session id.');
-  const model = card.model === null ? [] : ['--model', card.model];
+  const model = modelArgs(card, '--model');
   return {
     file: base.command,
     args: [...base.args, resume ? '--resume' : '--session-id', id, ...model, ...PERMISSION_ARGS.claude[card.permission], '--settings', claudeSettingsPath],
@@ -60,7 +72,7 @@ function codexLaunch({ card, resume, commands, home, codexNotify }: CardLaunchIn
   if (commands.codex === undefined) throw new LaunchError('codex is not installed.');
   const id = resumeId(card, resume);
   const base = codexUnder(commands.codex, home);
-  const model = card.model === null ? [] : ['-m', card.model];
+  const model = modelArgs(card, '-m');
   return {
     file: base.command,
     args: [
@@ -75,7 +87,7 @@ function opencodeLaunch({ card, resume, commands, home }: CardLaunchInput): Engi
   if (commands.opencode === undefined) throw new LaunchError('opencode is not installed.');
   const id = resumeId(card, resume);
   const base = opencodeUnder(commands.opencode, home);
-  const model = card.model === null ? [] : ['-m', card.model];
+  const model = modelArgs(card, '-m');
   const extra: Record<string, string> = card.permission === 'edits' ? { OPENCODE_CONFIG_CONTENT: OPENCODE_EDITS_CONFIG } : {};
   return {
     file: base.command,
