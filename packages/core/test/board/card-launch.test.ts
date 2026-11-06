@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CardRecord, EngineId, PermissionChoice } from '@ide/protocol';
 import { accountHome, SYSTEM_HOME } from '../../src/accounts/account-homes';
-import { cardLaunch, LaunchError, type CardCommands, type CardLaunchInput } from '../../src/board/card-launch';
+import { cardLaunch, CODEX_EDITS_NOTE, LaunchError, type CardCommands, type CardLaunchInput } from '../../src/board/card-launch';
 
 const SESSION = '3f2b8c1e-6a4d-4e7b-9c10-5d2a7e8f9b01';
 const SETTINGS = '/run/board/0123456789abcdef.settings.json';
@@ -43,7 +43,7 @@ describe('cardLaunch', () => {
     const result = launch({ engine: 'codex', engineSessionId: SESSION, model: 'codex:gpt-5.1', permission: 'edits' }, { resume: true });
     expect(result).toMatchObject({
       kind: 'board', title: 'codex', file: '/usr/bin/node', cwd: ROOT,
-      args: ['/fake/codex.js', 'resume', SESSION, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG],
+      args: ['/fake/codex.js', 'resume', SESSION, '-m', 'gpt-5.1', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', NOTIFY_ARG],
     });
   });
 
@@ -54,7 +54,7 @@ describe('cardLaunch', () => {
 
     const resumed = launch({ engine: 'codex', engineSessionId: SESSION, model: 'codex:gpt-5.1', permission: 'edits' }, { resume: true, home });
     expect(resumed.args).toEqual([
-      '/fake/codex.js', 'resume', SESSION, ...flags, '-m', 'gpt-5.1', '--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write', '-c', NOTIFY_ARG,
+      '/fake/codex.js', 'resume', SESSION, ...flags, '-m', 'gpt-5.1', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', NOTIFY_ARG,
     ]);
     expect(launch({ engine: 'codex' }, { home }).args).toEqual(['/fake/codex.js', ...flags, '-c', NOTIFY_ARG]);
     expect(launch({ engine: 'codex' }).args).toEqual(['/fake/codex.js', '-c', NOTIFY_ARG]);
@@ -90,6 +90,11 @@ describe('cardLaunch', () => {
     expect(() => launch({ engine: 'claude', model: '-p', engineSessionId: SESSION })).toThrow('That model name is not valid.');
   });
 
+  it('codex edits maps to workspace-write and on-request', () => {
+    expect(launch({ engine: 'codex', permission: 'edits' }).args).toEqual(['/fake/codex.js', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', NOTIFY_ARG]);
+    expect(CODEX_EDITS_NOTE).toContain('no exact match');
+  });
+
   it('shell', () => {
     expect(launch({ engine: 'shell' })).toMatchObject({ kind: 'board', title: 'Terminal', file: '/bin/zsh', cwd: ROOT, args: ['-l'], stopSignal: 'SIGHUP' });
   });
@@ -105,7 +110,7 @@ describe('cardLaunch', () => {
       ['claude', 'edits', ['--permission-mode', 'acceptEdits']],
       ['claude', 'all', ['--dangerously-skip-permissions']],
       ['codex', 'cli', []],
-      ['codex', 'edits', ['--ask-for-approval', 'untrusted', '--sandbox', 'workspace-write']],
+      ['codex', 'edits', ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request']],
       ['codex', 'all', ['--dangerously-bypass-approvals-and-sandbox']],
       ['opencode', 'cli', []],
       ['opencode', 'edits', []],

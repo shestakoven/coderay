@@ -19,6 +19,7 @@ const VALID: BoardClientMessage[] = [
   { type: 'board.card.seen', cardId: CARD },
   { type: 'board.session.new', requestId: 'req-1', columnId: COLUMN, engine: 'claude', accountId: ACCOUNT, model: 'sonnet', cols: 120, rows: 30 },
   { type: 'board.session.resume', requestId: 'req-2', cardId: CARD, cols: 120, rows: 30 },
+  { type: 'board.session.restart', requestId: 'req-4', cardId: CARD, cols: 120, rows: 30 },
   { type: 'board.session.stop', cardId: CARD },
   { type: 'launch.settings.save', requestId: 'req-3', level: 'project', settings: { permission: 'edits', defaultAccounts: { claude: ACCOUNT, codex: null } } },
 ];

@@ -248,7 +248,7 @@ describe('BoardSessions', () => {
     expect(statusOf(h, id)).toBe('idle');
     await send(h, id, 'exit');
     expect(statusOf(h, id)).toBe('idle');
-    h.sessions.exited(id);
+    h.sessions.exited(id, 0);
     expect(statusOf(h, id)).toBe('stopped');
 
     const seen = h.changes.map((board) => board.cards[id]!.status).filter((status, i, all) => status !== all[i - 1]);
@@ -295,7 +295,7 @@ describe('BoardSessions', () => {
     const [opencodePty, , claudePty] = h.ptys;
     h.changes.length = 0;
 
-    h.sessions.output(opencode);
+    h.sessions.output(opencode, 'tick');
     await vi.advanceTimersByTimeAsync(200);
     expect(statusOf(h, opencode)).toBe('idle');
     expect(h.changes).toEqual([]);
@@ -306,9 +306,9 @@ describe('BoardSessions', () => {
     expect(statusOf(h, opencode)).toBe('working');
     expect(opencodePty!.writes).toEqual(['fix it', '\r']);
 
-    h.sessions.output(opencode);
+    h.sessions.output(opencode, 'tick');
     await vi.advanceTimersByTimeAsync(30);
-    h.sessions.output(opencode);
+    h.sessions.output(opencode, 'tick');
     await vi.advanceTimersByTimeAsync(30);
     expect(statusOf(h, opencode)).toBe('working');
     await vi.advanceTimersByTimeAsync(100);
@@ -321,8 +321,8 @@ describe('BoardSessions', () => {
     expect(statusOf(h, claude)).toBe('idle');
     expect(claudePty!.writes).toEqual(['\r']);
     await send(h, claude, 'prompt');
-    h.sessions.output(codex);
-    h.sessions.output(claude);
+    h.sessions.output(codex, 'tick');
+    h.sessions.output(claude, 'tick');
     await vi.advanceTimersByTimeAsync(500);
     expect(statusOf(h, codex)).toBe('working');
     expect(statusOf(h, claude)).toBe('working');
@@ -414,7 +414,7 @@ describe('BoardSessions', () => {
     const id = await startCard(h);
     const sessionId = cardOf(h, id).engineSessionId;
     h.ptys[0]!.exit(0);
-    h.sessions.exited(id);
+    h.sessions.exited(id, 0);
     expect(statusOf(h, id)).toBe('stopped');
     h.settings.save('project', { permission: 'all' });
 
@@ -483,7 +483,7 @@ describe('BoardSessions', () => {
     const id = await startCard(h, 'opencode');
 
     await type(h, id, '\r');
-    h.sessions.output(id);
+    h.sessions.output(id, 'tick');
     await vi.advanceTimersByTimeAsync(3999);
     expect(statusOf(h, id)).toBe('working');
     await vi.advanceTimersByTimeAsync(1);
@@ -496,7 +496,7 @@ describe('BoardSessions', () => {
       title: 'Older', titleSource: 'default', engine: 'codex', accountId: null, model: null, permission: 'cli', engineSessionId: null,
     }).id;
     const exited = await startCard(h);
-    h.sessions.exited(exited);
+    h.sessions.exited(exited, 0);
     h.changes.length = 0;
 
     await send(h, stored, 'prompt', { prompt: 'Late', cwd: '/work/tree' });
@@ -547,7 +547,7 @@ describe('BoardSessions', () => {
     const h = setup();
     const id = await startCard(h);
     h.ptys[0]!.exit(0);
-    h.sessions.exited(id);
+    h.sessions.exited(id, 0);
 
     const [, deleted] = await Promise.allSettled([h.sessions.resume(id, 90, 20), h.sessions.deleteCard(id)]);
 
@@ -603,7 +603,7 @@ describe('BoardSessions', () => {
     });
 
     await vi.advanceTimersByTimeAsync(200);
-    expect(() => h.sessions.exited(claude)).not.toThrow();
+    expect(() => h.sessions.exited(claude, 0)).not.toThrow();
     expect(errors.mock.calls.map(([line]) => String(line))).toEqual([
       'board: could not read the board: Error: board.json is unreadable',
       'board: could not read the board: Error: board.json is unreadable',
@@ -663,5 +663,106 @@ describe('BoardSessions', () => {
       expect(markers.filter((name) => name in pty.options.env), pty.file).toEqual([]);
     }
     expect(h.ptys.slice(0, 3).map((pty) => pty.options.env.CLAUDE_CODE_USE_BEDROCK)).toEqual(['1', '1', '1']);
+  });
+
+  it('restarts the CLI in the same card', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    const first = cardOf(h, id).engineSessionId;
+    await h.sessions.stop(id);
+    expect(statusOf(h, id)).toBe('stopped');
+    h.changes.length = 0;
+
+    await h.sessions.restart(id, 90, 20);
+
+    const fresh = cardOf(h, id).engineSessionId;
+    expect(fresh).toMatch(UUID);
+    expect(fresh).not.toBe(first);
+    expect(h.store.read().cards[id]!.engineSessionId).toBe(fresh);
+    expect(Object.keys(h.sessions.view().cards)).toEqual([id]);
+    expect(h.sessions.view().columns.find((column) => column.id === h.columnId)!.cardIds).toEqual([id]);
+    expect(h.ptys).toHaveLength(2);
+    expect(h.ptys[1]).toMatchObject({
+      file: '/fake/claude',
+      args: ['--session-id', fresh, '--settings', join(h.runDir, `board-${id}.settings.json`)],
+      options: { cols: 90, rows: 20 },
+    });
+    expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
+    expect(cardOf(h, id)).toMatchObject({ status: 'idle', failure: null });
+    expect(h.changes.at(-1)!.cards[id]!.status).toBe('idle');
+
+    await expect(h.sessions.restart(id, 90, 20)).rejects.toThrow('This session is already running.');
+    expect(h.ptys).toHaveLength(2);
+
+    const shell = await startCard(h, 'shell');
+    await h.sessions.stop(shell);
+    await h.sessions.restart(shell, 80, 24);
+    expect(h.ptys).toHaveLength(4);
+    expect(h.ptys[3]).toMatchObject({ file: '/bin/sh', args: ['-l'] });
+    expect(cardOf(h, shell)).toMatchObject({ status: 'idle', engineSessionId: null });
+  });
+
+  it('a launch that dies at once is failed', async () => {
+    const h = setup();
+    const id = await startCard(h, 'codex');
+    h.changes.length = 0;
+
+    h.sessions.output(id, "Usage: codex [OPTIONS]\r\n\x1b[31merror: invalid value 'untrusted'\x1b[0m\r\n\r\n");
+    h.ptys[0]!.exit(2);
+    h.sessions.exited(id, 2);
+
+    const failure = "error: invalid value 'untrusted'";
+    expect(cardOf(h, id)).toMatchObject({ status: 'failed', failure });
+    expect(h.changes.at(-1)!.cards[id]).toMatchObject({ status: 'failed', failure });
+    await send(h, id, 'prompt', { prompt: 'Late' });
+    expect(cardOf(h, id)).toMatchObject({ status: 'failed', title: 'codex' });
+
+    const wide = await startCard(h, 'codex');
+    h.sessions.output(wide, `${'x'.repeat(500)}\r\n`);
+    h.sessions.exited(wide, 1);
+    expect(cardOf(h, wide).status).toBe('failed');
+    expect(cardOf(h, wide).failure!.length).toBeGreaterThan(100);
+    expect(cardOf(h, wide).failure!.length).toBeLessThanOrEqual(200);
+
+    // A clean exit, a kill by signal and a crash long after launch are a stopped card, not a failed launch.
+    for (const [code, afterMs] of [[0, 0], [null, 0], [1, 6000]] as const) {
+      const other = await startCard(h, 'codex');
+      await vi.advanceTimersByTimeAsync(afterMs);
+      h.sessions.exited(other, code);
+      expect(cardOf(h, other), `exit ${code} after ${afterMs} ms`).toMatchObject({ status: 'stopped', failure: null });
+    }
+  });
+
+  it('a failed card can start again', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    h.sessions.output(id, "error: unknown option '--session-id'\r\n");
+    h.ptys[0]!.exit(2);
+    h.sessions.exited(id, 2);
+    expect(cardOf(h, id)).toMatchObject({ status: 'failed', failure: "error: unknown option '--session-id'" });
+
+    await h.sessions.restart(id, 90, 20);
+
+    expect(h.ptys).toHaveLength(2);
+    expect(cardOf(h, id)).toMatchObject({ status: 'idle', failure: null });
+    expect(h.changes.at(-1)!.cards[id]).toMatchObject({ status: 'idle', failure: null });
+    expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+  });
+
+  it('asks you at a startup question', async () => {
+    const h = setup();
+    const asking = await startCard(h, 'claude');
+    const calm = await startCard(h, 'claude');
+
+    h.sessions.output(asking, 'Do you ');
+    h.sessions.output(asking, 'trust this folder?');
+    h.sessions.output(calm, '\x1b[?2004h\x1b[?25l? for shortcuts');
+    await vi.advanceTimersByTimeAsync(1999);
+    expect([statusOf(h, asking), statusOf(h, calm)]).toEqual(['idle', 'idle']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([statusOf(h, asking), statusOf(h, calm)]).toEqual(['needs-you', 'idle']);
+
+    await send(h, asking, 'prompt', { prompt: 'Fix the login bug' });
+    expect(statusOf(h, asking)).toBe('working');
   });
 });
