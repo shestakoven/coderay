@@ -1,4 +1,5 @@
-import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardEngine, type CardView } from '@ide/protocol';
+import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardEngine, type CardView, type ModelInfo } from '@ide/protocol';
+import { modelLabel } from '../chat/chats';
 
 /** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
 export const ENGINE_NAMES: Record<CardEngine, string> = { ...PRODUCT_NAMES, shell: 'Terminal' };
@@ -7,7 +8,7 @@ export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 
 export type ArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
 
-export type ChipTone = 'needs-you' | 'working' | 'unread' | 'idle' | 'stopped' | 'failed';
+export type ChipTone = 'needs-you' | 'working' | 'unread' | 'idle' | 'stopped' | 'failed' | 'warn' | 'plan';
 
 export interface CardPlace {
   columnId: string;
@@ -35,9 +36,48 @@ export function filterCounts(board: BoardView): Record<BoardFilter, number> {
   return { all: count('all'), 'needs-you': count('needs-you'), working: count('working'), unread: count('unread') };
 }
 
-const CHIP_TEXT: Record<ChipTone, string> = { 'needs-you': 'Needs you', working: 'Working', unread: 'Unread', idle: 'Idle', stopped: 'Stopped', failed: 'Failed' };
+const CHIP_TEXT: Record<CardView['status'], string> = { 'needs-you': 'Needs you', working: 'Working', unread: 'Unread', idle: 'Idle', stopped: 'Stopped', failed: 'Failed' };
 
-export const statusChip = (card: CardView): { text: string; tone: ChipTone } => ({ text: CHIP_TEXT[card.status], tone: card.status });
+/** The card's one chip: an ended session says so first, then a plan or review waiting for the owner, then the status, then a plan approved and not yet reviewed. */
+export function statusChip(card: CardView): { text: string; tone: ChipTone } {
+  const { status, control: { plan, review } } = card;
+  if (status === 'failed' || status === 'stopped') return { text: CHIP_TEXT[status], tone: status };
+  if (plan?.status === 'pending') {
+    return plan.editedBeforeAnswer.length > 0 ? { text: 'Edited before your answer', tone: 'warn' } : { text: 'Plan ready · stops by instruction', tone: 'needs-you' };
+  }
+  if (review?.source === 'agent' && review.status === 'pending') return { text: 'Review ready', tone: 'needs-you' };
+  const approved = (plan?.status === 'approved' || plan?.status === 'answered') && (review === null || review.computedAt < plan.proposedAt);
+  if (approved && (status === 'idle' || status === 'unread')) return { text: 'Plan approved', tone: 'plan' };
+  return { text: CHIP_TEXT[status], tone: status };
+}
+
+export type MetaKind = 'engine' | 'context' | 'branch' | 'account' | 'files' | 'mcp';
+
+/** The context used, in whole percent of the window; a session that used anything shows at least 1%. */
+export const contextPercent = ({ used, window }: { used: number; window: number }): number => Math.min(100, Math.max(1, Math.round((used / window) * 100)));
+
+/** The context use worth showing: null when it is not known or the session has used nothing yet. */
+export function shownContext(card: CardView): { used: number; window: number } | null {
+  const { context } = card.control;
+  return context !== null && context.window > 0 && context.used > 0 ? context : null;
+}
+
+/** The card's meta line in DESIGN.md order, each item with what it is; an item not known is left out. */
+export function metaItems(card: CardView, models: ModelInfo[], account: string | null): { kind: MetaKind; text: string }[] {
+  const { filesChanged, mcpConnected } = card.control;
+  const context = shownContext(card);
+  const engine = ENGINE_NAMES[card.engine];
+  const items: { kind: MetaKind; text: string }[] = [{ kind: 'engine', text: card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine }];
+  if (context !== null) items.push({ kind: 'context', text: `${contextPercent(context)}% context` });
+  const branch = card.workdir?.branch ?? null;
+  if (branch) items.push({ kind: 'branch', text: branch });
+  if (account) items.push({ kind: 'account', text: account });
+  if (filesChanged !== null && filesChanged > 0) items.push({ kind: 'files', text: `${filesChanged} ${filesChanged === 1 ? 'file' : 'files'} changed` });
+  if (mcpConnected === false) items.push({ kind: 'mcp', text: 'CodeRay tools not connected' });
+  return items;
+}
+
+export const metaParts = (card: CardView, models: ModelInfo[], account: string | null): string[] => metaItems(card, models, account).map((item) => item.text);
 
 /** Whether the card's CLI is running: false once it has stopped or failed to start. */
 export const isLive = (card: CardView): boolean => card.status !== 'stopped' && card.status !== 'failed';

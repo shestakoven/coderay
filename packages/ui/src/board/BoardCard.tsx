@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { MAX_CARD_TITLE, type CardView, type ModelInfo } from '@ide/protocol';
-import { modelLabel } from '../chat/chats';
-import { ENGINE_NAMES, statusChip } from './board-model';
+import { levelOf } from '../chat/usage';
+import { contextPercent, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
 import { NameInput, type Via } from './ColumnHeader';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
@@ -18,6 +18,19 @@ const BranchIcon = () => (
     <circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4" />
   </svg>
 );
+
+/** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the exact count is in the tooltip. */
+export function ContextUse({ context }: { context: { used: number; window: number } }) {
+  const percent = contextPercent(context);
+  return (
+    <span className="bctx" title={`${context.used.toLocaleString('en-US')} of ${context.window.toLocaleString('en-US')} tokens`}>
+      <span className={`bctx-bar ${levelOf(context.used / context.window)}`} aria-hidden="true">
+        <span className="bctx-fill" style={{ width: `${percent}%` }} />
+      </span>
+      {percent}% context
+    </span>
+  );
+}
 
 const isMenuKey = (event: KeyboardEvent): boolean => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
 
@@ -47,16 +60,19 @@ export function BoardCard({ card, models, account, held, drag, wantFocus, hintId
   });
 
   const chip = statusChip(card);
-  const branch = card.workdir?.branch ?? null;
-  const meta = [<span key="engine">{ENGINE_NAMES[card.engine]}</span>];
-  if (card.model) meta.push(<span key="model">{modelLabel(card.model, models)}</span>);
-  if (account) meta.push(<span key="account" className="bcard-account" title={account}>{account}</span>);
-  if (branch) meta.push(<span key="branch" className="bcard-branch" title={branch}><BranchIcon /><span className="bmono">{branch}</span></span>);
+  const context = shownContext(card);
+  const look = (kind: MetaKind, text: string) => {
+    if (kind === 'context' && context !== null) return <ContextUse key={kind} context={context} />;
+    if (kind === 'branch') return <span key={kind} className="bcard-branch" title={text}><BranchIcon /><span className="bmono">{text}</span></span>;
+    if (kind === 'account') return <span key={kind} className="bcard-account" title={text}>{text}</span>;
+    return <span key={kind} className={kind === 'mcp' ? 'bcard-mcp' : undefined}>{text}</span>;
+  };
+  const meta = metaItems(card, models, account).map(({ kind, text }) => look(kind, text));
 
   const style: CSSProperties | undefined = drag
     ? { left: drag.left, top: drag.top, width: drag.width, transform: `translate3d(${drag.dx}px, ${drag.dy}px, 0)` }
     : undefined;
-  const className = ['bcard', `s-${chip.tone}`, held && 'is-held', drag && 'is-dragging', menuOpen && 'has-menu'].filter(Boolean).join(' ');
+  const className = ['bcard', `s-${card.status}`, held && 'is-held', drag && 'is-dragging', menuOpen && 'has-menu'].filter(Boolean).join(' ');
 
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target === event.currentTarget && isMenuKey(event)) {
@@ -89,7 +105,7 @@ export function BoardCard({ card, models, account, held, drag, wantFocus, hintId
       onContextMenu={contextMenu}
     >
       <div className="bcard-title">
-        <span className={`bdot ${chip.tone}`} aria-hidden="true" />
+        <span className={`bdot ${card.status}`} aria-hidden="true" />
         {renaming ? (
           <NameInput
             initial={card.title}
@@ -127,7 +143,7 @@ export function BoardCard({ card, models, account, held, drag, wantFocus, hintId
       <span className={`bchip ${chip.tone}`}>{chip.text}</span>
       {card.failure && <span className="bcard-why" title={card.failure}>{card.failure}</span>}
       <div className="bcard-meta">
-        {meta.flatMap((part, index) => (index === 0 ? [part] : [<span key={`sep${index}`} className="bsep" aria-hidden="true">·</span>, part]))}
+        <div className="bcard-meta-row">{meta}</div>
       </div>
     </div>
   );

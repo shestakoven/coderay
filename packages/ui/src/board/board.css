@@ -334,6 +334,8 @@
 .bdot.idle { background: none; border: 1.5px solid var(--muted); }
 .bdot.stopped { background: var(--border-strong); }
 .bdot.failed { background: var(--missing); }
+.bdot.warn { background: var(--off-plan); }
+.bdot.plan { background: var(--needs-you); }
 
 .bchip {
   align-self: flex-start;
@@ -350,6 +352,8 @@
 .bchip.unread { color: var(--fg); }
 .bchip.idle, .bchip.stopped { color: var(--muted); }
 .bchip.failed { background: color-mix(in oklch, var(--missing) var(--tint), transparent); color: var(--missing-text); }
+.bchip.warn { background: color-mix(in oklch, var(--off-plan) 14%, transparent); color: var(--off-plan-text); }
+.bchip.plan { background: color-mix(in oklch, var(--needs-you) var(--tint), transparent); color: var(--needs-you-text); }
 
 .bcard-why {
   margin-top: -4px;
@@ -361,16 +365,60 @@
 }
 
 .bcard-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 7px;
   min-width: 0;
+  overflow: hidden;
   font-size: var(--fs-small);
   color: var(--muted);
 }
 
-.bsep { color: var(--border-strong); }
+/* Each item carries its dot in the gap before it; the row reaches one gap past the left edge, so the dot of an item that starts a line is cut off. */
+.bcard-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 4px;
+  margin-left: -15px;
+}
+
+.bcard-meta-row > * {
+  position: relative;
+  min-width: 0;
+  margin-left: 15px;
+}
+
+.bcard-meta-row > *::before {
+  content: '·';
+  content: '·' / '';
+  position: absolute;
+  left: -10px;
+  width: 5px;
+  text-align: center;
+  color: var(--border-strong);
+}
+
+.bctx {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bctx-bar {
+  flex: none;
+  width: 28px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.bctx-fill { display: block; height: 100%; background: var(--muted); }
+.bctx-bar.warn .bctx-fill { background: var(--off-plan); }
+.bctx-bar.high .bctx-fill { background: var(--missing); }
+
+.bcard-mcp { color: var(--missing-text); }
 
 .bcard-account {
   min-width: 0;
@@ -384,7 +432,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% - 15px);
 }
 
 .bmono {

@@ -179,6 +179,16 @@ export class BoardSessions {
     return Object.hasOwn(cards, cardId) ? cards[cardId] : undefined;
   }
 
+  /** The home an agent card's CLI runs under; null for a shell card or an account that no longer exists. */
+  homeOfCard(card: CardRecord): AccountHome | null {
+    if (card.engine === 'shell') return null;
+    try {
+      return this.homeOf(card.engine, card.accountId);
+    } catch {
+      return null;
+    }
+  }
+
   async start(columnId: string, pick: SessionPick, cols: number, rows: number): Promise<string> {
     const shell = pick.engine === 'shell';
     const accountId = shell ? null : pick.accountId;

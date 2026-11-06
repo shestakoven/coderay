@@ -9,10 +9,11 @@ import {
   type SchemeMemory, type SchemeResult, type SchemeTab,
 } from '../scheme/SchemePane';
 import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
+import { ContextUse } from './BoardCard';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { NameInput, type Via } from './ColumnHeader';
 import { ConfirmDialog } from './ConfirmDialog';
-import { deleteQuestion, ENGINE_NAMES, isLive, statusChip, type ChipTone } from './board-model';
+import { deleteQuestion, ENGINE_NAMES, isLive, shownContext, statusChip, type ChipTone } from './board-model';
 import './board.css';
 
 export interface SessionViewProps {
@@ -443,6 +444,7 @@ export function SessionView({
   };
 
   const chip = headerChip(card);
+  const context = shownContext(card);
   const branch = card.workdir?.branch ?? null;
   const engine = ENGINE_NAMES[card.engine];
   const keys = shortcutLabel();
@@ -491,6 +493,7 @@ export function SessionView({
         <div className="bsess-right">
           <div className="bsess-meta">
             <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
+            {context !== null && <ContextUse context={context} />}
             {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
             {branch && (
               <span className="bsess-branch" title={branch}>

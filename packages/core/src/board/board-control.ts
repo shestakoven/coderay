@@ -16,7 +16,9 @@ import type { BoardSessions } from './board-sessions';
 import { BoardError } from './board-store';
 import type { BoardEvent } from './card-status';
 import type { CardControlRecord, CardControlStore, PlanProposal, ReviewBase, SpanBase } from './card-control-store';
+import { claudeContext, codexContext, opencodeContext, rolloutPath, transcriptPath, type ContextUse } from './context-use';
 import { editedSince, fingerprint } from './dirty-fingerprint';
+import { engineHome } from './engine-home';
 import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
 import { compareReview, type OtherReport } from './review-compare';
 import { mergeSpans, recordSpan, spanDiff, spanFiles, type SpanEntry } from './review-span';
@@ -86,6 +88,7 @@ function cardPlan(record: CardControlRecord): CardPlanView | null {
 const createdAt = (found: Stats): number => (found.birthtimeMs > 0 ? found.birthtimeMs : found.mtimeMs);
 const isFile = (path: string): Promise<boolean> => stat(path).then((found) => found.isFile(), () => false);
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item, i) => item === b[i]);
+const sameContext = (a: ContextUse | null, b: ContextUse | null): boolean => a === b || (a !== null && b !== null && a.used === b.used && a.window === b.window);
 
 function withPlan(record: CardControlRecord, planId: string, change: Partial<CardPlanView>): CardControlRecord {
   return { ...record, plans: record.plans.map((plan) => (plan.id === planId ? { ...plan, ...change } : plan)) };
@@ -133,6 +136,10 @@ export class BoardControl {
   private readonly countRuns = new Map<string, number>();
   // The plan each card's button approval is to be typed for, once its spans are taken.
   private readonly awaiting = new Map<string, string>();
+  private readonly contexts = new Map<string, ContextUse>();
+  private readonly contextTimers = new Map<string, NodeJS.Timeout>();
+  // Numbers each card's context reads as they start: a slow one that ends after a newer one is dropped.
+  private readonly contextRuns = new Map<string, number>();
   private readonly debounceMs: number;
 
   constructor(options: BoardControlOptions) {
@@ -270,7 +277,8 @@ export class BoardControl {
   control(cardId: string): CardControl {
     const record = this.options.store.read(cardId);
     return {
-      ...EMPTY_CONTROL, plan: cardPlan(record), review: record.review, filesChanged: this.counts.get(cardId) ?? null, mcpConnected: this.options.sessions.mcpConnected(cardId),
+      ...EMPTY_CONTROL, plan: cardPlan(record), review: record.review, filesChanged: this.counts.get(cardId) ?? null, context: this.contexts.get(cardId) ?? null,
+      mcpConnected: this.options.sessions.mcpConnected(cardId),
     };
   }
 
@@ -323,6 +331,10 @@ export class BoardControl {
     this.counts.delete(cardId);
     this.countRuns.delete(cardId);
     this.awaiting.delete(cardId);
+    clearTimeout(this.contextTimers.get(cardId));
+    this.contextTimers.delete(cardId);
+    this.contexts.delete(cardId);
+    this.contextRuns.delete(cardId);
     this.options.store.remove(cardId);
   }
 
@@ -470,6 +482,45 @@ export class BoardControl {
     return { entries, spans };
   }
 
+  // claude may write a turn's last transcript line after its Stop hook: the read waits as the count does.
+  private contextLater(cardId: string): void {
+    if (this.contextTimers.has(cardId) || this.removed.has(cardId)) return;
+    this.contextTimers.set(cardId, setTimeout(() => {
+      this.contextTimers.delete(cardId);
+      this.readContext(cardId);
+    }, this.debounceMs));
+  }
+
+  private dropContext(cardId: string): void {
+    clearTimeout(this.contextTimers.get(cardId));
+    this.contextTimers.delete(cardId);
+    this.contextRuns.set(cardId, (this.contextRuns.get(cardId) ?? 0) + 1);
+    this.contexts.delete(cardId);
+  }
+
+  private readContext(cardId: string): void {
+    const run = (this.contextRuns.get(cardId) ?? 0) + 1;
+    this.contextRuns.set(cardId, run);
+    this.contextOf(cardId).catch(() => null).then((context) => {
+      if (this.removed.has(cardId) || this.contextRuns.get(cardId) !== run || sameContext(this.contexts.get(cardId) ?? null, context)) return;
+      if (context === null) this.contexts.delete(cardId);
+      else this.contexts.set(cardId, context);
+      this.emit(cardId);
+    }).catch((error: unknown) => console.error(`board: could not read the context use of card ${cardId}: ${String(error)}`));
+  }
+
+  // Read only, from the engine's own session files; null when the session or its files are not known.
+  private async contextOf(cardId: string): Promise<ContextUse | null> {
+    const card = this.options.sessions.record(cardId);
+    const home = card === undefined ? null : this.options.sessions.homeOfCard(card);
+    if (card === undefined || card.engine === 'shell' || home === null || card.engineSessionId === null) return null;
+    const dir = engineHome(card.engine, home);
+    if (card.engine === 'claude') return claudeContext(transcriptPath(dir, this.options.root, card.engineSessionId), card.model);
+    if (card.engine === 'opencode') return opencodeContext(join(dir, 'opencode.db'), card.engineSessionId);
+    const rollout = await rolloutPath(dir, card.engineSessionId);
+    return rollout === null ? null : codexContext(rollout);
+  }
+
   private sessionOf(cardId: string): AnsweredIn {
     return { launch: this.launches.get(cardId) ?? 0, conversation: this.conversations.get(cardId) ?? 0 };
   }
@@ -547,12 +598,16 @@ export class BoardControl {
     if (event.signal === 'start') {
       this.launches.set(cardId, (this.launches.get(cardId) ?? 0) + 1);
       this.started(cardId, event.resumed === false);
+      // A new conversation has used nothing yet: the earlier one's use leaves the card with the start.
+      if (event.resumed === false) this.dropContext(cardId);
+      else this.readContext(cardId);
     }
     if (event.cwd !== undefined) this.sawCwd(cardId, event.cwd);
     if (event.signal === 'prompt' && event.typed === false) this.answeredInTerminal(cardId);
     else if (event.signal === 'turn-end') {
       void this.checkEdits(cardId);
       this.countLater(cardId);
+      this.contextLater(cardId);
     } else if (event.signal === 'start' && event.resumed === false) this.newConversation(cardId);
   }
 
