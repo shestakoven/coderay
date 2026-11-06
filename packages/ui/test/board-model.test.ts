@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ENGINE_NAMES as PROTOCOL_ENGINE_NAMES, type BoardView, type CardStatus } from '@ide/protocol';
-import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, statusChip, type BoardFilter } from '../src/board/board-model';
+import { EMPTY_CONTROL, ENGINE_NAMES as PROTOCOL_ENGINE_NAMES, type BoardView, type CardControl, type CardPlanStatus, type CardPlanView, type CardReviewView, type CardStatus } from '@ide/protocol';
+import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, metaParts, statusChip, type BoardFilter } from '../src/board/board-model';
 import { board, card } from './board-fixtures';
+import { THREE_ENGINES } from './model-fixtures';
 
 type Key = Parameters<typeof keyboardMove>[2];
 
@@ -55,6 +56,52 @@ describe('statusChip', () => {
     expect(chips).toEqual([
       { text: 'Needs you', tone: 'needs-you' }, { text: 'Working', tone: 'working' }, { text: 'Unread', tone: 'unread' }, { text: 'Idle', tone: 'idle' }, { text: 'Stopped', tone: 'stopped' },
     ]);
+  });
+});
+
+const planView = (status: CardPlanStatus, editedBeforeAnswer: string[] = []): CardPlanView => ({
+  id: 'plan-1', revision: 1, title: 'Plan', summary: '', parts: [], links: [], status, editedBeforeAnswer, worktreeOutside: false, indexReady: true, gitless: false, proposedAt: 1,
+  decidedAt: status === 'pending' ? null : 2,
+});
+
+const reviewView = (status: CardReviewView['status']): CardReviewView => ({
+  id: 'review-1', source: 'agent', summary: null, files: [], links: [], planId: null, status, spanFrom: 1, computedAt: 2, decidedAt: status === 'pending' ? null : 3, worktreeOutside: false, gitless: false,
+});
+
+const cardWith = (status: CardStatus, control: Partial<CardControl>) => card('c', status, { control: { ...EMPTY_CONTROL, ...control } });
+
+describe('statusChip', () => {
+  it('precedence: failed, stopped, plan ready, review ready, the status, then a plan approved', () => {
+    const rows: [string, ReturnType<typeof cardWith>, { text: string; tone: string }][] = [
+      ['failed beats a pending plan', cardWith('failed', { plan: planView('pending') }), { text: 'Failed', tone: 'failed' }],
+      ['stopped beats a pending review', cardWith('stopped', { review: reviewView('pending') }), { text: 'Stopped', tone: 'stopped' }],
+      ['a pending plan with edits', cardWith('needs-you', { plan: planView('pending', ['src/a.ts']) }), { text: 'Edited before your answer', tone: 'warn' }],
+      ['a pending plan names its guard', cardWith('needs-you', { plan: planView('pending') }), { text: 'Plan ready · stops by instruction', tone: 'needs-you' }],
+      ['a pending plan outranks a pending review', cardWith('needs-you', { plan: planView('pending'), review: reviewView('pending') }), { text: 'Plan ready · stops by instruction', tone: 'needs-you' }],
+      ['a pending review', cardWith('needs-you', { review: reviewView('pending') }), { text: 'Review ready', tone: 'needs-you' }],
+      ['needs you otherwise, even after an approval', cardWith('needs-you', { plan: planView('approved') }), { text: 'Needs you', tone: 'needs-you' }],
+      ['working, even after an approval', cardWith('working', { plan: planView('approved') }), { text: 'Working', tone: 'working' }],
+      ['an approved plan, idle', cardWith('idle', { plan: planView('approved') }), { text: 'Plan approved', tone: 'plan' }],
+      ['an answered plan, unread', cardWith('unread', { plan: planView('answered') }), { text: 'Plan approved', tone: 'plan' }],
+      ['an approved plan with a review already', cardWith('idle', { plan: planView('approved'), review: reviewView('accepted') }), { text: 'Idle', tone: 'idle' }],
+      ['a superseded plan has no chip', cardWith('idle', { plan: planView('superseded') }), { text: 'Idle', tone: 'idle' }],
+      ['a plan sent back with notes has no chip', cardWith('unread', { plan: planView('notes') }), { text: 'Unread', tone: 'unread' }],
+    ];
+    expect(rows.map(([rule, view]) => [rule, statusChip(view)])).toEqual(rows.map(([rule, , chip]) => [rule, chip]));
+  });
+});
+
+describe('metaParts', () => {
+  const haiku = (control: Partial<CardControl>, branch: string | null = null) =>
+    card('m', 'idle', { model: 'haiku', workdir: branch === null ? null : { path: '/work/app', branch }, control: { ...EMPTY_CONTROL, ...control } });
+
+  it('follows the design order and skips absent items', () => {
+    const everything = haiku({ context: { used: 84_000, window: 200_000 }, filesChanged: 3, mcpConnected: false }, 'feat/x');
+    expect(metaParts(everything, THREE_ENGINES, 'Work')).toEqual(['Claude · Haiku 4.5', '42% context', 'feat/x', 'Work', '3 files changed', 'CodeRay tools not connected']);
+    expect(metaParts(haiku({}), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5']);
+    expect(metaParts(haiku({ mcpConnected: true }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5']);
+    expect(metaParts(haiku({ context: { used: 84_000, window: 200_000 }, filesChanged: 3 }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5', '42% context', '3 files changed']);
+    expect(metaParts(haiku({ filesChanged: 3 }, 'feat/x'), THREE_ENGINES, 'Work')).toEqual(['Claude · Haiku 4.5', 'feat/x', 'Work', '3 files changed']);
   });
 });
 
