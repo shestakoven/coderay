@@ -1277,4 +1277,139 @@ describe('BoardSessions', () => {
       expect(typed).toEqual([true, false, false]);
     });
   });
+
+  describe('switchAccount', () => {
+    const named = (h: Harness, engine: EngineId, email: string): string => {
+      const id = randomUUID();
+      h.accounts[engine].add({ id, email, createdAt: 1 });
+      return id;
+    };
+    const refusal = (run: Promise<void>): Promise<unknown> => run.then(() => null, (error: unknown) => error);
+
+    // A claude card under System whose conversation is on disk, in the owner's config dir.
+    async function conversation(h: Harness) {
+      const systemDir = tempDir('ide-board-claude-config-');
+      vi.stubEnv('CLAUDE_CONFIG_DIR', systemDir);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const id = await startCard(h, 'claude');
+      const sessionId = cardOf(h, id).engineSessionId!;
+      const slug = realpathSync(h.root).replace(/[^A-Za-z0-9]/g, '-');
+      const transcript = (configDir: string) => join(configDir, 'projects', slug, `${sessionId}.jsonl`);
+      mkdirSync(dirname(transcript(systemDir)), { recursive: true });
+      writeFileSync(transcript(systemDir), '{"type":"user"}\n');
+      return { id, sessionId, systemDir, transcript };
+    }
+
+    it('switches the account and resumes under it', async () => {
+      const h = setup();
+      const { id, sessionId, systemDir, transcript } = await conversation(h);
+      const account = addAccount(h, 'claude');
+      const accountDir = h.accounts.claude.homeDir(account)!;
+      h.changes.length = 0;
+
+      await h.sessions.switchAccount(id, account, 90, 20);
+
+      expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+      expect(h.ptys).toHaveLength(2);
+      expect(h.ptys[1]).toMatchObject({ file: '/fake/claude', options: { cols: 90, rows: 20, env: { CLAUDE_CONFIG_DIR: accountDir } } });
+      expect(h.ptys[1]!.args.slice(0, 2)).toEqual(['--resume', sessionId]);
+      expect(readFileSync(transcript(accountDir), 'utf8')).toBe('{"type":"user"}\n');
+      expect(existsSync(transcript(systemDir))).toBe(true);
+      expect(h.store.read().cards[id]).toMatchObject({ accountId: account, engineSessionId: sessionId });
+      expect(cardOf(h, id)).toMatchObject({ status: 'idle', accountId: account, engineSessionId: sessionId });
+      expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
+      expect(h.changes.at(-1)!.cards[id]!.accountId).toBe(account);
+    });
+
+    it('falls back to the old account when carrying fails', async () => {
+      const h = setup();
+      const first = addAccount(h, 'claude');
+      const second = named(h, 'claude', 'second@example.test');
+      const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: first, model: null }, 100, 30);
+      const sessionId = cardOf(h, id).engineSessionId!;
+
+      const failure = await refusal(h.sessions.switchAccount(id, second, 90, 20));
+
+      expect(failure).toBeInstanceOf(BoardError);
+      expect((failure as Error).message).toBe('Could not carry the conversation to second@example.test: No transcript for this session.');
+      expect(h.ptys).toHaveLength(2);
+      expect(h.ptys[0]!.exited).toBe(true);
+      expect(h.ptys[1]!.exited).toBe(false);
+      expect(h.ptys[1]!.options.env.CLAUDE_CONFIG_DIR).toBe(h.accounts.claude.homeDir(first));
+      expect(h.ptys[1]!.args).toContain(sessionId);
+      expect(h.store.read().cards[id]).toMatchObject({ accountId: first, engineSessionId: sessionId });
+      expect(cardOf(h, id)).toMatchObject({ status: 'idle', accountId: first });
+      expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+    });
+
+    it('refuses a shell card', async () => {
+      const h = setup();
+      const account = addAccount(h, 'claude');
+      const id = await startCard(h, 'shell');
+
+      const failure = await refusal(h.sessions.switchAccount(id, account, 90, 20));
+
+      expect(failure).toBeInstanceOf(BoardError);
+      expect((failure as Error).message).toBe('Terminal cards have no account.');
+      expect(h.ptys).toHaveLength(1);
+      expect(h.ptys[0]!.kills).toEqual([]);
+    });
+
+    it('refuses an unknown account and a card with nothing to carry before touching the process', async () => {
+      const h = setup();
+      const account = addAccount(h, 'codex');
+      const fresh = await startCard(h, 'codex');
+      const known = await startCard(h, 'claude');
+
+      const nothing = await refusal(h.sessions.switchAccount(fresh, account, 90, 20));
+      const gone = await refusal(h.sessions.switchAccount(known, randomUUID(), 90, 20));
+
+      expect([nothing, gone].map((failure) => failure instanceof BoardError && failure.message)).toEqual([
+        'Nothing to carry yet: send one prompt first.', 'That account no longer exists.',
+      ]);
+      expect(h.ptys.map((pty) => [pty.kills, pty.exited])).toEqual([[[], false], [[], false]]);
+      expect([statusOf(h, fresh), statusOf(h, known)]).toEqual(['idle', 'idle']);
+    });
+
+    it('two switches in a row do not deadlock', async () => {
+      const h = setup();
+      const { id, transcript } = await conversation(h);
+      const first = addAccount(h, 'claude');
+      const second = named(h, 'claude', 'second@example.test');
+      const [firstDir, secondDir] = [h.accounts.claude.homeDir(first)!, h.accounts.claude.homeDir(second)!];
+      h.ptys[0]!.holdKill = true;
+
+      const one = h.sessions.switchAccount(id, first, 90, 20);
+      const two = h.sessions.switchAccount(id, second, 90, 20);
+      await settle();
+      expect([h.ptys.length, h.ptys[0]!.kills]).toEqual([1, ['SIGTERM']]);
+
+      h.ptys[0]!.exit(0);
+      await Promise.all([one, two]);
+
+      expect(h.ptys).toHaveLength(3);
+      expect(h.ptys[1]!.exited).toBe(true);
+      expect(h.ptys.slice(1).map((pty) => pty.options.env.CLAUDE_CONFIG_DIR)).toEqual([firstDir, secondDir]);
+      expect([existsSync(transcript(firstDir)), existsSync(transcript(secondDir))]).toEqual([true, true]);
+      expect(h.store.read().cards[id]!.accountId).toBe(second);
+      expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+    });
+
+    it('is a resume of the same conversation: one resumed start and the same session id, so a pending plan and the spans stay', async () => {
+      const h = setup();
+      const { id, sessionId } = await conversation(h);
+      const account = addAccount(h, 'claude');
+      const starts: BoardEvent[] = [];
+      h.sessions.onSignal((cardId, event) => {
+        if (cardId === id && event.signal === 'start') starts.push(event);
+      });
+
+      await h.sessions.switchAccount(id, account, 90, 20);
+
+      expect(starts).toMatchObject([{ cardId: id, signal: 'start', resumed: true }]);
+      expect(h.store.read().cards[id]!.engineSessionId).toBe(sessionId);
+    });
+  });
 });

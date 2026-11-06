@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardClientMessage, CardView } from '@ide/protocol';
+import type { BoardClientMessage, CardStatus, CardView, EngineAccountsView } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
 import type { TerminalHub, TerminalTab } from '../src/terminal/terminal-hub';
 import { card } from './board-fixtures';
@@ -30,6 +30,7 @@ afterEach(() => {
 interface Extras {
   tab?: TerminalTab | null;
   error?: { requestId: string | null; message: string } | null;
+  accounts?: EngineAccountsView[];
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
@@ -42,7 +43,7 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
     return (
       <SessionView
         card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel="Permissions: CLI settings"
-        tab={state.tab} error={state.error}
+        tab={state.tab} error={state.error} accounts={state.accounts}
       />
     );
   }
@@ -160,6 +161,55 @@ describe('SessionView', () => {
     expect(sent()).toHaveLength(2);
     screen.fire(button('Delete')!, 'onClick');
     expect([sent().at(-1), screen.find((host) => host.props.role === 'dialog')]).toEqual([{ type: 'board.card.delete', cardId: 'p1' }, undefined]);
+  });
+
+  it('the account menu asks first while working', () => {
+    const accounts: EngineAccountsView[] = [
+      { engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }, { id: 'a2', email: 'bob@x.test', createdAt: 2 }] },
+      { engine: 'codex', activeId: null, accounts: [{ id: 'c1', email: 'cat@x.test', createdAt: 3 }] },
+    ];
+    const view = (status: CardStatus) => card('w1', status, { engine: 'claude', accountId: null, engineSessionId: 'sess-1' });
+    const open = (status: CardStatus) => {
+      const mounted = mountView(view(status), false, { accounts });
+      const { screen, send } = mounted;
+      const trigger = () => screen.all((host) => host.props['aria-haspopup'] === 'menu').find((host) => !textOf(host).includes(view(status).title))!;
+      const items = () => screen.all((host) => String(host.props.role).startsWith('menuitem'));
+      const dialog = () => screen.find((host) => host.props.role === 'dialog');
+      const switches = () => send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.session.switch-account');
+      const pick = (label: string) => {
+        screen.fire(trigger(), 'onClick');
+        screen.fire(items().find((host) => textOf(host).includes(label))!, 'onClick');
+      };
+      return { ...mounted, trigger, items, dialog, switches, pick };
+    };
+
+    const working = open('working');
+    expect(working.trigger(), 'the header has an account menu button').toBeDefined();
+    expect(textOf(working.trigger())).toContain('System');
+    working.screen.fire(working.trigger(), 'onClick');
+    // This engine's accounts only, System first, the current one checked.
+    expect(working.items().map((host, index) => textOf(host).includes(['System', 'ann@x.test', 'bob@x.test'][index] ?? '?'))).toEqual([true, true, true]);
+    expect(working.items().map((host) => String(host.props['aria-checked']))).toEqual(['true', 'false', 'false']);
+
+    working.screen.fire(working.items().find((host) => textOf(host).includes('ann@x.test'))!, 'onClick');
+    expect([working.switches(), textOf(working.dialog()!).includes('Switch "Session w1" to ann@x.test?'), textOf(working.dialog()!).includes('It is working now and will restart.')]).toEqual([[], true, true]);
+    working.screen.fire(working.button('Cancel')!, 'onClick');
+    expect([working.switches(), working.dialog()]).toEqual([[], undefined]);
+
+    working.pick('ann@x.test');
+    working.screen.fire(working.button('Switch')!, 'onClick');
+    expect(working.switches()).toEqual([
+      { type: 'board.session.switch-account', requestId: expect.any(String), cardId: 'w1', accountId: 'a1', cols: expect.any(Number), rows: expect.any(Number) },
+    ]);
+    expect([working.dialog(), textOf(working.trigger())]).toEqual([undefined, 'Switching account…']);
+
+    // Waiting for you asks too; a card at rest switches at once.
+    const asked = (status: CardStatus) => {
+      const mounted = open(status);
+      mounted.pick('bob@x.test');
+      return [mounted.dialog() !== undefined, mounted.switches().length];
+    };
+    expect([asked('needs-you'), asked('idle')]).toEqual([[true, 0], [false, 1]]);
   });
 
   it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
