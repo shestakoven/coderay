@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardView, CardStatus } from '@ide/protocol';
-import { filterCards, filterCounts, keyboardMove, statusChip, type BoardFilter } from '../src/board/board-model';
+import { ENGINE_NAMES as PROTOCOL_ENGINE_NAMES, type BoardView, type CardStatus } from '@ide/protocol';
+import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, statusChip, type BoardFilter } from '../src/board/board-model';
 import { board, card } from './board-fixtures';
 
 type Key = Parameters<typeof keyboardMove>[2];
@@ -55,5 +55,11 @@ describe('statusChip', () => {
     expect(chips).toEqual([
       { text: 'Needs you', tone: 'needs-you' }, { text: 'Working', tone: 'working' }, { text: 'Unread', tone: 'unread' }, { text: 'Idle', tone: 'idle' }, { text: 'Stopped', tone: 'stopped' },
     ]);
+  });
+});
+
+describe('ENGINE_NAMES', () => {
+  it('is the protocol names plus the terminal', () => {
+    expect(ENGINE_NAMES).toEqual({ ...PROTOCOL_ENGINE_NAMES, shell: 'Terminal' });
   });
 });

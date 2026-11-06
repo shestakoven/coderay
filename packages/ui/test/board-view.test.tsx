@@ -258,6 +258,17 @@ describe('BoardScreen cards', () => {
     expect([send.mock.calls, dialog(), onOpen.mock.calls.length]).toEqual([[[{ type: 'board.card.delete', cardId: 't3' }]], undefined, 0]);
   });
 
+  it('keeps the focus inside the confirm after a click on its body', () => {
+    const { screen, send, card } = mountBoard();
+    const dialog = () => screen.find((host) => host.props.role === 'dialog');
+
+    screen.fire(card('t3'), 'onKeyDown', { key: 'Delete' });
+    // A click on the text lands on the dialog itself, so it must be able to hold the focus; Escape there still cancels.
+    expect(dialog()!.props.tabIndex).toBe(-1);
+    screen.fire(dialog()!, 'onKeyDown', { key: 'Escape' });
+    expect([dialog(), send.mock.calls.length]).toEqual([undefined, 0]);
+  });
+
   it('names the model from the catalog', () => {
     const haiku: ModelInfo = { value: 'claude-haiku-5-5', name: 'Haiku 5.5', engine: 'claude', efforts: [] };
     const { card } = mountBoard({ view: boardWith(cardView('h1', 'idle', { model: 'claude-haiku-5-5' })), models: [haiku] });

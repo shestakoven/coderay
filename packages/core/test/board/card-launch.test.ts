@@ -92,7 +92,7 @@ describe('cardLaunch', () => {
 
   it('codex edits maps to workspace-write and on-request', () => {
     expect(launch({ engine: 'codex', permission: 'edits' }).args).toEqual(['/fake/codex.js', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', NOTIFY_ARG]);
-    expect(CODEX_EDITS_NOTE).toContain('no exact match');
+    expect(CODEX_EDITS_NOTE).toBe('Codex has no exact match: edits inside the workspace are allowed, and Codex asks for commands only when it decides to.');
   });
 
   it('shell', () => {

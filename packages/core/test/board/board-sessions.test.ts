@@ -828,6 +828,40 @@ describe('BoardSessions', () => {
     expect(cardOf(h, silent).failure).toBe('Exited with code 3 right after launch.');
   });
 
+  it('explains a node crash by its Error line, not the version line under the stack', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    const crash = [
+      'node:internal/modules/esm/resolve:873',
+      '    throw new ERR_MODULE_NOT_FOUND(',
+      '          ^',
+      '',
+      "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/tmp/t2/fake-claude-tui.mjs' imported from /private/tmp/t2/fake-claude.mjs",
+      '    at finalizeResolution (node:internal/modules/esm/resolve:873:11)',
+      '    at moduleResolve (node:internal/modules/esm/resolve:1466:10)',
+      '    at defaultResolve (node:internal/modules/esm/resolve:1500:10)',
+      '    at #cachedDefaultResolve (node:internal/modules/esm/loader:680:20)',
+      '    at #resolve (node:internal/modules/esm/loader:714:38)',
+      '    at ModuleLoader.resolve (node:internal/modules/esm/loader:693:25)',
+      '    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:303:38)',
+      '    at #link (node:internal/modules/esm/module_job:208:49) {',
+      "  code: 'ERR_MODULE_NOT_FOUND',",
+      "  url: 'file:///private/tmp/t2/fake-claude-tui.mjs'",
+      '}',
+      '',
+      'Node.js v24.12.0',
+      '',
+    ].join('\r\n');
+
+    for (let at = 0; at < crash.length; at += 128) h.sessions.output(id, crash.slice(at, at + 128));
+    h.sessions.exited(id, 1);
+
+    expect(cardOf(h, id)).toMatchObject({
+      status: 'failed',
+      failure: "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/private/tmp/t2/fake-claude-tui.mjs' imported from /private/tmp/t2/fake-claude.mjs",
+    });
+  });
+
   it('does not read a screen as a startup question once the first prompt is in', async () => {
     const h = setup();
     const id = await startCard(h, 'claude');

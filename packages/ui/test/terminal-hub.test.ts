@@ -76,12 +76,10 @@ function hubWithSpies() {
 const terminalOf = (index: number) => xterm.FakeTerminal.all[index] as InstanceType<typeof xterm.FakeTerminal>;
 
 const hostElement = () => ({ clientWidth: 800, clientHeight: 600, appendChild: () => undefined }) as unknown as HTMLElement;
-// Written with .call: the focused-test check in scripts/check-tests.mjs reads a direct fit call on the hub as a focused test.
-const refit = (hub: TerminalHub, id: string): void => hub.fit.call(hub, id);
 /** Opens the terminal the way a view does: attached to its host, then fitted. */
 function open(hub: TerminalHub, id: string): void {
   hub.attach(id, hostElement());
-  refit(hub, id);
+  hub.fit(id);
 }
 const inputsOf = (sent: ClientMessage[]) => sent.flatMap((message) => (message.type === 'terminal.input' ? [message] : []));
 
@@ -270,15 +268,26 @@ describe('TerminalHub replay and first input', () => {
     const { hub } = hubWithSpies();
     xterm.FakeFit.host = { cols: 132, rows: 41 };
     hub.restore([AGENT({ scrollback: 'screen so far' })]);
-    refit(hub, 'agent');
+    hub.fit('agent');
     expect(terminalOf(0).written).toEqual([]);
 
     // Output that arrives before the first fit comes after the replay, not before it and not lost.
     hub.output('agent', ' + more');
     hub.attach('agent', hostElement());
-    refit(hub, 'agent');
-    refit(hub, 'agent');
+    hub.fit('agent');
+    hub.fit('agent');
     expect([terminalOf(0).written.join(''), terminalOf(0).sizeAtWrite.every(([cols, rows]) => cols === 132 && rows === 41)]).toEqual(['screen so far + more', true]);
+  });
+
+  it('keeps only the last 256 KiB of a replay that grew past the limit', () => {
+    const { hub } = hubWithSpies();
+    const limit = 256 * 1024;
+    hub.restore([AGENT({ scrollback: 'a'.repeat(200_000) })]);
+    hub.output('agent', 'b'.repeat(100_000));
+    open(hub, 'agent');
+
+    const shown = terminalOf(0).written.join('');
+    expect([shown.length, shown === 'a'.repeat(limit - 100_000) + 'b'.repeat(100_000)]).toEqual([limit, true]);
   });
 
   it('keeps the first keystroke typed before the terminal opens', () => {

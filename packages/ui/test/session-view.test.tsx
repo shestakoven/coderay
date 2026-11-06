@@ -118,6 +118,23 @@ describe('SessionView', () => {
     }
   });
 
+  it('offers Start again beside Resume on a failed card that can resume', () => {
+    const failed = card('f1', 'failed', { engineSessionId: 'sess-1', failure: 'Error: Session not found' });
+    const primary = (host: { props: Record<string, unknown> } | undefined) => String(host?.props.className ?? '').split(' ').includes('bsess-primary');
+    const { button } = mountView(failed, false);
+    expect([button('Resume') !== undefined, button('Start again') !== undefined, primary(button('Resume')), primary(button('Start again'))]).toEqual([true, true, true, false]);
+
+    const sentBy = (label: string) => {
+      const mounted = mountView(failed, false);
+      mounted.screen.fire(mounted.button(label)!, 'onClick');
+      return mounted.send.mock.calls.map(([message]) => message);
+    };
+    expect([sentBy('Start again'), sentBy('Resume')]).toEqual([
+      [{ type: 'board.session.restart', requestId: expect.any(String), cardId: 'f1', cols: expect.any(Number), rows: expect.any(Number) }],
+      [{ type: 'board.session.resume', requestId: expect.any(String), cardId: 'f1', cols: expect.any(Number), rows: expect.any(Number) }],
+    ]);
+  });
+
   it('opens the card menu from the header title: stop, rename, and delete after a confirm', () => {
     const { screen, send, button } = mountView(card('p1', 'working'), false);
     const trigger = () => screen.find((host) => host.props['aria-haspopup'] === 'menu')!;
