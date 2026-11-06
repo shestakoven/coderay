@@ -94,6 +94,16 @@ describe('BoardStore', () => {
     expect(order(store, 'c')).toHaveLength(4);
   });
 
+  it('says what went wrong in a sentence the owner can read, without ids', () => {
+    const { path, store } = setup();
+    seed(path, ['a']);
+
+    expect(() => store.deleteCard('gone')).toThrow(/^That card no longer exists\.$/);
+    expect(() => store.addCard('gone', input('x'))).toThrow(/^That column no longer exists\.$/);
+    expect(() => store.deleteColumn('a')).toThrow(/^The last column cannot be deleted\.$/);
+    expect(() => store.addColumn('')).toThrow(/^A column name must be 1 to 40 characters\.$/);
+  });
+
   it('refuses bad names and titles', () => {
     const { path, store } = setup();
     seed(path, ['a']);

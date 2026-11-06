@@ -219,6 +219,24 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     expect(boardOf(main.client)!.cards).toEqual({});
   });
 
+  it('sends the board again after a failed move or delete, so a client that moved the card ahead puts it back', async () => {
+    const main = await startMain();
+    await waitBoard(main.client, () => true, 'the board');
+    const columnId = boardOf(main.client)!.columns[0]!.id;
+    for (const message of [
+      { type: 'board.card.delete', cardId: '0123456789abcdef' },
+      { type: 'board.card.move', cardId: '0123456789abcdef', columnId, toIndex: 0 },
+    ] as const) {
+      const mark = main.client.messages.length;
+      main.client.send(message);
+      const after = await waitFor(() => {
+        const later = main.client.messages.slice(mark);
+        return later.some((m) => m.type === 'board.error') && later.some((m) => m.type === 'board.snapshot') ? later : undefined;
+      }, `${message.type} answered and resynced`);
+      expect(after.find((m) => m.type === 'board.error')).toMatchObject({ message: 'That card no longer exists.' });
+    }
+  });
+
   it('refuses terminal.open and terminal.close for a card id without a word', async () => {
     const main = await startMain();
     const cardId = await startCard(main);

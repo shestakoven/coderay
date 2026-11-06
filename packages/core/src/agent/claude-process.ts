@@ -43,11 +43,16 @@ const STDERR_TAIL_CHARS = 2000;
 export const KILL_GRACE_MS = 3000;
 const CLOSE_AFTER_EXIT_MS = 1000;
 
+// Marks of the Claude Code session the core may run in: claude refuses to start inside one, and would take that session's entry point,
+// id and messaging socket for its own. Named one by one: the owner's CLAUDE_CODE_* settings (CLAUDE_CODE_USE_BEDROCK and the like) stay.
+export const CLAUDE_SESSION_ENV: readonly string[] = [
+  'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID',
+  'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID',
+];
+
 export function claudeEnv(command: ClaudeCommand): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...command.env };
-  // Marks of the Claude Code session the core may run in: claude refuses to start inside one, and would report that session's entry point as its own.
-  delete env.CLAUDECODE;
-  delete env.CLAUDE_CODE_ENTRYPOINT;
+  for (const name of CLAUDE_SESSION_ENV) delete env[name];
   for (const name of command.unset ?? []) delete env[name];
   return env;
 }

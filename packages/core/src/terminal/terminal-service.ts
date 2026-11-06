@@ -1,15 +1,16 @@
 import { createRequire } from 'node:module';
 import { basename } from 'node:path';
 import { MAX_BOARD_SESSIONS, MAX_TERMINALS, type TerminalInfo, type TerminalKind, type TerminalServerMessage } from '@ide/protocol';
+import { CLAUDE_SESSION_ENV } from '../agent/claude-process';
 import { LAUNCH_TOKEN_ENV } from '../project/token';
 
 export const TERMINAL_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const MAX_TERMINAL_INPUT = 65536;
 
 const KILL_GRACE_MS = 2000;
-// The PTY is its own xterm: programs must not take it for the terminal (or tmux) the core was started from.
+// The PTY is its own xterm: programs must not take it for the terminal (or tmux) the core was started from, nor for a child of its Claude Code session.
 const HIDDEN_ENV = [
-  LAUNCH_TOKEN_ENV, 'CLAUDECODE', 'TMUX', 'TMUX_PANE', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID',
+  LAUNCH_TOKEN_ENV, ...CLAUDE_SESSION_ENV, 'TMUX', 'TMUX_PANE', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID',
   'LC_TERMINAL', 'LC_TERMINAL_VERSION', 'ITERM_SESSION_ID', 'ITERM_PROFILE',
 ];
 

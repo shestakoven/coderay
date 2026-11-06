@@ -23,6 +23,8 @@ export interface CardRecord {
 export interface CardView extends CardRecord {
   status: CardStatus;
   workdir: { path: string; branch: string | null } | null;
+  /** Whether Resume can pick the conversation up: a claude card needs its transcript on disk too. Absent means "when it has a session id". */
+  resumable?: boolean;
 }
 
 export interface BoardColumn {

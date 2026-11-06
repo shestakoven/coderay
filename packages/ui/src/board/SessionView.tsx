@@ -36,8 +36,8 @@ function sizeOf(host: HTMLElement | null): { cols: number; rows: number } {
   return { cols: Math.max(20, Math.floor(width / CELL_WIDTH)), rows: Math.max(5, Math.floor(height / CELL_HEIGHT)) };
 }
 
-function stoppedReason(card: CardView, canStartAgain: boolean): string {
-  if (card.engineSessionId) return 'Resume picks up the conversation where it stopped.';
+function stoppedReason(card: CardView, resumable: boolean, canStartAgain: boolean): string {
+  if (resumable) return 'Resume picks up the conversation where it stopped.';
   const again = canStartAgain ? ' Start again opens a new one in this column.' : '';
   if (card.engine === 'shell') return `The shell has exited.${again}`;
   return `This session cannot be resumed.${again}`;
@@ -59,6 +59,7 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
   // The request id of the resume waiting for the core, and why the last one failed.
   const [resuming, setResuming] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const resumable = card.resumable ?? card.engineSessionId !== null;
   const { id } = card;
   const stopped = card.status === 'stopped';
   const live = useRef({ visible, stopped, send });
@@ -162,10 +163,10 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
               {failure ? (
                 <span className="bsess-stopped-why is-error" role="alert">{failure}</span>
               ) : (
-                <span className="bsess-stopped-why">{stoppedReason(card, onStartAgain !== undefined)}</span>
+                <span className="bsess-stopped-why">{stoppedReason(card, resumable, onStartAgain !== undefined)}</span>
               )}
             </div>
-            {card.engineSessionId ? (
+            {resumable ? (
               <button
                 ref={action}
                 type="button"

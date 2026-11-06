@@ -37,28 +37,28 @@ function parseBoard(value: unknown): StoredBoard | null {
 
 function columnName(name: string): string {
   const trimmed = name.trim();
-  if (trimmed === '' || trimmed.length > MAX_COLUMN_NAME) throw new BoardError(`a column name must be 1 to ${MAX_COLUMN_NAME} characters`);
+  if (trimmed === '' || trimmed.length > MAX_COLUMN_NAME) throw new BoardError(`A column name must be 1 to ${MAX_COLUMN_NAME} characters.`);
   return trimmed;
 }
 
 function cardTitle(title: string, source: TitleSource): string {
   const text = (source === 'prompt' ? (title.split(/\r?\n/, 1)[0] ?? '') : title).trim();
-  if (text === '') throw new BoardError('a card title cannot be empty');
+  if (text === '') throw new BoardError('A card title cannot be empty.');
   if (text.length <= MAX_CARD_TITLE) return text;
-  if (source !== 'prompt') throw new BoardError(`a card title must be at most ${MAX_CARD_TITLE} characters`);
+  if (source !== 'prompt') throw new BoardError(`A card title must be at most ${MAX_CARD_TITLE} characters.`);
   const end = HIGH_SURROGATE.test(text[MAX_CARD_TITLE - 2] ?? '') ? MAX_CARD_TITLE - 2 : MAX_CARD_TITLE - 1;
   return `${text.slice(0, end)}…`;
 }
 
 function columnOf(board: StoredBoard, columnId: string): BoardColumn {
   const column = board.columns.find((c) => c.id === columnId);
-  if (column === undefined) throw new BoardError(`no such column: ${columnId}`);
+  if (column === undefined) throw new BoardError('That column no longer exists.');
   return column;
 }
 
 function cardOf(board: StoredBoard, cardId: string): CardRecord {
   const card = Object.hasOwn(board.cards, cardId) ? board.cards[cardId] : undefined;
-  if (card === undefined) throw new BoardError(`no such card: ${cardId}`);
+  if (card === undefined) throw new BoardError('That card no longer exists.');
   return card;
 }
 
@@ -95,7 +95,7 @@ export class BoardStore {
     const text = columnName(name);
     const id = this.newId();
     this.change((board) => {
-      if (board.columns.length >= MAX_COLUMNS) throw new BoardError(`a board has at most ${MAX_COLUMNS} columns`);
+      if (board.columns.length >= MAX_COLUMNS) throw new BoardError(`A board has at most ${MAX_COLUMNS} columns.`);
       board.columns.push({ id, name: text, cardIds: [] });
     });
     return id;
@@ -117,7 +117,7 @@ export class BoardStore {
   deleteColumn(columnId: string): void {
     this.change((board) => {
       const column = columnOf(board, columnId);
-      if (board.columns.length === 1) throw new BoardError('the last column cannot be deleted');
+      if (board.columns.length === 1) throw new BoardError('The last column cannot be deleted.');
       const at = board.columns.indexOf(column);
       const heir = board.columns[at === 0 ? 1 : at - 1]!;
       heir.cardIds.push(...column.cardIds);
@@ -129,7 +129,7 @@ export class BoardStore {
     const record: CardRecord = { ...card, title: cardTitle(card.title, card.titleSource), id: this.newId(), createdAt: this.now() };
     this.change((board) => {
       const column = columnOf(board, columnId);
-      if (Object.keys(board.cards).length >= MAX_CARDS) throw new BoardError(`a board has at most ${MAX_CARDS} cards`);
+      if (Object.keys(board.cards).length >= MAX_CARDS) throw new BoardError(`A board has at most ${MAX_CARDS} cards.`);
       board.cards[record.id] = record;
       column.cardIds.push(record.id);
     });

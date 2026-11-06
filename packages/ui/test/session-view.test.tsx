@@ -60,10 +60,11 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
 }
 
 describe('SessionView', () => {
-  it('offers Resume only with a session id', () => {
+  it('offers Resume only for a card the core can resume: one with a session id, unless the core says otherwise', () => {
     const offered = (view: CardView) => {
       const mounted = mountView(view, false);
-      const result = [mounted.button('Resume') !== undefined, mounted.button('Start again') !== undefined];
+      const why = mounted.screen.all((host) => host.props.className === 'bsess-stopped-why').map(textOf).join('');
+      const result = [mounted.button('Resume') !== undefined, mounted.button('Start again') !== undefined, why.startsWith('Resume')];
       mounted.screen.unmount();
       return result;
     };
@@ -72,7 +73,9 @@ describe('SessionView', () => {
       offered(card('d1', 'stopped', { engineSessionId: 'sess-1' })),
       offered(card('d1', 'stopped', { engineSessionId: null })),
       offered(card('d2', 'working', { engineSessionId: 'sess-2' })),
-    ]).toEqual([[true, false], [false, true], [false, false]]);
+      offered(card('d1', 'stopped', { engineSessionId: 'sess-1', resumable: false })),
+      offered(card('d1', 'stopped', { engineSessionId: 'sess-1', resumable: true })),
+    ]).toEqual([[true, false, true], [false, true, false], [false, false, false], [false, true, false], [true, false, true]]);
 
     const { screen, send, button } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), false);
     screen.fire(button('Resume')!, 'onClick');

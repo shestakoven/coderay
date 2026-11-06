@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import type { BoardView, CardEngine, CardRecord, CardStatus, EngineId } from '@ide/protocol';
 import { AccountStore } from '../../src/accounts/account-store';
@@ -330,7 +330,7 @@ describe('BoardSessions', () => {
     expect(statusOf(h, codex)).toBe('unread');
   });
 
-  it('stores the session id codex reports', async () => {
+  it('stores the session id an engine reports', async () => {
     const h = setup();
     const startedAt = Date.now();
     const reported = await startCard(h, 'codex');
@@ -344,8 +344,11 @@ describe('BoardSessions', () => {
     expect(cardOf(h, reported).engineSessionId).toBe('thread-1');
     expect(h.store.read().cards[reported]!.engineSessionId).toBe('thread-1');
 
-    await send(h, claude, 'prompt', { sessionId: 'someone-else' });
-    expect(cardOf(h, claude).engineSessionId).toBe(pinned);
+    // After /clear or /resume inside the CLI, claude's hooks report the session it moved to.
+    expect(pinned).toMatch(UUID);
+    await send(h, claude, 'prompt', { sessionId: 'after-clear' });
+    expect(cardOf(h, claude).engineSessionId).toBe('after-clear');
+    expect(h.store.read().cards[claude]!.engineSessionId).toBe('after-clear');
     await send(h, reported, 'prompt', { prompt: 'x' });
     expect(h.findSessionId).not.toHaveBeenCalled();
 
@@ -577,8 +580,88 @@ describe('BoardSessions', () => {
     const h = setup();
     const missing = 'f'.repeat(16);
 
-    await expect(h.sessions.stop(missing)).rejects.toThrow(`no such card: ${missing}`);
-    await expect(h.sessions.resume(missing, 80, 24)).rejects.toThrow(`no such card: ${missing}`);
-    await expect(h.sessions.deleteCard(missing)).rejects.toThrow(`no such card: ${missing}`);
+    await expect(h.sessions.stop(missing)).rejects.toThrow('That card no longer exists.');
+    await expect(h.sessions.resume(missing, 80, 24)).rejects.toThrow('That card no longer exists.');
+    await expect(h.sessions.deleteCard(missing)).rejects.toThrow('That card no longer exists.');
+  });
+  it('logs and goes on when the board cannot be read inside a PTY exit or the quiet timer', async () => {
+    const h = setup({ quietMs: 50 });
+    const claude = await startCard(h, 'claude');
+    const opencode = await startCard(h, 'opencode');
+    await type(h, opencode, '\r');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => {
+      errors.mockRestore();
+    });
+    const after: BoardView[] = [];
+    h.sessions.onChange(() => {
+      throw new Error('a client went away');
+    });
+    h.sessions.onChange((board) => after.push(board));
+    const read = vi.spyOn(h.store, 'read').mockImplementation(() => {
+      throw new Error('board.json is unreadable');
+    });
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(() => h.sessions.exited(claude)).not.toThrow();
+    expect(errors.mock.calls.map(([line]) => String(line))).toEqual([
+      'board: could not read the board: Error: board.json is unreadable',
+      'board: could not read the board: Error: board.json is unreadable',
+    ]);
+
+    read.mockRestore();
+    errors.mockClear();
+    await startCard(h, 'shell');
+    expect([statusOf(h, claude), statusOf(h, opencode)]).toEqual(['stopped', 'unread']);
+    expect(after).toHaveLength(1);
+    expect(errors.mock.calls.map(([line]) => String(line))).toEqual(['board: a board listener failed: Error: a client went away']);
+  });
+
+  it('offers Resume for a claude card only once its transcript is on disk, under the account it runs as', async () => {
+    const h = setup();
+    const systemDir = tempDir('ide-board-claude-config-');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', systemDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const account = addAccount(h, 'claude');
+    const accountDir = h.accounts.claude.home(account).dir!;
+    const system = await startCard(h, 'claude');
+    const signed = await h.sessions.start(h.columnId, { engine: 'claude', accountId: account, model: null }, 100, 30);
+    const codex = await startCard(h, 'codex');
+    const shell = await startCard(h, 'shell');
+    const writeTranscript = (configDir: string, cardId: string) => {
+      const file = join(configDir, 'projects', realpathSync(h.root).replace(/[^A-Za-z0-9]/g, '-'), `${cardOf(h, cardId).engineSessionId}.jsonl`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, '{}\n');
+    };
+    const resumable = () => [system, signed, codex, shell].map((id) => cardOf(h, id).resumable);
+
+    expect(resumable()).toEqual([false, false, false, false]);
+    writeTranscript(systemDir, system);
+    writeTranscript(systemDir, signed);
+    expect(resumable()).toEqual([true, false, false, false]);
+    writeTranscript(accountDir, signed);
+    await send(h, codex, 'turn-end', { sessionId: 'thread-1' });
+    expect(resumable()).toEqual([true, true, true, false]);
+  });
+  it("starts every card's CLI without the marks of the Claude Code session the core runs in, keeping the owner's CLAUDE_CODE settings", async () => {
+    const markers = [
+      'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_BRIDGE_SESSION_ID',
+      'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID',
+    ];
+    for (const name of markers) vi.stubEnv(name, '1');
+    vi.stubEnv('CLAUDE_CODE_USE_BEDROCK', '1');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const h = setup();
+
+    for (const engine of ['claude', 'codex', 'opencode', 'shell'] as const) await startCard(h, engine);
+
+    for (const pty of h.ptys) {
+      expect(markers.filter((name) => name in pty.options.env), pty.file).toEqual([]);
+    }
+    expect(h.ptys.slice(0, 3).map((pty) => pty.options.env.CLAUDE_CODE_USE_BEDROCK)).toEqual(['1', '1', '1']);
   });
 });

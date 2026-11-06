@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BoardView, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
 import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
 import { linkSharedConfig } from '../accounts/shared-config';
 import type { TerminalService } from '../terminal/terminal-service';
+import { defaultTranscriptsDir, transcriptPath } from '../watchdog/recovery';
 import { removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
 import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
 import { BoardError, type BoardStore } from './board-store';
@@ -46,6 +49,8 @@ const DEFAULT_QUIET_MS = 4000;
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
+// After /clear or /resume inside the CLI its hooks report the session it moved to.
+const takesReportedId = (engine: CardEngine): boolean => engine !== 'shell';
 // claude reports its prompts through hooks; codex and opencode only show them as an Enter in the PTY.
 const promptsOnEnter = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
 
@@ -72,7 +77,7 @@ export class BoardSessions {
     const { columns, cards } = this.options.store.read();
     const views = Object.values(cards).map((card): [string, CardView] => {
       const live = this.live.get(card.id);
-      return [card.id, { ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null }];
+      return [card.id, { ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card) }];
     });
     return { columns, cards: Object.fromEntries(views) };
   }
@@ -149,7 +154,7 @@ export class BoardSessions {
     if (live === undefined || card === undefined || live.status === 'stopped') return;
     let changed = false;
     if (event.cwd !== undefined) this.follow(live, event.cwd);
-    if (event.sessionId !== undefined && learnsSessionId(card.engine) && event.sessionId !== card.engineSessionId) {
+    if (event.sessionId !== undefined && takesReportedId(card.engine) && event.sessionId !== card.engineSessionId) {
       card = this.options.store.updateCard(card.id, { engineSessionId: event.sessionId });
       changed = true;
     }
@@ -182,6 +187,20 @@ export class BoardSessions {
     this.live.set(card.id, {
       engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
     });
+  }
+
+  // claude takes its session id at start but writes the transcript only with the first prompt; --resume without it fails.
+  private resumable(card: CardRecord): boolean {
+    if (card.engineSessionId === null) return false;
+    if (card.engine !== 'claude') return true;
+    let configDir: string | null;
+    try {
+      configDir = this.homeOf('claude', card.accountId).dir;
+    } catch {
+      return false;
+    }
+    const dir = configDir === null ? defaultTranscriptsDir() : join(configDir, 'projects');
+    return existsSync(transcriptPath(dir, this.options.root, card.engineSessionId));
   }
 
   private homeOf(engine: CardEngine, accountId: string | null): AccountHome {
@@ -283,12 +302,25 @@ export class BoardSessions {
 
   private cardOf(cardId: string): CardRecord {
     const card = this.record(cardId);
-    if (card === undefined) throw new BoardError(`no such card: ${cardId}`);
+    if (card === undefined) throw new BoardError('That card no longer exists.');
     return card;
   }
 
+  // emit runs inside the PTY's exit and the quiet timer, where a throw would take the core down.
   private emit(): void {
-    const board = this.view();
-    for (const listener of this.listeners) listener(board);
+    let board: BoardView;
+    try {
+      board = this.view();
+    } catch (error) {
+      console.error(`board: could not read the board: ${String(error)}`);
+      return;
+    }
+    for (const listener of this.listeners) {
+      try {
+        listener(board);
+      } catch (error) {
+        console.error(`board: a board listener failed: ${String(error)}`);
+      }
+    }
   }
 }

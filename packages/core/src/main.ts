@@ -272,9 +272,14 @@ try {
   };
   boards.onChange(publishBoard);
   const isCard = (id: string): boolean => Object.hasOwn(board.cards, id);
+  // Registered before the clients' broadcast: a throw here would keep terminal.exit from the clients.
   terminals.onMessage((message) => {
-    if (message.type === 'terminal.output') boards.output(message.id);
-    else if (message.type === 'terminal.exit') boards.exited(message.id);
+    try {
+      if (message.type === 'terminal.output') boards.output(message.id);
+      else if (message.type === 'terminal.exit') boards.exited(message.id);
+    } catch (error) {
+      console.error(`board: could not follow a terminal: ${String(error)}`);
+    }
   });
   const login = new AccountLogin({
     engines: {
@@ -614,7 +619,13 @@ try {
       }
       publishBoard();
     } catch (error) {
-      reply({ type: 'board.error', requestId: 'requestId' in message ? message.requestId : null, message: (error as Error).message });
+      reply({ type: 'board.error', requestId: 'requestId' in message ? message.requestId : null, message: error instanceof Error ? error.message : String(error) });
+      // The clients moved or removed the card already; the board they get back puts it where the store has it.
+      try {
+        publishBoard();
+      } catch (cause) {
+        console.error(`board: could not publish the board: ${String(cause)}`);
+      }
     }
   };
 
