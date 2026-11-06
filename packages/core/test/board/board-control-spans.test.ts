@@ -1,3 +1,4 @@
+import { utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardEngine } from '@ide/protocol';
@@ -239,6 +240,34 @@ describe('BoardControl spans', () => {
       file('src/b.ts', '~', 2, 1),
       file('src/new.ts', '+', 3, 0),
     ]);
+  });
+
+  it('a worktree that already existed takes its own head and dirty files at first sight', async () => {
+    const root = await makeRepo(FILES);
+    const tree = newWorktree(root, ['-b', 'feature']);
+    await put(tree, { 'src/c.ts': 'export const c = 7;\n' });
+    sh(tree, 'add', '-A');
+    sh(tree, 'commit', '-q', '-m', 'earlier work');
+    await put(tree, { 'src/b.ts': 'export const b = 4;\n', 'notes.md': 'todo\n' });
+    const startedAt = 2_000_000_000_000;
+    const adminDir = sh(tree, 'rev-parse', '--absolute-git-dir').trim();
+    utimesSync(adminDir, startedAt / 1000 - 3600, startedAt / 1000 - 3600);
+    const h = await rig({ root });
+    h.clock.now = startedAt;
+    const id = await startCard(h, 'codex');
+    expect(headOf(tree)).not.toBe(spansOf(h, id)[root]!.head);
+
+    h.clock.now = startedAt + 60_000;
+    await moveTo(h, id, tree, 'turn-end');
+    await h.control.changedFiles(id);
+
+    expect(spansOf(h, id)[tree]).toEqual({
+      workdir: tree, head: headOf(tree), dirty: { 'src/b.ts': hashOf(tree, 'src/b.ts'), 'notes.md': hashOf(tree, 'notes.md') }, at: startedAt + 60_000,
+    });
+    expect(await h.control.changedFiles(id)).toEqual([]);
+
+    await put(tree, { 'src/a.ts': "import { b } from './b';\nexport const a = 2;\n", 'src/b.ts': 'export const b = 5;\n' });
+    expect(byPath(await h.control.changedFiles(id))).toEqual([file('src/a.ts', '~', 1, 1), file('src/b.ts', '~', 1, 1)]);
   });
 
   it('a worktree that does not descend from the span\'s root head keeps its own base', async () => {
