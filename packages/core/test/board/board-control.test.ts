@@ -514,6 +514,25 @@ describe('BoardControl', () => {
     expect(typedTexts(h)).toEqual(['Plan approved. Go ahead.']);
   });
 
+  it('after a restart nothing from the earlier conversation is the card\'s plan', async () => {
+    const h = await setup();
+    const id = await startCard(h);
+    await propose(h, id);
+    await send(h, id, 'turn-end');
+    answer(h, id);
+    await vi.advanceTimersByTimeAsync(100);
+    await propose(h, id);
+    expect(h.store.read(id).plans.map((plan) => [plan.revision, plan.status])).toEqual([[1, 'approved'], [2, 'pending']]);
+    await h.sessions.stop(id);
+
+    await h.sessions.restart(id, 100, 30);
+
+    expect(h.control.control(id).plan).toMatchObject({ revision: 2, status: 'superseded' });
+    expect(h.sessions.view().cards[id]!.control.plan).toMatchObject({ revision: 2, status: 'superseded' });
+    expect(h.control.pending(id)).toBe(false);
+    expect(statusOf(h, id)).toBe('idle');
+  });
+
   describe('a button answer is refused while the agent cannot be answered', () => {
     it('waits for a running turn to end', async () => {
       const h = await setup();
