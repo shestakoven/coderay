@@ -1,0 +1,644 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_CONTROL } from '@ide/protocol';
+import type { BackgroundAiStatus, CardReviewView, CardStatus, ClientMessage, FileDiff, PlanLinkView, ReviewFileKind, ReviewFileView } from '@ide/protocol';
+import { SchemePane, type SchemeResult } from '../src/scheme/SchemePane';
+import type { LaidOut } from '../src/scheme/scheme-layout';
+import type { TerminalHub } from '../src/terminal/terminal-hub';
+import { card } from './board-fixtures';
+import { descendants, mountTree, textOf, type Host } from './fake-tree';
+
+// No DOM here: the review tab is read and driven through the pane, which is how the board mounts it. Contract the tab keeps for that: only hooks from
+// 'react' (useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId), no portal; parts are <button>s labelled "<path>, <status line>"
+// (the grouped tests part "<N> test files, <status line>"); a selected part has aria-pressed; a part's class list names its kind (plain, off, skip,
+// unreported, more); the legend is a list labelled "Legend"; the "Ask why" button of a worth-a-look row sits in the same element as the file name and
+// reads "Ask why", or "Asked" once answered; a button that waits for the core has aria-busy and a spinner element whose class contains "spin"; the
+// Send back note field is a <textarea placeholder="What should change?"> that claims its own Esc (stopPropagation, so the pane's Esc, which returns to
+// the terminal, does not run), and the bar's Send back button sends what is typed in the open field; the diff is the existing DiffView (stood in for
+// here) inside an element with an onKeyDown for Esc, next to a Back button that has autoFocus; the layout comes from layoutScheme (mocked here, so no
+// worker is needed).
+vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
+
+const layout = vi.hoisted(() => ({ layoutScheme: vi.fn() }));
+vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme }));
+
+const diffView = vi.hoisted(() => ({ calls: [] as { path: string; diff: unknown }[] }));
+vi.mock('../src/history/DiffView', () => ({
+  DiffView: (props: { path: string; diff: unknown }) => {
+    diffView.calls.push(props);
+    return <div data-testid="diff-view" data-path={props.path}>diff</div>;
+  },
+}));
+
+const noop = () => undefined;
+class FakeNode {}
+class FakeResizeObserver {
+  observe = noop;
+  unobserve = noop;
+  disconnect = noop;
+}
+
+const NOW = new Date('2026-11-06T12:00:00Z').getTime();
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  vi.stubGlobal('window', {
+    addEventListener: noop,
+    removeEventListener: noop,
+    requestAnimationFrame: (callback: (time: number) => void) => setTimeout(() => callback(0), 0),
+    cancelAnimationFrame: (handle: number) => clearTimeout(handle),
+    setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+    clearTimeout: (handle: number) => clearTimeout(handle),
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+  });
+  vi.stubGlobal('document', { activeElement: null, addEventListener: noop, removeEventListener: noop });
+  vi.stubGlobal('Node', FakeNode);
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  diffView.calls.length = 0;
+  layout.layoutScheme.mockReset();
+  layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links)));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** A row of parts, a link between each linked pair that is on the screen. */
+function grid(paths: string[], links: { from: string; to: string }[], partWidth = 232): LaidOut {
+  const parts = paths.map((path, index) => ({ path, x: index * 280, y: 0 }));
+  const at = (path: string) => parts.find((entry) => entry.path === path);
+  return {
+    parts,
+    links: links.flatMap(({ from, to }) => {
+      const start = at(from);
+      const end = at(to);
+      return start && end ? [{ from, to, points: [{ x: start.x + 232, y: 36 }, { x: end.x, y: 36 }] }] : [];
+    }),
+    width: paths.length * 280,
+    height: 72,
+    partWidth,
+  };
+}
+
+const CORE = 'packages/core/src/accounts';
+const CLAUDE_LOGIN = `${CORE}/claude-login.ts`;
+const ACCOUNT_LOGIN = `${CORE}/account-login.ts`;
+const SETTINGS = 'packages/protocol/src/settings.ts';
+const SECTION = 'packages/ui/src/settings/AccountsSection.tsx';
+const ONBOARDING = 'packages/ui/src/onboarding/Onboarding.tsx';
+const TESTS = ['packages/core/test/claude-login.test.ts', 'packages/core/test/account-login.test.ts', 'packages/ui/test/accounts-section.test.tsx', 'packages/ui/test/onboarding.test.tsx'];
+
+const file = (path: string, kind: ReviewFileKind, added: number, removed = 0, extra: Partial<ReviewFileView> = {}): ReviewFileView => ({
+  path, op: '~', added, removed, binary: false, tooLarge: false, kind, alsoChangedBy: null, ...extra,
+});
+const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source });
+
+// The files of mockup A3: five changed as planned or off the plan, four tests, one planned file that did not change.
+const FILES: ReviewFileView[] = [
+  file(CLAUDE_LOGIN, 'as-planned', 13, 3),
+  file(ACCOUNT_LOGIN, 'as-planned', 4, 2),
+  file(SETTINGS, 'off-plan', 1),
+  file(SECTION, 'as-planned', 3),
+  ...TESTS.map((path, index) => file(path, 'as-planned', [20, 10, 8, 10][index]!)),
+  file(ONBOARDING, 'not-changed', 0),
+];
+
+const SUMMARY = 'Sign-in errors now reach the settings page\nThe login helpers report the real error and the accounts section shows it.';
+const BEFORE = new Date('2026-11-06T09:41:00Z').getTime();
+const AFTER = new Date('2026-11-06T10:05:00Z').getTime();
+
+const reviewOf = (overrides: Partial<CardReviewView> = {}): CardReviewView => ({
+  id: 'review-1', source: 'agent', summary: SUMMARY, files: FILES, links: [link(CLAUDE_LOGIN, ACCOUNT_LOGIN), link(ACCOUNT_LOGIN, SETTINGS)], planId: 'plan-1',
+  status: 'pending', spanFrom: NOW - 3_600_000, computedAt: NOW - 120_000, decidedAt: null, worktreeOutside: false, gitless: false, ...overrides,
+});
+
+const ready: BackgroundAiStatus = { state: 'ready', engine: 'claude', modelId: 'haiku', note: null };
+const DIFF: FileDiff = { binary: false, truncated: false, missing: false, added: 1, removed: 0, hunks: [] };
+
+const classesOf = (host: Host): string[] => String(host.props.className ?? '').split(' ');
+const isDisabled = (host: Host): boolean => host.props.disabled === true || String(host.props['aria-disabled']) === 'true';
+const isBusy = (host: Host): boolean => String(host.props['aria-busy']) === 'true';
+const labelOf = (host: Host): string => String(host.props['aria-label'] ?? '');
+const hasSpinner = (host: Host): boolean => descendants(host).some((child) => classesOf(child).some((name) => /spin/.test(name)));
+const isAsk = (host: Host): boolean => host.tag === 'button' && /^Ask(ed| why)$/.test(textOf(host).trim());
+
+interface Options {
+  status?: CardStatus;
+  filesChanged?: number | null;
+}
+
+async function open(review: CardReviewView, options: Options = {}) {
+  const state = {
+    card: card('c1', options.status ?? 'needs-you', { control: { ...EMPTY_CONTROL, review, filesChanged: options.filesChanged ?? null } }),
+    results: new Map<string, SchemeResult>() as ReadonlyMap<string, SchemeResult>,
+  };
+  const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
+  const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+  // Stands for the board above the pane: it keeps the card and the results of the core and hands them back down.
+  function Board() {
+    return (
+      <SchemePane
+        card={state.card} tab="review" onTab={noop} onClose={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        drafts={[]} onDrafts={noop} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
+      />
+    );
+  }
+  const screen = mountTree(<Board />);
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    void screen.tree;
+  };
+  await settle();
+
+  const buttons = () => screen.all((host) => host.tag === 'button');
+  const button = (label: string) => buttons().find((host) => textOf(host).trim() === label);
+  const partButton = (path: string) => buttons().find((host) => labelOf(host).startsWith(`${path}, `));
+  const field = (placeholder: string) => screen.all((host) => host.tag === 'textarea' || host.tag === 'input').find((host) => host.props.placeholder === placeholder || labelOf(host) === placeholder);
+  const sendBackField = () => field('What should change?');
+  const paneText = () => textOf(screen.tree);
+  const heading = () => screen.find((host) => host.tag === 'h2');
+  const legend = () => screen.find((host) => labelOf(host) === 'Legend');
+  const sent = () => send.mock.calls.map(([message]) => message);
+  const answers = () => sent().filter((message) => message.type === 'board.review.answer');
+  const diffs = () => sent().filter((message) => message.type === 'board.review.diff');
+  const refreshes = () => sent().filter((message) => message.type === 'board.review.refresh');
+  /** The row of a worth-a-look entry: the smallest element that holds the file's name and exactly one Ask why button. */
+  const rowOf = (path: string) => {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return screen.all((host) => host.tag !== 'button' && textOf(host).includes(name) && descendants(host).filter(isAsk).length === 1).sort((a, b) => textOf(a).length - textOf(b).length)[0];
+  };
+  const askOf = (path: string) => {
+    const row = rowOf(path);
+    return row === undefined ? undefined : descendants(row).find(isAsk);
+  };
+  const diffHost = () => screen.find((host) => host.props['data-testid'] === 'diff-view');
+  const back = () => buttons().find((host) => /^‹?\s*Back$/.test(textOf(host).trim()));
+  const click = (host: Host | undefined, what: string) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    screen.fire(host, 'onClick');
+    void screen.tree;
+  };
+  const type = (host: Host | undefined, text: string, what: string) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    screen.type(host, text);
+  };
+  const press = (host: Host | undefined, what: string, init: Record<string, unknown>) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    const outcome = screen.fire(host, 'onKeyDown', init);
+    void screen.tree;
+    return outcome;
+  };
+  const update = (next: Partial<typeof state>) => {
+    Object.assign(state, next);
+    void screen.tree;
+  };
+  /** The board changes the review on the card: the core decided, or counted again. */
+  const decide = (overrides: Partial<CardReviewView>, status: CardStatus = 'working') => {
+    update({ card: card('c1', status, { control: { ...EMPTY_CONTROL, review: { ...review, ...overrides }, filesChanged: options.filesChanged ?? null } }) });
+  };
+  const result = (requestId: string, outcome: SchemeResult) => {
+    update({ results: new Map(state.results).set(requestId, outcome) });
+  };
+  const idOf = (message: ClientMessage | undefined): string => (message as { requestId: string }).requestId;
+  return {
+    screen, send, hub, state, settle, buttons, button, partButton, field, sendBackField, paneText, heading, legend, sent, answers, diffs, refreshes, rowOf, askOf, diffHost, back, click,
+    type, press, update, decide, result, idOf,
+  };
+}
+
+describe('review scheme', () => {
+  it('draws the parts with the real counts, the worth a look rows and the answer bar', async () => {
+    const view = await open(reviewOf(), { filesChanged: 8 });
+    const text = view.paneText();
+
+    expect(text).toContain('The login helpers report the real error and the accounts section shows it.');
+    expect(text).toContain('8 files · +69 −5 · drawn from the real diff');
+    expect(text).not.toContain('not in your review');
+    expect(descendants(view.legend()!).filter((host) => host.tag === 'li').map((host) => textOf(host).trim())).toEqual(['as planned', 'not in the plan', 'planned, not changed']);
+
+    // Flagged files first, then the rest in the review's order, and the tests as one part.
+    const order = [SETTINGS, ONBOARDING, CLAUDE_LOGIN, ACCOUNT_LOGIN, SECTION];
+    const labels = view.buttons().map(labelOf).filter((label) => order.some((path) => label.startsWith(`${path}, `)) || label.startsWith('4 test files, '));
+    expect(labels).toEqual([
+      `${SETTINGS}, +1 · not in the plan`,
+      `${ONBOARDING}, planned · not changed`,
+      `${CLAUDE_LOGIN}, +13 −3 · as planned`,
+      `${ACCOUNT_LOGIN}, +4 −2 · as planned`,
+      `${SECTION}, +3 · as planned`,
+      '4 test files, +48 · 4 test files',
+    ]);
+    const tests = view.buttons().find((host) => labelOf(host).startsWith('4 test files, '))!;
+    expect(textOf(tests)).toContain('packages/core/test, packages/ui/test');
+    expect(textOf(tests)).toContain('4 test files');
+    expect(textOf(view.partButton(SETTINGS)!)).toContain('packages/protocol/src/');
+    expect(textOf(view.partButton(SETTINGS)!)).toContain('settings.ts');
+    for (const host of view.buttons().filter((entry) => labelOf(entry).includes(', '))) {
+      expect(host.props.type).toBe('button');
+      expect(Number(host.props.tabIndex ?? 0)).toBeGreaterThanOrEqual(0);
+    }
+
+    // Worth a look: the off-plan file and the planned file that did not change, each with its own Ask why.
+    expect(text).toContain('Worth a look before you accept');
+    expect(textOf(view.rowOf(SETTINGS)!)).toContain('changed, but the plan did not list it.');
+    expect(textOf(view.rowOf(ONBOARDING)!)).toContain('was in the plan and did not change.');
+    expect(view.screen.all(isAsk)).toHaveLength(2);
+    expect(view.screen.all(isAsk).map((host) => isDisabled(host))).toEqual([false, false]);
+
+    // The bar: one primary, the parts come before it in tab order, nothing is sent until the owner answers.
+    const primary = view.buttons().filter((host) => classesOf(host).some((name) => /primary/.test(name)));
+    expect(primary.map((host) => textOf(host).trim())).toEqual(['Accept changes']);
+    expect(view.button('Send back')).toBeDefined();
+    expect(view.button('Open diff')).toBeDefined();
+    expect(view.button('Refresh')).toBeUndefined();
+    expect(text).toContain('or answer in the terminal');
+    const tabOrder = view.buttons();
+    const lastPart = Math.max(...tabOrder.map((host, index) => (labelOf(host).includes(', ') ? index : -1)));
+    expect(tabOrder.findIndex((host) => textOf(host).trim() === 'Accept changes')).toBeGreaterThan(lastPart);
+    expect(view.sent()).toEqual([]);
+  });
+
+  it('names the review by its summary in the pane heading', async () => {
+    const view = await open(reviewOf());
+    const heading = textOf(view.heading()!);
+
+    expect(heading).toContain('Sign-in errors now reach the settings page');
+    expect(heading.trim()).not.toBe('Review');
+  });
+
+  it('parts carry their kind and links their tone, and the legend names a review gap', async () => {
+    const A = 'packages/core/src/a.ts';
+    const B = 'packages/core/src/b.ts';
+    const C = 'packages/core/src/c.ts';
+    const D = 'packages/core/src/d.ts';
+    const E = 'packages/core/src/e.ts';
+    const F = 'packages/core/src/f.ts';
+    const files = [
+      file(A, 'as-planned', 2), file(B, 'no-plan', 1), file(C, 'off-plan', 1), file(D, 'not-changed', 0), file(E, 'unreported', 5, 0, { op: '+' }), file(F, 'reported-unchanged', 0),
+    ];
+    const view = await open(reviewOf({ files, links: [link(A, B, 'code'), link(B, C, 'agent')] }));
+
+    const kinds = [A, B, C, D, E].map((path) => classesOf(view.partButton(path)!).filter((name) => ['plain', 'off', 'skip', 'unreported', 'more'].includes(name)));
+    expect(kinds).toEqual([['plain'], ['plain'], ['off'], ['skip'], ['unreported']]);
+    expect(view.partButton(E)!.props['aria-label']).toBe(`${E}, new · +5 · not in your review`);
+    expect(view.partButton(F)!.props['aria-label']).toBe(`${F}, reported · not changed`);
+    expect(descendants(view.legend()!).filter((host) => host.tag === 'li').map((host) => textOf(host).trim())).toEqual(['as planned', 'not in the plan', 'planned, not changed', 'not in your review']);
+
+    // Links the code found are plain; one the agent only claims is dashed and says so on hover.
+    const tones = view.screen.all((host) => host.tag === 'g' && classesOf(host).includes('slink')).map((host) => classesOf(host).filter((name) => name !== 'slink'));
+    expect(tones).toEqual([['code'], ['claim']]);
+    expect(view.screen.all((host) => host.tag === 'title' && textOf(host) === "agent's claim")).toHaveLength(1);
+  });
+
+  it('shows the real diff loading while the layout is pending', async () => {
+    let release: () => void = noop;
+    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => new Promise<LaidOut>((resolve) => {
+      release = () => resolve(grid(paths, links));
+    }));
+    const files = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => file(`packages/core/src/${name}.ts`, 'as-planned', 1));
+    const view = await open(reviewOf({ files, links: [] }));
+
+    expect(view.paneText()).toContain('Reading the real diff · 6 files');
+    expect(view.partButton('packages/core/src/a.ts')).toBeUndefined();
+
+    release();
+    await view.settle();
+    expect(view.paneText()).not.toContain('Reading the real diff');
+    expect(view.partButton('packages/core/src/a.ts')).toBeDefined();
+  });
+
+  it('accept sends with a request id and shows the spinner until the result', async () => {
+    const view = await open(reviewOf());
+    expect(view.answers()).toEqual([]);
+
+    view.click(view.button('Accept changes'), 'the Accept changes button');
+    expect(view.answers()).toEqual([{ type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'accept' } }]);
+    const requestId = view.idOf(view.answers()[0]);
+    expect(requestId.length).toBeGreaterThan(0);
+
+    // Waiting for the core: the clicked button has the spinner, and the bar sends nothing more.
+    const waiting = view.button('Accept changes')!;
+    expect(isBusy(waiting)).toBe(true);
+    expect(hasSpinner(waiting)).toBe(true);
+    view.click(waiting, 'the Accept changes button');
+    expect(view.answers()).toHaveLength(1);
+
+    // The core agrees; the review is accepted and the bar gives way to when it happened.
+    view.result(requestId, { error: null });
+    expect(isBusy(view.button('Accept changes')!)).toBe(false);
+    view.decide({ status: 'accepted', decidedAt: NOW - 60_000 });
+    expect(view.button('Accept changes')).toBeUndefined();
+    expect(view.paneText()).toContain('Accepted · ');
+  });
+
+  it('shows the core refusal in the bar and lets the owner answer again', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Accept changes'), 'the Accept changes button');
+    const first = view.idOf(view.answers()[0]);
+    expect(isBusy(view.button('Accept changes')!)).toBe(true);
+
+    const refusal = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
+    view.result(first, { error: refusal });
+
+    expect(view.paneText()).toContain(refusal);
+    const again = view.button('Accept changes')!;
+    expect(isBusy(again)).toBe(false);
+    expect(hasSpinner(again)).toBe(false);
+    expect(isDisabled(again)).toBe(false);
+    view.click(again, 'the Accept changes button');
+    const second = view.idOf(view.answers()[1]);
+    expect(second).not.toBe(first);
+    // The refusal belongs to the answer that was refused.
+    expect(view.paneText()).not.toContain(refusal);
+  });
+
+  it('send back asks for a note and sends it', async () => {
+    const view = await open(reviewOf());
+    expect(view.sendBackField()).toBeUndefined();
+
+    view.click(view.button('Send back'), 'the Send back button');
+    expect(view.sendBackField()).toBeDefined();
+    expect(view.answers()).toEqual([]);
+
+    view.type(view.sendBackField(), 'Handle the error in claude-login.ts too.', 'the note field');
+    expect(view.press(view.sendBackField(), 'the note field', { key: 'Enter' }).prevented).toBe(true);
+
+    expect(view.answers()).toEqual([{
+      type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'send-back', notes: ['Handle the error in claude-login.ts too.'] },
+    }]);
+  });
+
+  it('Esc in the send back field cancels it and leaves the pane alone', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Send back'), 'the Send back button');
+    view.type(view.sendBackField(), 'never mind', 'the note field');
+
+    const { prevented } = view.press(view.sendBackField(), 'the note field', { key: 'Escape' });
+
+    expect(prevented).toBe(true);
+    expect(view.sendBackField()).toBeUndefined();
+    expect(view.answers()).toEqual([]);
+    expect(view.hub.focus).not.toHaveBeenCalled();
+    expect(view.button('Accept changes')).toBeDefined();
+  });
+
+  it('text typed in the send back field and not sent goes with the Send back button', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Send back'), 'the Send back button');
+    view.type(view.sendBackField(), 'Add a test for the error.', 'the note field');
+    expect(view.answers()).toEqual([]);
+
+    view.click(view.button('Send back'), 'the Send back button');
+
+    expect(view.answers()).toEqual([{
+      type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'send-back', notes: ['Add a test for the error.'] },
+    }]);
+  });
+
+  it('ask why sends the path and marks the row asked after the result', async () => {
+    const view = await open(reviewOf());
+    expect(view.askOf(SETTINGS)).toBeDefined();
+    expect(view.askOf(ONBOARDING)).toBeDefined();
+
+    view.click(view.askOf(SETTINGS), 'the Ask why button of settings.ts');
+    expect(view.answers()).toEqual([{ type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'ask-why', path: SETTINGS } }]);
+    const first = view.idOf(view.answers()[0]);
+
+    view.result(first, { error: null });
+    expect(textOf(view.rowOf(SETTINGS)!)).toContain('Asked');
+    expect(isDisabled(view.askOf(SETTINGS)!)).toBe(true);
+    view.click(view.askOf(SETTINGS), 'the asked row');
+    expect(view.answers()).toHaveLength(1);
+
+    // Asking does not answer the review, and the other row still asks.
+    expect(view.button('Accept changes')).toBeDefined();
+    expect(isDisabled(view.askOf(ONBOARDING)!)).toBe(false);
+    expect(textOf(view.rowOf(ONBOARDING)!)).not.toContain('Asked');
+    view.click(view.askOf(ONBOARDING), 'the Ask why button of Onboarding.tsx');
+    expect(view.answers()[1]).toEqual({ type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'ask-why', path: ONBOARDING } });
+    expect(view.idOf(view.answers()[1])).not.toBe(first);
+  });
+
+  it('open diff defaults to the first flagged part and shows the back control', async () => {
+    const view = await open(reviewOf());
+    expect(isDisabled(view.button('Open diff')!)).toBe(false);
+
+    view.click(view.button('Open diff'), 'the Open diff button');
+    expect(view.diffs()).toEqual([{ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: SETTINGS }]);
+
+    // The diff replaces the scheme in the pane: a head row with Back, the file and its counts, and the wait.
+    expect(view.paneText()).toContain('Reading the diff');
+    expect(view.partButton(SETTINGS)).toBeUndefined();
+    expect(view.back()).toBeDefined();
+    expect(view.back()!.props.autoFocus).toBe(true);
+    expect(view.paneText()).toContain(SETTINGS);
+    expect(view.paneText()).toContain('+1');
+    expect(view.diffHost()).toBeUndefined();
+
+    view.result(view.idOf(view.diffs()[0]), { error: null, diff: DIFF });
+    expect(view.paneText()).not.toContain('Reading the diff');
+    expect(view.diffHost()!.props['data-path']).toBe(SETTINGS);
+    expect(diffView.calls.at(-1)).toMatchObject({ path: SETTINGS, diff: DIFF });
+    expect(view.diffs()).toHaveLength(1);
+  });
+
+  it('Back and Esc return from the diff to the scheme', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Open diff'), 'the Open diff button');
+    view.result(view.idOf(view.diffs()[0]), { error: null, diff: DIFF });
+
+    view.click(view.back(), 'the Back button');
+    await view.settle();
+    expect(view.diffHost()).toBeUndefined();
+    expect(view.back()).toBeUndefined();
+    expect(view.partButton(SETTINGS)).toBeDefined();
+
+    // A part the owner picked wins over the flagged one.
+    view.click(view.partButton(CLAUDE_LOGIN), 'the claude-login part');
+    expect(String(view.partButton(CLAUDE_LOGIN)!.props['aria-pressed'])).toBe('true');
+    view.click(view.button('Open diff'), 'the Open diff button');
+    expect(view.diffs()[1]).toEqual({ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: CLAUDE_LOGIN });
+    view.screen.unmount();
+
+    // Esc inside the diff is the diff's own: it returns to the scheme and the pane's Esc, which goes to the terminal, does not run.
+    const second = await open(reviewOf());
+    second.click(second.button('Open diff'), 'the Open diff button');
+    second.result(second.idOf(second.diffs()[0]), { error: null, diff: DIFF });
+    second.press(second.diffHost(), 'the diff', { key: 'Escape' });
+    await second.settle();
+    expect(second.diffHost()).toBeUndefined();
+    expect(second.partButton(SETTINGS)).toBeDefined();
+    expect(second.hub.focus).not.toHaveBeenCalled();
+  });
+
+  it('a diff that cannot be read shows its error with Try again', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Open diff'), 'the Open diff button');
+    const first = view.idOf(view.diffs()[0]);
+
+    const failure = 'Could not read the diff: the file is gone.';
+    view.result(first, { error: failure });
+    expect(view.paneText()).toContain(failure);
+    expect(view.paneText()).not.toContain('Reading the diff');
+    expect(view.back()).toBeDefined();
+    expect(view.diffHost()).toBeUndefined();
+
+    view.click(view.button('Try again'), 'the Try again button');
+    expect(view.diffs()).toHaveLength(2);
+    expect(view.diffs()[1]).toEqual({ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: SETTINGS });
+    const second = view.idOf(view.diffs()[1]);
+    expect(second).not.toBe(first);
+    expect(view.paneText()).toContain('Reading the diff');
+    expect(view.paneText()).not.toContain(failure);
+
+    view.result(second, { error: null, diff: DIFF });
+    expect(view.diffHost()!.props['data-path']).toBe(SETTINGS);
+  });
+
+  it('open diff waits for a selection when no file is flagged', async () => {
+    const files = [file(CLAUDE_LOGIN, 'as-planned', 13, 3), file(ACCOUNT_LOGIN, 'as-planned', 4, 2)];
+    const view = await open(reviewOf({ files, links: [] }));
+
+    const openDiff = view.button('Open diff')!;
+    expect(isDisabled(openDiff)).toBe(true);
+    expect(openDiff.props.title).toBe('Select a file to open its diff');
+    view.click(openDiff, 'the Open diff button');
+    expect(view.diffs()).toEqual([]);
+
+    view.click(view.partButton(ACCOUNT_LOGIN), 'the account-login part');
+    expect(String(view.partButton(ACCOUNT_LOGIN)!.props['aria-pressed'])).toBe('true');
+    expect(isDisabled(view.button('Open diff')!)).toBe(false);
+    expect(view.button('Open diff')!.props.title).not.toBe('Select a file to open its diff');
+    view.click(view.button('Open diff'), 'the Open diff button');
+    expect(view.diffs()).toEqual([{ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: ACCOUNT_LOGIN }]);
+  });
+
+  it('an on-demand review shows refresh instead of accept', async () => {
+    const files = [file(CLAUDE_LOGIN, 'no-plan', 13, 3), file(ACCOUNT_LOGIN, 'no-plan', 4, 2), file(SETTINGS, 'no-plan', 1)];
+    const view = await open(reviewOf({ source: 'owner', summary: null, planId: null, status: null, files, links: [] }), { status: 'working' });
+    const text = view.paneText();
+
+    expect(text).toContain('Review · on demand');
+    expect(text).toContain('3 files · +18 −5 · drawn from the real diff');
+    expect(view.partButton(CLAUDE_LOGIN)).toBeDefined();
+    expect(view.button('Accept changes')).toBeUndefined();
+    expect(view.button('Send back')).toBeUndefined();
+    expect(text).not.toContain('Worth a look');
+    expect(view.button('Open diff')).toBeDefined();
+
+    view.click(view.button('Refresh'), 'the Refresh button');
+    expect(view.refreshes()).toEqual([{ type: 'board.review.refresh', requestId: expect.any(String), cardId: 'c1' }]);
+    const waiting = view.button('Refresh')!;
+    expect(isBusy(waiting)).toBe(true);
+    expect(hasSpinner(waiting)).toBe(true);
+    view.click(waiting, 'the Refresh button');
+    expect(view.refreshes()).toHaveLength(1);
+
+    view.result(view.idOf(view.refreshes()[0]), { error: null });
+    expect(isBusy(view.button('Refresh')!)).toBe(false);
+    expect(hasSpinner(view.button('Refresh')!)).toBe(false);
+  });
+
+  it('an empty on-demand review says no changes since the span start', async () => {
+    const empty = (spanFrom: number) => reviewOf({ source: 'owner', summary: null, planId: null, status: null, files: [], links: [], spanFrom });
+    const lines = new Map<number, string>();
+    for (const spanFrom of [BEFORE, AFTER]) {
+      const view = await open(empty(spanFrom), { status: 'working' });
+      const text = view.paneText();
+      const at = text.indexOf('No changes since ');
+      expect(at).toBeGreaterThanOrEqual(0);
+      const when = text.slice(at + 'No changes since '.length).trim();
+      expect(when).toMatch(/\d/);
+      lines.set(spanFrom, when);
+      expect(view.button('Refresh')).toBeDefined();
+      expect(view.button('Accept changes')).toBeUndefined();
+      expect(text).not.toContain('No git here');
+      view.screen.unmount();
+    }
+
+    // The time is the span's own start, not when the review was counted.
+    expect(lines.get(BEFORE)).not.toBe(lines.get(AFTER));
+  });
+
+  it('a gitless review shows the no-git line', async () => {
+    const line = 'No git here: CodeRay cannot count changes';
+    const agent = await open(reviewOf({ files: [], links: [], planId: null, gitless: true }));
+    expect(agent.paneText()).toContain(line);
+    expect(agent.paneText()).not.toContain('drawn from the real diff');
+    agent.screen.unmount();
+
+    const owner = await open(reviewOf({ source: 'owner', summary: null, planId: null, status: null, files: [], links: [], gitless: true }), { status: 'working' });
+    expect(owner.paneText()).toContain(line);
+    expect(owner.paneText()).not.toContain('No changes since');
+    expect(owner.button('Refresh')).toBeDefined();
+  });
+
+  it('an answered review shows when it was answered', async () => {
+    const lines = new Map<string, string>();
+    for (const [status, copy] of [['accepted', 'Accepted · '], ['sent-back', 'Sent back · '], ['answered', 'Answered in the terminal · ']] as const) {
+      const view = await open(reviewOf({ status, decidedAt: BEFORE }), { status: 'working' });
+      const text = view.paneText();
+      expect(text).toContain(copy);
+      const when = text.slice(text.indexOf(copy) + copy.length).trim();
+      expect(when).toMatch(/\d/);
+      lines.set(status, when);
+      expect(view.button('Accept changes')).toBeUndefined();
+      expect(view.button('Send back')).toBeUndefined();
+      expect(view.screen.all(isAsk).filter((host) => !isDisabled(host))).toEqual([]);
+      expect(text).not.toContain('or answer in the terminal');
+      view.screen.unmount();
+    }
+
+    // The time is the decision's own, not when the review was counted.
+    const view = await open(reviewOf({ status: 'answered', decidedAt: AFTER }), { status: 'working' });
+    const text = view.paneText();
+    expect(text.slice(text.indexOf('Answered in the terminal · ') + 'Answered in the terminal · '.length).trim()).not.toBe(lines.get('answered'));
+  });
+
+  it('a review from an earlier conversation is read only', async () => {
+    const view = await open(reviewOf({ status: null }), { status: 'working' });
+
+    expect(view.paneText()).toContain('This review was for an earlier conversation.');
+    expect(view.partButton(SETTINGS)).toBeDefined();
+    expect(view.button('Accept changes')).toBeUndefined();
+    expect(view.button('Send back')).toBeUndefined();
+    expect(view.screen.all(isAsk).filter((host) => !isDisabled(host))).toEqual([]);
+    expect(view.paneText()).not.toContain('or answer in the terminal');
+  });
+
+  it('files past the limit are drawn as one part that opens a list of them', async () => {
+    const many = Array.from({ length: 45 }, (_, index) => file(`packages/core/src/f${index}.ts`, 'as-planned', 1));
+    const view = await open(reviewOf({ files: many, links: [] }));
+
+    const shown = view.buttons().filter((host) => labelOf(host).startsWith('packages/core/src/f'));
+    const more = view.buttons().find((host) => /\d+ more files/.test(textOf(host)))!;
+    const hidden = Number(/(\d+) more files/.exec(textOf(more))![1]);
+    expect(shown.length + hidden).toBe(45);
+    expect(shown.length).toBeLessThanOrEqual(40);
+    expect(classesOf(more)).toContain('more');
+
+    const left = many.filter((entry) => !shown.some((host) => labelOf(host).startsWith(`${entry.path}, `))).map((entry) => entry.path.slice(entry.path.lastIndexOf('/') + 1));
+    expect(left).toHaveLength(hidden);
+    for (const name of left) expect(view.paneText()).not.toContain(name);
+
+    view.click(more, 'the more files part');
+    for (const name of left) expect(view.paneText()).toContain(name);
+  });
+
+  it('draws the parts at the width the layout gives them', async () => {
+    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links, 217)));
+    const view = await open(reviewOf());
+    // The width reaches the canvas as a style (a width or a custom property) on the part or an element around it, not from a fixed CSS size.
+    const styled = (host: Host): boolean => {
+      for (let node: Host | null = host; node; node = node.parent) {
+        const style = node.props.style as Record<string, unknown> | undefined;
+        if (style !== undefined && Object.values(style).some((value) => value === 217 || value === '217px')) return true;
+      }
+      return false;
+    };
+    expect([SETTINGS, ONBOARDING, CLAUDE_LOGIN, ACCOUNT_LOGIN, SECTION].map((path) => styled(view.partButton(path)!))).toEqual([true, true, true, true, true]);
+  });
+});
