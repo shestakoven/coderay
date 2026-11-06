@@ -390,6 +390,24 @@ describe('review span', () => {
     expect(counted).toEqual(want(file('src/b.ts', '~', 1, 0), file('src/agent-new.ts', '+', 2, 0)));
     expect(sh(root, 'status', '--porcelain')).toBe(' M src/a.ts\n M src/b.ts\n?? src/agent-new.ts\n?? src/owner-new.ts\n');
   });
+
+  it('a same-size edit in the second the index was written is still counted', async () => {
+    const root = await makeRepo({ 'src/a.ts': lines('one', 'two'), 'src/b.ts': lines('b1') });
+    // Only mtime and size decide whether git trusts an entry; the index and the files are dated to one second by hand.
+    sh(root, 'config', 'core.checkStat', 'minimal');
+    const second = 1_700_000_000;
+    for (const rel of ['src/a.ts', 'src/b.ts']) utimesSync(join(root, rel), second, second);
+    sh(root, 'update-index', '--refresh');
+    utimesSync(join(root, '.git', 'index'), second, second);
+    const tree = treeAt(root, await shadowRepo());
+    const base = await tree.start();
+
+    await put(root, { 'src/a.ts': lines('ONE', 'two') });
+    utimesSync(join(root, 'src/a.ts'), second, second);
+
+    expect(await tree.files(base)).toEqual([file('src/a.ts', '~', 1, 1)]);
+    expect(await tree.diff(base, 'src/a.ts')).toMatchObject({ added: 1, removed: 1 });
+  });
 });
 
 describe('mergeSpans', () => {
