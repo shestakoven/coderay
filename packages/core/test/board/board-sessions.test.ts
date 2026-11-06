@@ -717,6 +717,23 @@ describe('BoardSessions', () => {
     expect(cardOf(h, shell)).toMatchObject({ status: 'idle', engineSessionId: null });
   });
 
+  it('a start listener sees the session id a restart gave the card', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    const first = cardOf(h, id).engineSessionId;
+    await h.sessions.stop(id);
+    const seen: (string | null)[][] = [];
+    h.sessions.onSignal((cardId, event) => {
+      if (event.signal === 'start') seen.push([h.store.read().cards[cardId]!.engineSessionId, h.sessions.view().cards[cardId]!.engineSessionId]);
+    });
+
+    await h.sessions.restart(id, 90, 20);
+
+    const fresh = cardOf(h, id).engineSessionId;
+    expect(fresh).not.toBe(first);
+    expect(seen).toEqual([[fresh, fresh]]);
+  });
+
   it('a launch that dies at once is failed', async () => {
     const h = setup();
     const id = await startCard(h, 'codex');
@@ -1226,6 +1243,18 @@ describe('BoardSessions', () => {
       await send(h, id, 'prompt', { prompt: 'Plan approved, with notes: 1. src/a.ts' });
 
       expect(typed).toEqual([false, true, true, false, true]);
+    });
+
+    it('refuses a shell card', async () => {
+      const h = setup();
+      const id = await startCard(h, 'shell');
+      const pty = h.ptys[0]!;
+      const before = pty.writes.length;
+
+      expect(thrown(() => h.sessions.typeMessage(id, 'Plan approved. Go ahead.'))).toBeInstanceOf(BoardError);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(pty.writes).toHaveLength(before);
     });
 
     it('a claude hook prompt matching the typed text within 10 s is typed', async () => {

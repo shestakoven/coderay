@@ -265,4 +265,33 @@ describe('parseClientMessage', () => {
       expect(parseClientMessage(JSON.stringify(message))).toBeNull();
     });
   });
+
+  describe('board.plan.answer', () => {
+    const approve = {
+      type: 'board.plan.answer',
+      requestId: 'req-1',
+      cardId: '0123456789abcdef',
+      planId: 'fedcba9876543210',
+      revision: 2,
+      answer: { kind: 'approve', notes: [{ path: 'src/a.ts', text: 'Keep it small' }, { path: null, text: 'No new deps' }] },
+    };
+    const parse = (message: unknown) => parseClientMessage(JSON.stringify(message));
+    const notes = (count: number) => Array.from({ length: count }, (_, i) => ({ path: null, text: `Note ${i}` }));
+
+    it('accepts board.plan.answer with a requestId', () => {
+      expect(parse(approve)).toEqual(approve);
+      const revise = { ...approve, answer: { kind: 'notes', notes: [{ path: 'src/a.ts', text: 'Split this' }] } };
+      expect(parse(revise)).toEqual(revise);
+
+      const unanswerable: Record<string, unknown> = { ...approve };
+      delete unanswerable.requestId;
+      expect(parse(unanswerable)).toBeNull();
+    });
+
+    it('rejects more than 40 notes', () => {
+      expect(parse({ ...approve, answer: { kind: 'approve', notes: notes(40) } })).not.toBeNull();
+      expect(parse({ ...approve, answer: { kind: 'approve', notes: notes(41) } })).toBeNull();
+      expect(parse({ ...approve, answer: { kind: 'notes', notes: notes(41) } })).toBeNull();
+    });
+  });
 });
