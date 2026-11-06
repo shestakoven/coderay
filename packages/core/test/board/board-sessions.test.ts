@@ -1257,6 +1257,18 @@ describe('BoardSessions', () => {
       expect(pty.writes).toHaveLength(before);
     });
 
+    it('refuses a shell card', async () => {
+      const h = setup();
+      const id = await startCard(h, 'shell');
+      const pty = h.ptys[0]!;
+      const before = pty.writes.length;
+
+      expect(thrown(() => h.sessions.typeMessage(id, 'Plan approved. Go ahead.'))).toBeInstanceOf(BoardError);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(pty.writes).toHaveLength(before);
+    });
+
     it('a claude hook prompt matching the typed text within 10 s is typed', async () => {
       const h = setup();
       const id = await startCard(h, 'claude');
