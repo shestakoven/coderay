@@ -349,7 +349,9 @@ export class BoardControl {
     const at = this.now();
     this.spanJob(cardId, async (shadow) => {
       const workdir = await workdirOf(this.options.root, cwd, this.git);
-      if (workdir !== null && !Object.hasOwn(this.options.store.read(cardId).spans, workdir.top)) await this.takeSpan(cardId, shadow, workdir, at, 'add');
+      if (workdir === null || Object.hasOwn(this.options.store.read(cardId).spans, workdir.top)) return;
+      const since = workdir.relation === 'worktree' ? await this.grownFrom(cardId, workdir) : null;
+      await this.takeSpan(cardId, shadow, workdir, at, 'add', since);
     }, () => {
       if (this.lastCwd.get(cardId) === cwd) this.lastCwd.delete(cardId);
     });
@@ -362,8 +364,21 @@ export class BoardControl {
     this.spanJob(cardId, async (shadow) => this.takeSpan(cardId, shadow, await this.workdirNow(cardId), at, 'replace'));
   }
 
-  private async takeSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, mode: 'add' | 'replace'): Promise<void> {
-    const span = workdir.relation === 'gitless' ? null : await recordSpan(this.git(workdir.top), shadow, workdir, this.options.root, at);
+  // A worktree that grew from the root's span head holds only work done since: it starts there, so what the agent did
+  // before a hook named the worktree counts. Any other workdir starts from its own head and dirty files.
+  private async grownFrom(cardId: string, workdir: Workdir): Promise<string | null> {
+    const own = await workdirOf(this.options.root, this.options.root, this.git);
+    const { spans } = this.options.store.read(cardId);
+    const head = own !== null && Object.hasOwn(spans, own.top) ? spans[own.top]!.head : null;
+    if (head === null) return null;
+    const grew = await this.git(workdir.top)(['merge-base', '--is-ancestor', head, 'HEAD'], READ).then(() => true, () => false);
+    return grew ? head : null;
+  }
+
+  private async takeSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, mode: 'add' | 'replace', since: string | null = null): Promise<void> {
+    const span = workdir.relation === 'gitless'
+      ? null
+      : since === null ? await recordSpan(this.git(workdir.top), shadow, workdir, this.options.root, at) : { workdir: workdir.top, head: since, dirty: {}, at };
     if (this.removed.has(cardId) || (span === null && mode === 'add')) return;
     const record = this.options.store.read(cardId);
     const kept = mode === 'add' ? record.spans : {};
