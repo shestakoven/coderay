@@ -142,6 +142,26 @@ async function startCard(main: { client: Client }, requestId = 'new-1', fields: 
 
 const prompt = (client: Client, cardId: string, text: string) => client.send({ type: 'terminal.input', id: cardId, data: `${text}\r` });
 
+const controlFile = (main: { base: string }): string => join(projectDir(join(main.base, 'home'), join(main.base, 'project')), 'board-control.json');
+
+// The span a review counts from is recorded at the card's first launch; an edit made before that would not count.
+const waitSpan = (main: { base: string }, cardId: string): Promise<true> =>
+  waitFor(() => {
+    try {
+      const cards = (JSON.parse(readFileSync(controlFile(main), 'utf8')) as { cards: Record<string, { spans?: Record<string, unknown> }> }).cards;
+      return Object.keys(cards[cardId]?.spans ?? {}).length > 0 ? true : undefined;
+    } catch {
+      return undefined;
+    }
+  }, 'the launch span recorded', 30_000);
+
+const resultOf = (client: Client, requestId: string) =>
+  waitFor(
+    () => client.messages.find((message) => (message.type === 'board.control.result' || message.type === 'board.review.result') && message.requestId === requestId),
+    `the answer to ${requestId}`,
+    30_000,
+  );
+
 describe('main.ts and the session board', { timeout: 120_000 }, () => {
   it('broadcasts the board to every client', async () => {
     const main = await startMain();
@@ -437,6 +457,57 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
 
     const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-1'), 'the answer to the plan answer', 30_000);
     expect(result).toMatchObject({ error: 'Something went wrong. Try again.' });
+  });
+
+  it("shows a review made through the card's coderay server, answers it and reads its diff", async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.mcpConnected === true, 'the card connected to coderay');
+    await waitSpan(main, cardId);
+    writeFileSync(join(main.base, 'project', 'extra.txt'), 'one\ntwo\n');
+
+    prompt(main.client, cardId, `/review ${JSON.stringify({ summary: 'Added the extra file.', files: ['extra.txt'] })}`);
+
+    const board = await waitBoard(main.client, (b) => b.cards[cardId]?.control.review?.status === 'pending', 'the review pending on the card');
+    expect(board.cards[cardId]).toMatchObject({ status: 'needs-you', control: { review: { source: 'agent', summary: 'Added the extra file.', gitless: false } } });
+    expect(board.cards[cardId]!.control.review!.files.find((file) => file.path === 'extra.txt')).toMatchObject({ op: '+', added: 2, removed: 0, kind: 'no-plan' });
+    await waitFor(() => terminalText(main.client, cardId).includes("The review is on the owner's screen"), 'the agent told to wait, its turn over', 30_000);
+    const reviewId = board.cards[cardId]!.control.review!.id;
+
+    main.client.send({ type: 'board.review.diff', requestId: 'diff-1', cardId, path: 'extra.txt' });
+    expect(await resultOf(main.client, 'diff-1')).toMatchObject({ type: 'board.review.result', error: null, diff: { added: 2, removed: 0, binary: false, missing: false } });
+    main.client.send({ type: 'board.review.diff', requestId: 'diff-2', cardId, path: 'nope.txt' });
+    expect(await resultOf(main.client, 'diff-2')).toEqual({ type: 'board.review.result', requestId: 'diff-2', error: 'Could not read the diff: That file is not in this review.' });
+
+    main.client.send({ type: 'board.review.answer', requestId: 'answer-1', cardId, reviewId, answer: { kind: 'accept' } });
+    expect(await resultOf(main.client, 'answer-1')).toEqual({ type: 'board.control.result', requestId: 'answer-1', error: null });
+    await waitFor(() => terminalText(main.client, cardId).includes('fake answer to: Changes accepted.'), 'the agent got the owner message', 30_000);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.review?.status === 'accepted', 'the review accepted');
+    main.client.send({ type: 'board.review.answer', requestId: 'answer-2', cardId, reviewId, answer: { kind: 'accept' } });
+    expect(await resultOf(main.client, 'answer-2')).toMatchObject({ error: 'That review was already answered.' });
+
+    main.client.send({ type: 'board.review.refresh', requestId: 'refresh-1', cardId });
+    expect(await resultOf(main.client, 'refresh-1')).toEqual({ type: 'board.control.result', requestId: 'refresh-1', error: null });
+    const refreshed = await waitBoard(main.client, (b) => b.cards[cardId]?.control.review?.source === 'owner', 'the on-demand review');
+    expect(refreshed.cards[cardId]!.control.review).toMatchObject({ status: null, summary: null });
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it('tells the owner a failure of its own while answering a review to try again', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.mcpConnected === true, 'the card connected to coderay');
+    prompt(main.client, cardId, `/review ${JSON.stringify({ summary: 'Nothing to show.', files: [] })}`);
+    const board = await waitBoard(main.client, (b) => b.cards[cardId]?.control.review?.status === 'pending', 'the review pending on the card');
+    await waitFor(() => terminalText(main.client, cardId).includes("The review is on the owner's screen"), 'the agent told to wait, its turn over', 30_000);
+    // The stored reviews can no longer be written.
+    const directory = projectDir(join(main.base, 'home'), join(main.base, 'project'));
+    chmodSync(directory, 0o500);
+    onTestFinished(() => chmodSync(directory, 0o700));
+
+    main.client.send({ type: 'board.review.answer', requestId: 'answer-1', cardId, reviewId: board.cards[cardId]!.control.review!.id, answer: { kind: 'accept' } });
+
+    expect(await resultOf(main.client, 'answer-1')).toMatchObject({ type: 'board.control.result', error: 'Something went wrong. Try again.' });
   });
 
   it('checks a pending plan from before a core restart again once the map is ready', async () => {

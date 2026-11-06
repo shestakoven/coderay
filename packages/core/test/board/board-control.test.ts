@@ -2,9 +2,9 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { MAX_TYPED } from '@ide/protocol';
-import type { CardEngine, CardPlanView, CardStatus, FileEdge, PlanAnswerInput } from '@ide/protocol';
+import type { CardEngine, CardPlanView, CardReviewView, CardStatus, FileEdge, PlanAnswerInput, ReviewAnswerInput, ReviewFileView } from '@ide/protocol';
 import { BoardControl } from '../../src/board/board-control';
-import { PROPOSE_REPLY } from '../../src/board/board-mcp';
+import { PROPOSE_REPLY, REVIEW_REPLY } from '../../src/board/board-mcp';
 import { BoardSessions } from '../../src/board/board-sessions';
 import { BoardError, BoardStore } from '../../src/board/board-store';
 import type { CardCommands } from '../../src/board/card-launch';
@@ -12,6 +12,7 @@ import { CardControlStore } from '../../src/board/card-control-store';
 import type { BoardEvent, StatusSignal } from '../../src/board/card-status';
 import { LaunchSettingsStore } from '../../src/board/launch-settings';
 import { createRun, type GitRun } from '../../src/git/git-run';
+import { ShadowRepo } from '../../src/history/shadow';
 import type { TerminalService } from '../../src/terminal/terminal-service';
 import { isolateGit, makeRepo, put, sh } from '../git/fixture';
 import { tempDir } from '../helpers';
@@ -62,9 +63,20 @@ interface Harness {
   root: string;
 }
 
-async function setup(options: { root?: string; ready?: boolean; ids?: 'counted' | 'random'; git?: (cwd: string) => GitRun } = {}): Promise<Harness> {
+interface SetupOptions {
+  root?: string;
+  ready?: boolean;
+  ids?: 'counted' | 'random';
+  git?: (cwd: string) => GitRun;
+  // Reviews count changed files from a real shadow repo in a tmp dir.
+  shadow?: boolean;
+  quietMs?: number;
+}
+
+async function setup(options: SetupOptions = {}): Promise<Harness> {
   const root = options.root ?? (await makeRepo(FILES));
   const home = tempDir('ide-board-control-home-');
+  const shadow = options.shadow ? await ShadowRepo.open(tempDir('ide-board-control-shadow-')) : null;
   const input = vi.fn<(id: string, data: string) => void>();
   const terminals = { open: vi.fn(), input, close: vi.fn(async () => {}) } as unknown as TerminalService;
   const board = new BoardStore({ path: join(home, 'board.json') });
@@ -76,11 +88,13 @@ async function setup(options: { root?: string; ready?: boolean; ids?: 'counted' 
     root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: {}, commands: COMMANDS, runDir: join(home, 'run'),
     hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId: async () => null, branchOf: async () => 'main',
     mcpUrl: () => MCP_URL, control: (cardId) => control.control(cardId), pending: (cardId) => control.pending(cardId),
+    ...(options.quietMs === undefined ? {} : { quietMs: options.quietMs }),
   });
   let sequence = 0;
   control = new BoardControl({
     root, store, sessions, indexed: () => index.files, edges: () => index.edges, indexReady: () => index.ready, now: () => clock.now,
     ...(options.git ? { git: options.git } : {}),
+    ...(shadow === null ? {} : { shadow: () => Promise.resolve(shadow) }),
     ...(options.ids === 'random' ? {} : { newId: () => (sequence += 1).toString(16).padStart(16, '0') }),
   });
   const changes: string[] = [];
@@ -749,5 +763,465 @@ describe('BoardControl', () => {
       expect(typedTexts(h)).toEqual([]);
       expect(planOf(h, id).status).toBe('pending');
     });
+  });
+});
+
+const lines = (...rows: string[]): string => rows.map((row) => `${row}\n`).join('');
+
+const ACCEPT: ReviewAnswerInput = { kind: 'accept' };
+const ALREADY_ANSWERED = 'That review was already answered.';
+const NOT_IN_REVIEW = 'That file is not in this review.';
+
+// Against FILES: a.ts gains two lines and loses one, c.ts is new, policy.ts changes its only line.
+const A_EDITED = lines("import { b } from './b';", 'export const a = b + 1;', 'export const more = 2;');
+const C_NEW = lines('export const c = 1;', 'export const d = 2;', 'export const e = 3;');
+const POLICY_EDITED = lines('export const policy = 2;');
+const B_EDITED = lines('export const b = 3;');
+
+const REVIEWED_PLAN = {
+  title: 'Move the check',
+  summary: 'The check moves next to the other policy code.',
+  parts: [
+    { path: 'src/a.ts', role: 'calls the check', kind: 'change' },
+    { path: 'src/b.ts', role: 'planned, then left alone', kind: 'change' },
+    { path: 'src/c.ts', role: 'the new home', kind: 'new' },
+  ],
+  links: [],
+};
+
+const view = (path: string, kind: ReviewFileView['kind'], op: ReviewFileView['op'], added: number, removed: number): ReviewFileView =>
+  ({ path, kind, op, added, removed, binary: false, tooLarge: false, alsoChangedBy: null });
+
+// The card's launch span is recorded, so the edits a test makes next are the agent's.
+async function startSpanned(h: Harness, engine: CardEngine = 'claude'): Promise<string> {
+  const id = await startCard(h, engine);
+  await vi.waitFor(() => expect(h.store.read(id).spans[h.root]).toBeDefined(), { timeout: 5000 });
+  return id;
+}
+
+const spanStart = (h: Harness, id: string): number | undefined => h.store.read(id).spans[h.root]?.at;
+const reviewOf = (h: Harness, id: string): CardReviewView => h.control.control(id).review!;
+const show = (h: Harness, id: string, files: string[], summary = 'Done.'): Promise<string> => h.control.toolsFor(id).review({ summary, files });
+const respond = (h: Harness, id: string, input: ReviewAnswerInput, review: CardReviewView = reviewOf(h, id)): void => h.control.answerReview(id, review.id, input);
+
+// The plan is approved at `at`, and the span a review counts from starts then.
+async function approveAt(h: Harness, id: string, plan: object, at: number): Promise<CardPlanView> {
+  await propose(h, id, plan);
+  await send(h, id, 'turn-end');
+  const proposed = planOf(h, id);
+  h.clock.now = at;
+  answer(h, id, proposed);
+  await vi.waitFor(() => expect(spanStart(h, id)).toBe(at), { timeout: 5000 });
+  return proposed;
+}
+
+async function refusesLater(run: () => Promise<unknown>, message: string): Promise<void> {
+  const error = await Promise.resolve().then(run).then(() => null, (reason: unknown) => reason as Error);
+  expect(error).toBeInstanceOf(BoardError);
+  expect(error?.message).toBe(message);
+}
+
+// Counts the file lists a review computes: each one starts with `diff --name-status`.
+function countingGit() {
+  const state = { computations: 0 };
+  return {
+    git: (cwd: string): GitRun => {
+      const run = createRun(cwd);
+      return (args, options) => {
+        if (args.includes('--name-status')) state.computations += 1;
+        return run(args, options);
+      };
+    },
+    computations: (): number => state.computations,
+    reset(): void {
+      state.computations = 0;
+    },
+  };
+}
+
+describe('BoardControl reviews', () => {
+  it('a review is checked against the span and the plan', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/b.ts': lines('export const b = 2;') });
+    const plan = await approveAt(h, id, REVIEWED_PLAN, 5_000);
+    await put(h.root, { 'src/a.ts': A_EDITED, 'src/c.ts': C_NEW, 'src/policy/policy.ts': POLICY_EDITED, 'notes.txt': lines('todo') });
+    h.index.edges = [{ from: 'src/a.ts', to: 'src/c.ts', kind: 'import' }, { from: 'src/a.ts', to: 'src/b.ts', kind: 'import' }];
+    h.clock.now = 6_000;
+    h.changes.length = 0;
+
+    const reply = await show(h, id, ['./src/a.ts', join(h.root, 'src/c.ts'), 'src/policy/policy.ts', 'src/ghost.ts'], 'Moved the check.');
+
+    expect(reply).toBe(REVIEW_REPLY);
+    expect(reviewOf(h, id)).toEqual({
+      id: expect.any(String), source: 'agent', summary: 'Moved the check.', status: 'pending', planId: plan.id, spanFrom: 5_000,
+      computedAt: 6_000, decidedAt: null, worktreeOutside: false, gitless: false,
+      links: [{ from: 'src/a.ts', to: 'src/c.ts', source: 'code' }],
+      files: [
+        view('src/policy/policy.ts', 'off-plan', '~', 1, 1),
+        view('notes.txt', 'unreported', '+', 1, 0),
+        expect.objectContaining({ path: 'src/ghost.ts', kind: 'reported-unchanged', added: 0, removed: 0, binary: false, tooLarge: false, alsoChangedBy: null }),
+        view('src/a.ts', 'as-planned', '~', 2, 1),
+        view('src/c.ts', 'as-planned', '+', 3, 0),
+        view('src/b.ts', 'not-changed', '~', 0, 0),
+      ],
+    });
+    expect(h.sessions.view().cards[id]!.control.review).toEqual(reviewOf(h, id));
+    expect(h.control.pending(id)).toBe(true);
+    expect(statusOf(h, id)).toBe('needs-you');
+    expect(h.changes).toContain(id);
+  });
+
+  it('a review that does not fit the schema is rejected', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    const rejected = (raw: unknown) => expect(Promise.resolve().then(() => h.control.toolsFor(id).review(raw))).rejects.toThrow();
+
+    await rejected('nonsense');
+    await rejected({ summary: 'No files' });
+    await rejected({ summary: 'Files that are not paths', files: [1] });
+
+    expect(h.control.control(id).review).toBeNull();
+    expect(h.control.pending(id)).toBe(false);
+
+    await show(h, id, ['src/a.ts']);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'pending' });
+  });
+
+  it('a review has no links before the index is ready', async () => {
+    const h = await setup({ shadow: true, ready: false });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED, 'src/c.ts': C_NEW });
+    h.index.edges = [{ from: 'src/a.ts', to: 'src/c.ts', kind: 'import' }];
+
+    await show(h, id, ['src/a.ts', 'src/c.ts']);
+
+    expect(reviewOf(h, id).files.map((file) => file.path)).toEqual(['src/a.ts', 'src/c.ts']);
+    expect(reviewOf(h, id).links).toEqual([]);
+  });
+
+  it('a file another card reported is marked, and left out when this card did not report it', async () => {
+    const h = await setup({ shadow: true });
+    const first = await startSpanned(h, 'claude');
+    const second = await startSpanned(h, 'codex');
+    await put(h.root, { 'src/a.ts': A_EDITED, 'src/c.ts': C_NEW });
+
+    await show(h, first, ['src/a.ts', 'src/c.ts']);
+    await show(h, second, ['src/a.ts']);
+
+    expect(reviewOf(h, first).files.map((file) => [file.path, file.alsoChangedBy])).toEqual([['src/a.ts', null], ['src/c.ts', null]]);
+    expect(reviewOf(h, second).files).toEqual([{ ...view('src/a.ts', 'no-plan', '~', 2, 1), alsoChangedBy: h.sessions.view().cards[first]!.title }]);
+  });
+
+  it('an on-demand review has no plan comparison', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await approveAt(h, id, REVIEWED_PLAN, 5_000);
+    await put(h.root, { 'src/a.ts': A_EDITED, 'src/c.ts': C_NEW });
+    h.clock.now = 7_000;
+    expect(h.control.control(id).review).toBeNull();
+    expect(h.control.control(id).filesChanged).toBeNull();
+
+    await h.control.refresh(id);
+
+    expect(reviewOf(h, id)).toMatchObject({ source: 'owner', summary: null, status: null, spanFrom: 5_000, computedAt: 7_000, decidedAt: null, gitless: false, links: [] });
+    expect(reviewOf(h, id).files).toEqual([view('src/a.ts', 'no-plan', '~', 2, 1), view('src/c.ts', 'no-plan', '+', 3, 0)]);
+    expect(h.control.control(id).filesChanged).toBe(2);
+    expect(h.control.pending(id)).toBe(false);
+    expect(statusOf(h, id)).toBe('idle');
+  });
+
+  it('accept types the answer and starts a new span', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await show(h, id, ['src/a.ts']);
+    await send(h, id, 'turn-end');
+    h.clock.now = 8_000;
+    h.changes.length = 0;
+
+    respond(h, id, ACCEPT);
+
+    expect(typedTexts(h)).toEqual(['Changes accepted.']);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'accepted', decidedAt: 8_000 });
+    expect(h.control.pending(id)).toBe(false);
+    expect(statusOf(h, id)).toBe('idle');
+    expect(h.changes).toContain(id);
+    await vi.waitFor(() => expect(spanStart(h, id)).toBe(8_000), { timeout: 5000 });
+    expect(Object.keys(h.store.read(id).spans)).toEqual([h.root]);
+
+    await put(h.root, { 'src/b.ts': B_EDITED });
+    h.clock.now = 9_000;
+    await h.control.refresh(id);
+
+    expect(reviewOf(h, id)).toMatchObject({ source: 'owner', spanFrom: 8_000 });
+    expect(reviewOf(h, id).files).toEqual([view('src/b.ts', 'no-plan', '~', 1, 1)]);
+  });
+
+  it('a second accept is refused', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await show(h, id, []);
+    await send(h, id, 'turn-end');
+    const review = reviewOf(h, id);
+    respond(h, id, ACCEPT, review);
+    h.clock.now = 9_000;
+
+    refuses(() => respond(h, id, ACCEPT, review), ALREADY_ANSWERED);
+    refuses(() => respond(h, id, { kind: 'send-back', notes: ['Wait'] }, review), ALREADY_ANSWERED);
+
+    expect(typedTexts(h)).toEqual(['Changes accepted.']);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'accepted', decidedAt: 1_000 });
+  });
+
+  it('send back types the notes and keeps the span', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await show(h, id, ['src/a.ts']);
+    await send(h, id, 'turn-end');
+    const first = reviewOf(h, id);
+    const long = Array.from({ length: 16 }, () => 'n'.repeat(500));
+    const longText = ['Changes sent back. Notes:', ...long.map((note) => `- ${note}`), 'Fix these and show the review again.'].join('\n');
+
+    refuses(() => respond(h, id, { kind: 'send-back', notes: long }, first), `Your notes are too long to type: ${longText.length} of ${MAX_TYPED} characters.`);
+    expect(typedTexts(h)).toEqual([]);
+    expect(reviewOf(h, id).status).toBe('pending');
+    h.clock.now = 3_000;
+    respond(h, id, { kind: 'send-back', notes: ['Keep the helper', 'Add a test'] }, first);
+
+    expect(typedTexts(h)).toEqual(['Changes sent back. Notes:\n- Keep the helper\n- Add a test\nFix these and show the review again.']);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'sent-back', decidedAt: 3_000 });
+    expect(h.control.pending(id)).toBe(false);
+    expect(statusOf(h, id)).toBe('idle');
+
+    await put(h.root, { 'src/b.ts': B_EDITED });
+    await show(h, id, ['src/a.ts', 'src/b.ts'], 'Fixed.');
+    const second = reviewOf(h, id);
+    expect(second.id).not.toBe(first.id);
+    expect(second).toMatchObject({ status: 'pending', summary: 'Fixed.', spanFrom: 1_000 });
+    expect(second.files.map((file) => file.path)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  // The review an agent shows without a plan: a.ts reported, notes.txt changed but not reported, ghost.ts reported but unchanged.
+  async function askable(h: Harness): Promise<{ id: string; review: CardReviewView }> {
+    const id = await startSpanned(h);
+    await put(h.root, { 'src/a.ts': A_EDITED, 'notes.txt': lines('todo') });
+    await show(h, id, ['src/a.ts', 'src/ghost.ts']);
+    await send(h, id, 'turn-end');
+    return { id, review: reviewOf(h, id) };
+  }
+
+  it('ask why types the prepared question', async () => {
+    const h = await setup({ shadow: true });
+    const { id, review } = await askable(h);
+    expect(review.files.map((file) => [file.path, file.kind])).toEqual([['notes.txt', 'unreported'], ['src/ghost.ts', 'reported-unchanged'], ['src/a.ts', 'no-plan']]);
+
+    respond(h, id, { kind: 'ask-why', path: 'notes.txt' }, review);
+    await send(h, id, 'turn-end');
+    respond(h, id, { kind: 'ask-why', path: 'src/ghost.ts' }, review);
+
+    expect(typedTexts(h)).toEqual([
+      'notes.txt changed but was not in your review. Did you change it?',
+      'You reported src/ghost.ts as changed, but it did not change. Why?',
+    ]);
+    expect(reviewOf(h, id)).toMatchObject({ id: review.id, status: 'pending', decidedAt: null });
+    expect(h.control.pending(id)).toBe(true);
+    expect(statusOf(h, id)).toBe('needs-you');
+    refuses(() => respond(h, id, { kind: 'ask-why', path: 'src/b.ts' }, review), NOT_IN_REVIEW);
+    expect(typedTexts(h)).toHaveLength(2);
+  });
+
+  it('a hand-typed prompt answers the review in the terminal', async () => {
+    const h = await setup({ shadow: true });
+    const claude = await startSpanned(h, 'claude');
+    const codex = await startSpanned(h, 'codex');
+    for (const id of [claude, codex]) {
+      await show(h, id, []);
+      await send(h, id, 'turn-end');
+      expect(statusOf(h, id)).toBe('needs-you');
+    }
+    h.clock.now = 9_000;
+
+    await send(h, claude, 'prompt', { prompt: 'Looks fine, but rename it' });
+    h.sessions.input(codex, '\r');
+    await settle();
+
+    for (const id of [claude, codex]) {
+      expect(reviewOf(h, id)).toMatchObject({ status: 'answered', decidedAt: 9_000 });
+      expect(statusOf(h, id)).toBe('working');
+    }
+    expect(typedTexts(h)).toEqual([]);
+  });
+
+  it('a typed ask why on claude keeps the review pending', async () => {
+    const h = await setup({ shadow: true });
+    const { id } = await askable(h);
+
+    respond(h, id, { kind: 'ask-why', path: 'notes.txt' });
+    await send(h, id, 'prompt', { prompt: 'notes.txt changed but was not in your review. Did you change it?' });
+
+    expect(reviewOf(h, id)).toMatchObject({ status: 'pending', decidedAt: null });
+    expect(statusOf(h, id)).toBe('needs-you');
+
+    await send(h, id, 'turn-end');
+    await send(h, id, 'prompt', { prompt: 'Fine, keep it' });
+    expect(reviewOf(h, id).status).toBe('answered');
+  });
+
+  it('files changed follows turn ends with a debounce', async () => {
+    const counter = countingGit();
+    const h = await setup({ shadow: true, git: counter.git, quietMs: 50 });
+    const filesChanged = (id: string): number | null => h.control.control(id).filesChanged;
+    const claude = await startSpanned(h, 'claude');
+    expect(filesChanged(claude)).toBeNull();
+    counter.reset();
+
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await send(h, claude, 'turn-end');
+    await vi.advanceTimersByTimeAsync(300);
+    await put(h.root, { 'src/b.ts': B_EDITED });
+    await send(h, claude, 'turn-end');
+    await vi.waitFor(() => expect(filesChanged(claude)).toBe(2), { timeout: 5000 });
+    expect(counter.computations()).toBe(1);
+
+    await put(h.root, { 'src/c.ts': C_NEW });
+    await send(h, claude, 'turn-end');
+    await vi.waitFor(() => expect(filesChanged(claude)).toBe(3), { timeout: 5000 });
+    expect(counter.computations()).toBe(2);
+
+    const quiet = await startSpanned(h, 'opencode');
+    counter.reset();
+    await put(h.root, { 'src/d.ts': C_NEW });
+    h.sessions.input(quiet, 'fix it');
+    await settle();
+    h.sessions.input(quiet, '\r');
+    await settle();
+    h.sessions.output(quiet, 'tick');
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => expect(filesChanged(quiet)).toBe(1), { timeout: 5000 });
+    expect(counter.computations()).toBe(1);
+  });
+
+  it('diff refuses a path outside the review', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await refusesLater(() => h.control.diff(id, 'src/a.ts'), NOT_IN_REVIEW);
+    await put(h.root, { 'src/a.ts': A_EDITED });
+    await h.control.refresh(id);
+
+    for (const path of ['src/b.ts', 'src/nowhere.ts', '../outside.txt']) await refusesLater(() => h.control.diff(id, path), NOT_IN_REVIEW);
+
+    expect(await h.control.diff(id, 'src/a.ts')).toMatchObject({ added: 2, removed: 1 });
+  });
+
+  it('diff returns the hunks of a file against the span that holds it', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    const tree = tempDir('ide-board-control-tree-');
+    sh(h.root, 'worktree', 'add', '-q', '--detach', tree);
+    await send(h, id, 'tool-done', { cwd: tree });
+    await vi.waitFor(() => expect(h.sessions.view().cards[id]!.workTop).toBe(tree), { timeout: 5000 });
+    await vi.waitFor(() => expect(Object.keys(h.store.read(id).spans).sort()).toEqual([h.root, tree].sort()), { timeout: 5000 });
+    await put(tree, { 'src/a.ts': lines("import { b } from './b';", 'export const a = b + 1;') });
+    await put(h.root, { 'src/c.ts': lines('export const c = 1;', 'export const d = 2;') });
+    await h.control.refresh(id);
+
+    expect(await h.control.diff(id, 'src/a.ts')).toEqual({
+      binary: false, truncated: false, missing: false, added: 1, removed: 1,
+      hunks: [{
+        oldStart: 1, oldLines: 2, newStart: 1, newLines: 2,
+        lines: [{ op: 'context', text: "import { b } from './b';" }, { op: 'del', text: 'export const a = b;' }, { op: 'add', text: 'export const a = b + 1;' }],
+      }],
+    });
+    expect(await h.control.diff(id, 'src/c.ts')).toMatchObject({
+      added: 2, removed: 0, hunks: [{ lines: [{ op: 'add', text: 'export const c = 1;' }, { op: 'add', text: 'export const d = 2;' }] }],
+    });
+  });
+
+  it('a gitless project gets an empty gitless review', async () => {
+    const root = tempDir('ide-board-plain-');
+    await put(root, { 'src/d.ts': 'd' });
+    const h = await setup({ root, shadow: true });
+    const id = await startCard(h);
+    await send(h, id, 'tool-done', { cwd: root });
+    await vi.waitFor(() => expect(h.sessions.view().cards[id]!.workTop).toBe(root), { timeout: 5000 });
+    await put(root, { 'src/d.ts': 'edited', 'src/new.ts': 'new' });
+    h.clock.now = 4_000;
+
+    await h.control.refresh(id);
+
+    expect(reviewOf(h, id)).toMatchObject({ source: 'owner', status: null, gitless: true, files: [], links: [], computedAt: 4_000, decidedAt: null });
+    expect(h.control.control(id).filesChanged).toBeNull();
+    expect(h.control.pending(id)).toBe(false);
+  });
+
+  it('a review answer is refused while the agent is working, asking or stopped', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await put(h.root, { 'notes.txt': lines('todo') });
+    await send(h, id, 'prompt', { prompt: 'Tidy the notes' });
+    await show(h, id, []);
+    expect(statusOf(h, id)).toBe('needs-you');
+
+    refuses(() => respond(h, id, ACCEPT), WORKING);
+    await send(h, id, 'permission');
+    refuses(() => respond(h, id, { kind: 'send-back', notes: ['Redo it'] }), ASKING);
+    await send(h, id, 'tool-done');
+    refuses(() => respond(h, id, { kind: 'ask-why', path: 'notes.txt' }), WORKING);
+    h.sessions.exited(id, 0);
+    refuses(() => respond(h, id, ACCEPT), 'That session is not running.');
+
+    expect(typedTexts(h)).toEqual([]);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'pending', decidedAt: null });
+  });
+
+  it('a restart into a new conversation closes the pending review, a resume keeps it', async () => {
+    const h = await setup({ shadow: true });
+    const resumed = await startSpanned(h);
+    const restarted = await startSpanned(h);
+    for (const id of [resumed, restarted]) {
+      await show(h, id, []);
+      await send(h, id, 'turn-end');
+    }
+    const kept = reviewOf(h, resumed);
+    const closed = reviewOf(h, restarted);
+    for (const id of [resumed, restarted]) await h.sessions.stop(id);
+
+    await h.sessions.resume(resumed, 100, 30);
+    await h.sessions.restart(restarted, 100, 30);
+
+    expect(h.control.pending(restarted)).toBe(false);
+    expect(h.control.control(restarted).review?.status).not.toBe('pending');
+    expect(statusOf(h, restarted)).toBe('idle');
+    refuses(() => respond(h, restarted, ACCEPT, closed), 'This review was for an earlier conversation.');
+    expect(typedTexts(h)).toEqual([]);
+
+    expect(h.control.pending(resumed)).toBe(true);
+    expect(reviewOf(h, resumed)).toMatchObject({ id: kept.id, status: 'pending' });
+    expect(statusOf(h, resumed)).toBe('needs-you');
+    respond(h, resumed, ACCEPT, kept);
+    expect(typedTexts(h)).toEqual(['Changes accepted.']);
+  });
+
+  it('an answer is stored before it is typed', async () => {
+    const h = await setup({ shadow: true });
+    const id = await startSpanned(h);
+    await show(h, id, []);
+    await send(h, id, 'turn-end');
+    const review = reviewOf(h, id);
+
+    const failing = vi.spyOn(h.store, 'write').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    expect(() => respond(h, id, ACCEPT, review)).toThrow();
+    failing.mockRestore();
+
+    expect(typedTexts(h)).toEqual([]);
+    expect(reviewOf(h, id)).toMatchObject({ status: 'pending', decidedAt: null });
+    expect(h.control.pending(id)).toBe(true);
+    respond(h, id, ACCEPT, review);
+    expect(typedTexts(h)).toEqual(['Changes accepted.']);
+    expect(reviewOf(h, id).status).toBe('accepted');
   });
 });

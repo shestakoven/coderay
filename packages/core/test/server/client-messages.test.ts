@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseClientMessage } from '../../src/server/client-messages';
+import { parseClientMessage, unparsedResult } from '../../src/server/client-messages';
 
 describe('parseClientMessage', () => {
   it('parses a chat message with its text', () => {
@@ -293,5 +293,56 @@ describe('parseClientMessage', () => {
       expect(parse({ ...approve, answer: { kind: 'approve', notes: notes(41) } })).toBeNull();
       expect(parse({ ...approve, answer: { kind: 'notes', notes: notes(41) } })).toBeNull();
     });
+  });
+
+  describe('board.review messages', () => {
+    const CARD = '0123456789abcdef';
+    const REVIEW = 'fedcba9876543210';
+    const answer = (body: object) => ({ type: 'board.review.answer', requestId: 'req-1', cardId: CARD, reviewId: REVIEW, answer: body });
+    const diff = (path: string) => ({ type: 'board.review.diff', requestId: 'req-3', cardId: CARD, path });
+    const parse = (message: unknown) => parseClientMessage(JSON.stringify(message));
+
+    it('accepts the review messages with request ids', () => {
+      const messages = [
+        answer({ kind: 'accept' }),
+        answer({ kind: 'send-back', notes: ['Keep it small', 'Add a test'] }),
+        answer({ kind: 'ask-why', path: 'src/a.ts' }),
+        { type: 'board.review.refresh', requestId: 'req-2', cardId: CARD },
+        diff('src/a.ts'),
+      ];
+
+      for (const message of messages) {
+        expect(parse(message)).toEqual(message);
+        const unanswerable: Record<string, unknown> = { ...message };
+        delete unanswerable.requestId;
+        expect(parse(unanswerable)).toBeNull();
+      }
+    });
+
+    it('rejects a path with ..', () => {
+      expect(parse(answer({ kind: 'ask-why', path: 'src/a.ts' }))).not.toBeNull();
+      expect(parse(diff('src/a.ts'))).not.toBeNull();
+      for (const path of ['../secret.txt', 'src/../../secret.txt', '..']) {
+        expect(parse(answer({ kind: 'ask-why', path }))).toBeNull();
+        expect(parse(diff(path))).toBeNull();
+      }
+    });
+  });
+});
+
+describe('unparsedResult', () => {
+  it('answers a review request that did not parse with an error under its request id', () => {
+    const result = (message: object) => unparsedResult(JSON.stringify(message));
+    const unreadable = expect.stringMatching(/\S/);
+    const card = { cardId: 7 };
+
+    expect(result({ type: 'board.review.answer', requestId: 'req-1', ...card, reviewId: 'x', answer: { kind: 'accept' } }))
+      .toEqual({ type: 'board.control.result', requestId: 'req-1', error: unreadable });
+    expect(result({ type: 'board.review.refresh', requestId: 'req-2', ...card }))
+      .toEqual({ type: 'board.control.result', requestId: 'req-2', error: unreadable });
+    expect(result({ type: 'board.review.diff', requestId: 'req-3', ...card, path: 'src/a.ts' }))
+      .toEqual({ type: 'board.review.result', requestId: 'req-3', error: unreadable });
+    expect(result({ type: 'board.review.refresh', ...card })).toBeNull();
+    expect(unparsedResult('not json')).toBeNull();
   });
 });
