@@ -3,6 +3,8 @@ import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff
 import { isMac } from '../project/shortcuts';
 import type { TerminalHub } from '../terminal/terminal-hub';
 import { PlanScheme } from './PlanScheme';
+import { ReviewScheme } from './ReviewScheme';
+import { reviewHeading } from './review-scheme-model';
 import { Splitter } from './Splitter';
 import './scheme.css';
 
@@ -142,8 +144,9 @@ export function SchemePane({
   };
 
   const plan = shown === 'plan' ? card.control.plan : null;
+  const review = shown === 'review' ? card.control.review : null;
   // The heading names what the pane shows; the tabs name the view.
-  const heading = plan?.title.trim() ? plan.title : TAB_LABELS[shown];
+  const heading = plan?.title.trim() ? plan.title : review ? reviewHeading(review) : TAB_LABELS[shown];
 
   return (
     <aside className={stacked ? 'scheme is-stacked' : 'scheme'} style={stacked ? { height: width } : { width }} aria-label="Scheme" onKeyDown={onKeyDown}>
@@ -159,7 +162,7 @@ export function SchemePane({
         onDragEnd={onDragEnd}
       />
       <div className="scheme-head">
-        <h2 className="scheme-title" title={heading}>{heading}</h2>
+        <h2 className={review?.summary?.trim() ? 'scheme-title is-wrapping' : 'scheme-title'} title={heading}>{heading}</h2>
         <div className="scheme-tabs" role="tablist" aria-label="Scheme view">
           {tabs.map((entry) => (
             <button
@@ -182,7 +185,7 @@ export function SchemePane({
           <CloseIcon />
         </button>
       </div>
-      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan ? 'scheme-body is-flush' : 'scheme-body'}>
+      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan || review ? 'scheme-body is-flush' : 'scheme-body'}>
         {plan && (
           <PlanScheme
             key={`${plan.id}:${plan.revision}`}
@@ -196,6 +199,7 @@ export function SchemePane({
             onResume={onResume}
           />
         )}
+        {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} />}
         {wantsReview && (reviewError !== null ? (
           <div className="scheme-error">
             <p className="scheme-error-line" role="alert">{reviewError}</p>

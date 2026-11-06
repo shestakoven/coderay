@@ -48,6 +48,15 @@
   text-overflow: ellipsis;
 }
 
+/* A review's summary line may need two lines before it is cut. */
+.scheme-title.is-wrapping {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .scheme-tabs {
   display: inline-flex;
   flex: none;
@@ -231,6 +240,10 @@
 .slegend-swatch.change { border-color: color-mix(in oklch, var(--off-plan) 80%, transparent); }
 .slegend-swatch.new { border: 1px dashed var(--needs-you); }
 .slegend-swatch.missing { border-color: var(--missing); }
+.slegend-swatch.plain { background: var(--surface); }
+.slegend-swatch.off { border-color: color-mix(in oklch, var(--off-plan) 75%, transparent); background: color-mix(in oklch, var(--off-plan) 7%, transparent); }
+.slegend-swatch.skip { border-style: dashed; background: none; }
+.slegend-swatch.unreported { border-color: color-mix(in oklch, var(--off-plan) 75%, transparent); background: var(--surface); }
 
 .slegend-claim {
   width: 16px;
@@ -363,6 +376,25 @@
   --spart-hover: color-mix(in oklch, var(--missing) 12%, transparent);
 }
 .spart.missing .spart-line { color: var(--missing-text); }
+
+/* Review parts: as planned is plain with its numbers in the diff's colours; off the plan and the review's gaps are amber; planned but not
+   changed is a dashed outline with no fill; the overflow is a dashed box that lists the rest. */
+.spart.plain .n-add, .spart.more .n-add { color: var(--working-text); }
+.spart.plain .n-del, .spart.more .n-del { color: var(--missing-text); }
+.spart.off {
+  --spart-border: color-mix(in oklch, var(--off-plan) 75%, transparent);
+  --spart-fill: color-mix(in oklch, var(--off-plan) 7%, transparent);
+  --spart-hover: color-mix(in oklch, var(--off-plan) 12%, transparent);
+}
+.spart.unreported { --spart-border: color-mix(in oklch, var(--off-plan) 75%, transparent); }
+.spart.off .spart-line, .spart.unreported .spart-line { color: var(--off-plan-text); }
+.spart.skip, .spart.more {
+  --spart-fill: transparent;
+  --spart-hover: color-mix(in oklch, var(--raised) 60%, transparent);
+}
+.bsess .scheme .spart.skip, .bsess .scheme .spart.skip:hover, .bsess .scheme .spart.more, .bsess .scheme .spart.more:hover { border-style: dashed; }
+.spart.skip .spart-file { color: color-mix(in oklch, var(--fg-2) 55%, var(--muted)); }
+.spart.more .spart-file { color: var(--fg-2); }
 
 /* A note's pin: a numbered blue dot over the part's top-right corner, and the same dot by the note under the scheme. */
 .spart-pin {
@@ -584,6 +616,245 @@
 .bsess .scheme .bsess-primary[aria-disabled='true'] { color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
 .bsess .scheme .bsess-secondary[aria-disabled='true'] { color: var(--muted); background: none; cursor: default; }
 
+/* The Review tab: the count line in the diff's colours, the empty line, the list a group part opens, and the files worth a look. */
+.rscheme-count .n-add { color: var(--working-text); }
+.rscheme-count .n-del { color: var(--missing-text); }
+
+.rscheme-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-1);
+}
+
+.rscheme-empty-line {
+  margin: 0;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.rscheme-empty .sghost { margin-left: -2px; }
+
+.rscheme-group {
+  margin-top: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  animation: scheme-fade var(--dur-normal) var(--ease-out);
+}
+
+.rscheme-files {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.bsess .rscheme-file {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  text-align: left;
+  cursor: default;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .rscheme-file:hover, .bsess .rscheme-file.is-selected { background: var(--raised); }
+.rscheme-file .spath { min-width: 0; margin-right: auto; }
+
+.rscheme-file-line {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rscheme-file-line .n-add { color: var(--working-text); }
+.rscheme-file-line .n-del { color: var(--missing-text); }
+
+.rscheme-worth {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.rscheme-worth-head {
+  margin: 0;
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.rscheme-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rscheme-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.rscheme-row > .bico { flex: none; color: var(--muted); }
+.rscheme-row.is-surprise > .bico { color: var(--off-plan); }
+
+.rscheme-row-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.rscheme-row.is-surprise .spath-file { color: var(--off-plan-text); }
+
+.bsess .rscheme-ask { position: relative; }
+.bsess .rscheme-ask[aria-disabled='true'] { color: var(--muted); background: none; cursor: default; }
+.bsess .rscheme-ask[aria-disabled='true']:hover { border-color: var(--border-strong); }
+
+.rscheme-note-title {
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+}
+
+/* A ghost button: text only, for Refresh and Back. */
+.bsess .sghost {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .sghost:hover { background: var(--raised); color: var(--fg); }
+.bsess .sghost:active { background: var(--surface); }
+.bsess .sghost.is-loading { cursor: progress; }
+.bsess .sghost[aria-disabled='true'] { color: var(--muted); background: none; cursor: default; }
+.sghost .bspin, .rscheme-ask .bspin { border-color: color-mix(in oklch, var(--fg) 30%, transparent); border-top-color: var(--fg); }
+
+/* Open diff: the file's diff in place of the scheme, its head row fixed and the diff scrolling under it. */
+.sdiff {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  animation: scheme-fade var(--dur-normal) var(--ease-out);
+}
+
+.sdiff-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0 var(--space-5) 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bsess .sdiff-back { height: 28px; padding: 0 10px 0 4px; }
+
+.sdiff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.sdiff-path .spath { direction: ltr; unicode-bidi: isolate; overflow-wrap: normal; }
+.sdiff-path .spath-file { color: var(--fg); }
+
+.sdiff-counts {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sdiff-counts .n-add { color: var(--working-text); }
+.sdiff-counts .n-del { color: var(--missing-text); }
+
+.sdiff-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.sdiff-ghosts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.sdiff-ghost {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.sdiff-note {
+  margin: 0;
+  color: var(--muted);
+}
+
+.sdiff .diff-view {
+  max-height: none;
+  margin: 0;
+  overflow: clip;
+  border-radius: var(--radius-card);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+}
+
+.sdiff .diff-row { grid-template-columns: 40px 40px 16px minmax(0, 1fr); }
+.sdiff .diff-hunk-head {
+  position: sticky;
+  top: calc(-1 * var(--space-3));
+  z-index: 1;
+  padding: 3px 12px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+
+.sdiff .diff-hunk-head .add { color: var(--working-text); }
+.sdiff .diff-hunk-head .del { color: var(--missing-text); }
+
 /* The splitter: an 8px grip over the pane's edge, a 2px line when hovered, dragged or focused. */
 .ssplit {
   position: absolute;
@@ -627,5 +898,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .scheme, .scheme.is-stacked { animation-name: scheme-fade; }
-  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after, .spart, .bsess .pscheme-remove { transition-property: opacity; }
+  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after, .spart, .bsess .pscheme-remove, .bsess .rscheme-file, .bsess .sghost { transition-property: opacity; }
 }
