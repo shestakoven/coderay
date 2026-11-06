@@ -118,10 +118,11 @@ async function planPending(h: Rig, id: string): Promise<void> {
   await send(h, id, 'turn-end');
 }
 
-// The card's agent moves into a linked worktree and the hook reports it.
+// The card's agent moves into a linked worktree and the hook reports it. Returns once the span job it started has ended.
 async function moveTo(h: Rig, id: string, top: string, signal: StatusSignal = 'tool-done', cwd = top): Promise<void> {
   await send(h, id, signal, { cwd });
   await vi.waitFor(() => expect(h.sessions.record(id)?.workTop).toBe(top), { timeout: 5000 });
+  await h.control.changedFiles(id);
 }
 
 function newWorktree(root: string, flags: string[], from?: string): string {

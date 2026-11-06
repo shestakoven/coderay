@@ -1018,6 +1018,7 @@ describe('BoardControl reviews', () => {
     expect(review.files.map((file) => [file.path, file.kind])).toEqual([['notes.txt', 'unreported'], ['src/ghost.ts', 'reported-unchanged'], ['src/a.ts', 'no-plan']]);
 
     respond(h, id, { kind: 'ask-why', path: 'notes.txt' }, review);
+    await vi.advanceTimersByTimeAsync(100);
     await send(h, id, 'turn-end');
     respond(h, id, { kind: 'ask-why', path: 'src/ghost.ts' }, review);
 
