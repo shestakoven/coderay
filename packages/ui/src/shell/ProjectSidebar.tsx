@@ -183,14 +183,17 @@ export function ProjectSidebar({
               <span className="side-letter" aria-hidden="true">{projectLetter(label)}</span>
               <span className="side-name">{label}</span>
               {count > 0 ? (
-                <span className="side-badge" aria-label={`${count} need you`}>{count}</span>
+                <>
+                  <span className="side-badge" aria-hidden="true">{count}</span>
+                  <span className="side-sr">{`, ${count} ${count === 1 ? 'session needs' : 'sessions need'} you`}</span>
+                </>
               ) : (status.kind === 'working' || status.kind === 'error') && <span className={`side-dot ${status.kind}`} aria-hidden="true" />}
             </button>
           );
         })}
       </div>
       <div className="side-foot">
-        <button type="button" className="side-icon side-gear" aria-label="Settings" data-tip="Settings" data-keys={`${cmd} ,`} onClick={() => onSettings()}>
+        <button type="button" className="side-icon side-gear" aria-label={settingsCount > 0 ? `Settings, ${settingsCount} to review` : 'Settings'} data-tip={settingsCount > 0 ? `Settings · ${settingsCount} to review` : 'Settings'} data-keys={`${cmd} ,`} onClick={() => onSettings()}>
           <GearIcon />
           {settingsCount > 0 && <span className="side-gear-dot" aria-hidden="true" />}
         </button>
@@ -231,7 +234,19 @@ function ProjectMenu({ label, left, top, cmd, onCloseProject, onDismiss }: {
     ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
   }, []);
   return (
-    <div ref={ref} className="side-menu" role="menu" aria-label={label} style={{ left, top }}>
+    // Tab leaves the menu the way Escape does: a menu keeps no place in the tab order.
+    <div
+      ref={ref}
+      className="side-menu"
+      role="menu"
+      aria-label={label}
+      style={{ left, top }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab') return;
+        event.preventDefault();
+        dismiss.current('escape');
+      }}
+    >
       <button type="button" role="menuitem" className="side-menu-item" onClick={onCloseProject}>
         Close project
         <kbd className="side-kbd">{`${cmd}W`}</kbd>

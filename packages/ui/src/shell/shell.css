@@ -2,8 +2,9 @@
 
 .app.frame {
   flex-direction: row;
-  /* The desktop window sets --tabs-inset to 0 while the traffic lights show; in a browser and in full screen it stays 12px. */
-  --lights: calc((12px - var(--tabs-inset, 12px)) * 6);
+  /* The desktop sets --tabs-inset to 0 while its traffic lights show (x 14 to 66, y 13 to 25); a browser and full screen keep 12px. */
+  --lights: calc((12px - var(--tabs-inset, 12px)) * 6); /* 72px of room beside the lights, else 0 */
+  --lights-top: calc((12px - var(--tabs-inset, 12px)) * 2.5); /* 30px of room above, for the collapsed sidebar */
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-ui);
@@ -109,7 +110,7 @@
   width: 100%;
   min-height: 32px;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-2);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-normal) var(--ease-out);
@@ -134,7 +135,7 @@
   flex: none;
   padding: 0 5px;
   border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   color: var(--muted);
   font-family: var(--font-ui);
   font-size: var(--fs-caption);
@@ -176,7 +177,7 @@
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   background: var(--needs-you);
   color: var(--primary-fg);
   font-size: var(--fs-caption);
@@ -228,7 +229,7 @@
   z-index: 60;
   min-width: 180px;
   padding: var(--space-1);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--raised);
   box-shadow: var(--shadow-float);
   animation: side-menu-in var(--dur-fast) var(--ease-out);
@@ -252,6 +253,16 @@
 
 @keyframes side-menu-in {
   from { opacity: 0; transform: scale(0.98); }
+}
+
+/* Read by screen readers only. */
+.side-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Project area */
@@ -328,13 +339,13 @@
   margin-left: auto;
   padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-card);
 }
 
 .app.frame .pb-view {
   height: 26px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--fg-2);
   font-size: var(--fs-small);
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
@@ -375,6 +386,16 @@
 }
 
 .pb-pane[hidden] { display: none; }
+
+/* While a session is open its header replaces the project's, so the connection state sits above it. */
+.pb-conn-bar {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar);
+}
 .pb-pane > .board, .pb-pane > .bsess { flex: 1; height: auto; }
 .pb-scheme { background: var(--bg); }
 
@@ -413,7 +434,7 @@
   gap: 10px;
   max-width: min(560px, calc(100% - 48px));
   padding: 8px 8px 8px 14px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--raised);
   box-shadow: var(--shadow-float);
   transform: translateX(-50%);
@@ -442,8 +463,9 @@
 
 /* Below 900px the sidebar keeps only the marks. */
 @media (max-width: 899px) {
-  .side { width: 56px; padding: 0 8px 10px; }
-  .side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: calc(var(--lights) / 2.4) 0 0; height: calc(38px + var(--lights) / 2.4); }
+  /* As wide as the traffic lights need (72px) when they show, so they never cross the sidebar's edge. */
+  .side { width: max(56px, var(--lights)); padding: 0 8px 10px; }
+  .side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
   .side-logo, .side-brand, .side-label, .side-name, .side-kbd, .side-row > .sico, .side-foot .usage-meters { display: none; }
   .side-new { margin-left: 0; }
   .side-row { justify-content: center; padding: 6px 0; }
@@ -461,7 +483,7 @@
     font-weight: 600;
   }
   .side-row.on .side-letter { border-color: var(--muted); color: var(--fg); }
-  .side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; box-shadow: 0 0 0 2px var(--sidebar); }
+  .side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
   .side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
   .side-foot { justify-content: center; }
   .pb-head { padding-left: var(--space-4); padding-right: var(--space-4); }

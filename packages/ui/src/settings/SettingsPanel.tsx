@@ -42,7 +42,7 @@ const typing = (target: EventTarget | null): boolean => {
   return element !== null && (/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) || element.isContentEditable);
 };
 
-export function SettingsPanel({ settings, lastResult, providers, loadProviders, sessionServers, send, onClose, initialCategory, projectName, launch, sendBoard }: {
+export function SettingsPanel({ settings, lastResult, providers, loadProviders, sessionServers, send, onClose, initialCategory, projectName, launch, sendBoard, boardError }: {
   settings: SettingsView | null;
   lastResult: SettingsResult | null;
   /** The opencode profiles' providers, by profile id, as `settings.providers` gave them. */
@@ -56,7 +56,10 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   projectName?: string;
   /** The board's launch settings and the way to save them; Sessions shows only when the page has both. */
   launch?: LaunchSettingsView;
-  sendBoard?: (message: BoardClientMessage) => void;
+  /** Returns false when the message could not be sent. */
+  sendBoard?: (message: BoardClientMessage) => boolean | void;
+  /** The latest board.error, so a failed Sessions save shows in the panel. */
+  boardError?: { requestId: string | null; message: string } | null;
 }) {
   const storage = useMemo(localStorageOrUndefined, []);
   const [chosen, setChosen] = useState<CategoryId>(() => initialCategory ?? loadCategory(storage));
@@ -175,7 +178,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
     accounts: (listOf('accounts')?.accounts ?? []).map((account) => account.email),
     'accounts-codex': (listOf('accounts-codex')?.accounts ?? []).map((account) => account.email),
     'accounts-opencode': (listOf('accounts-opencode')?.accounts ?? []).map((account) => account.email),
-  }).filter((block) => shown(block.id)), [query, settings, hasClaudeRows]);
+  }).filter((block) => shown(block.id)), [query, settings, hasClaudeRows, hasSessions]);
   const counts = countByCategory(matched);
   const visible: BlockId[] = searching ? matched.map((block) => block.id) : blocksOf(category).map((block) => block.id).filter(shown);
   const showsPolicy = visible.some((id) => POLICY_BLOCKS.includes(id));
@@ -235,7 +238,7 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
       );
     }
     if (id === 'sessions') {
-      return launch && sendBoard ? <SessionsBlock key={id} launch={launch} accounts={engineLists} send={sendBoard} /> : null;
+      return launch && sendBoard ? <SessionsBlock key={id} launch={launch} accounts={engineLists} send={sendBoard} error={boardError} /> : null;
     }
     if (id === 'background-ai') {
       if (!settings) return null;

@@ -1,5 +1,5 @@
 import { ReactFlowProvider } from '@xyflow/react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   BackgroundAiChoice, BoardClientMessage, BoardView, CardView, ClientMessage, EngineStatus, GitStatus, HubProject, LaunchSettingsView, LimitWindow,
   MapSnapshot, McpServerState, ModelInfo, PermissionChoice, SettingsView,
@@ -45,6 +45,9 @@ const PERMISSION_LABELS: Record<PermissionChoice, string> = { cli: 'Permissions:
 const START_SIZE = { cols: 120, rows: 32 };
 const NOTICE_MS = 10_000;
 const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
+const NO_LIMITS: LimitWindow[] = [];
+
+const sameLimits = (a: LimitWindow[], b: LimitWindow[]): boolean => a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 
 const cardsOf = (board: BoardView | null): CardView[] =>
   board ? board.columns.flatMap((column) => column.cardIds.flatMap((id) => (board.cards[id] ? [board.cards[id]] : []))) : [];
@@ -95,17 +98,28 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const size = useRef(START_SIZE);
   // Sessions this window asked for: the card each one starts opens.
   const starts = useRef(new Set<string>());
-  const live = useRef({ active, openId });
-  live.current = { active, openId };
+  // Launch settings saves sent from the settings panel, which shows their errors itself.
+  const saves = useRef(new Set<string>());
+  const live = useRef({ active, openId, settingsOpen, dialogOpen: newIn !== null });
+  live.current = { active, openId, settingsOpen, dialogOpen: newIn !== null };
   const boardRef = useRef<HTMLDivElement>(null);
+  // The card, or with '' the board, that takes the focus once a session view has closed.
   const focusCard = useRef<string | null>(null);
+  const ids = useId();
 
   const showError = useCallback((next: BoardError) => {
     setError(next);
-    const mine = next.requestId !== null && starts.current.has(next.requestId);
-    if (next.requestId !== null) starts.current.delete(next.requestId);
+    const id = next.requestId;
+    if (id !== null && saves.current.delete(id) && live.current.settingsOpen) return;
+    const mine = id !== null && starts.current.has(id);
+    if (id !== null) starts.current.delete(id);
     // A resume's failure belongs to the open session's stopped bar; the rest show over the board.
-    if (mine || next.requestId === null || live.current.openId === null) setNotice(next.message);
+    if (mine || id === null || live.current.openId === null) setNotice(next.message);
+  }, []);
+
+  // A patch repeats the limits more often than they change; the same windows keep the same array.
+  const keepLimits = useCallback((next: LimitWindow[] | undefined) => {
+    setLimits((previous) => (sameLimits(previous, next ?? NO_LIMITS) ? previous : (next ?? NO_LIMITS)));
   }, []);
 
   useEffect(() => {
@@ -126,6 +140,9 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
         case 'board.error':
           showError({ requestId: message.requestId, message: message.message });
           break;
+        case 'error':
+          setNotice(message.message);
+          break;
         case 'map.snapshot':
           setSnapshot(message.snapshot);
           break;
@@ -134,11 +151,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           break;
         case 'session.snapshot':
           setMcpServers(message.state.mcpServers);
-          setLimits(message.state.usage.limits ?? []);
+          keepLimits(message.state.usage.limits);
           break;
         case 'session.patch':
           if (message.patch.mcpServers) setMcpServers(message.patch.mcpServers);
-          if (message.patch.usage) setLimits(message.patch.usage.limits ?? []);
+          if (message.patch.usage) keepLimits(message.patch.usage.limits);
           break;
         case 'settings.snapshot':
           setSettings(message.settings);
@@ -182,7 +199,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     }, url);
     link.current = current;
     return () => current.close();
-  }, [token, url, hub, showError]);
+  }, [token, url, hub, showError, keepLimits]);
 
   // The last size a terminal was fitted to is the size the next new session starts at.
   const transmit = (message: ClientMessage): boolean => {
@@ -201,6 +218,13 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   };
   const sendBoard = (message: BoardClientMessage): void => {
     send(message);
+  };
+  // The settings panel shows its own failures: the board's toast sits under its backdrop.
+  const sendSettings = (message: BoardClientMessage): boolean => {
+    if (message.type === 'launch.settings.save') saves.current.add(message.requestId);
+    if (transmit(message)) return true;
+    if (message.type === 'launch.settings.save') saves.current.delete(message.requestId);
+    return false;
   };
 
   // Settings, as the classic view keeps them.
@@ -254,7 +278,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     onBadge(project.id, needsYou);
   }, [onBadge, project.id, needsYou]);
   const busy = cards.filter((card) => card.status === 'working' || card.status === 'needs-you');
-  const busyKey = busy.map((card) => `${card.id}\u0000${card.title}`).join('\u0001');
+  // Sorted by id: a card moved on the board is still the same set.
+  const busyKey = busy.map((card) => `${card.id}\u0000${card.title}`).sort().join('\u0001');
   const busyRef = useRef(busy);
   busyRef.current = busy;
   useEffect(() => {
@@ -266,6 +291,13 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   useEffect(() => {
     onStatus(project.id, statusRef.current);
   }, [onStatus, project.id, status.kind, status.line]);
+  // A view that goes away, as when its core fails, leaves nothing counted in the sidebar or asked about at quit.
+  useEffect(() => () => {
+    onBadge(project.id, 0);
+    onBusy(project.id, []);
+    onReview(project.id, 0);
+    onLimits(project.id, NO_LIMITS);
+  }, [onBadge, onBusy, onReview, onLimits, project.id]);
 
   useEffect(() => {
     if (notice === null) return;
@@ -275,15 +307,21 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
 
   // Sessions.
   const openCard = openId !== null ? (board?.cards[openId] ?? null) : null;
-  const shownOnce = useRef<string | null>(null);
+  const shownOnce = useRef<{ id: string; columnId: string | null; index: number } | null>(null);
   useEffect(() => {
-    if (openCard) shownOnce.current = openCard.id;
-    // A card deleted while it is open closes the view; a card the core has started but not yet listed keeps waiting for it.
-    else if (openId !== null && shownOnce.current === openId) {
+    if (openCard) {
+      const column = board?.columns.find((entry) => entry.cardIds.includes(openCard.id));
+      shownOnce.current = { id: openCard.id, columnId: column?.id ?? null, index: column?.cardIds.indexOf(openCard.id) ?? 0 };
+    } else if (openId !== null && shownOnce.current?.id === openId) {
+      // A card deleted while it is open closes the view, and the card that took its place takes the focus; a card the core has started but not
+      // yet listed keeps waiting for it.
+      const { columnId, index } = shownOnce.current;
+      const left = board?.columns.find((entry) => entry.id === columnId)?.cardIds ?? [];
       shownOnce.current = null;
+      focusCard.current = left[Math.min(index, left.length - 1)] ?? '';
       setOpenId(null);
     }
-  }, [openCard, openId]);
+  }, [openCard, openId, board]);
   const start = (columnId: string, pick: SessionPick): void => {
     const requestId = crypto.randomUUID();
     starts.current.add(requestId);
@@ -300,7 +338,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     if (openId !== null || focusCard.current === null) return;
     const id = focusCard.current;
     focusCard.current = null;
-    boardRef.current?.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`)?.focus();
+    const root = boardRef.current;
+    (root?.querySelector<HTMLElement>(id === '' ? '.bcard, .bbtn' : `[data-card-id="${CSS.escape(id)}"]`) ?? root?.querySelector<HTMLElement>('.bcard, .bbtn'))?.focus();
   }, [openId]);
 
   const accountLabel = useCallback((card: CardView): string | null => {
@@ -324,7 +363,9 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   }, [active, openCard, settingsOpen, newIn, back]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!live.current.active || !(event.metaKey || event.ctrlKey) || event.key !== ',') return;
+      if (!live.current.active || !(event.metaKey || event.ctrlKey) || event.key !== ',' || event.defaultPrevented) return;
+      // The new session dialog is modal: settings wait until it is closed.
+      if (live.current.dialogOpen) return;
       event.preventDefault();
       openSettingsRef.current();
     };
@@ -339,6 +380,16 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const branch = gitStatus?.repo ? (gitStatus.branch ?? (gitStatus.sha ? gitStatus.sha.slice(0, 7) : null)) : null;
   const name = snapshot?.projectName ?? project.name;
   const sessionShown = openCard !== null && shownView === 'board';
+  const tabbed = views.length > 1;
+  const tabId = (entry: ProjectViewMode) => `${ids}-tab-${entry}`;
+  const paneId = (entry: ProjectViewMode) => `${ids}-pane-${entry}`;
+  const pane = (entry: ProjectViewMode) => (tabbed ? { id: paneId(entry), role: 'tabpanel', 'aria-labelledby': tabId(entry) } : {});
+  const conn = connection !== 'open' && (
+    <span className={`pb-conn ${connection}`} role="status">
+      <span className="pb-conn-dot" aria-hidden="true" />
+      {connection === 'closed' ? 'Core not reachable · reconnecting' : 'Connecting…'}
+    </span>
+  );
 
   return (
     <div className={`pboard${active ? '' : ' away'}`} inert={!active}>
@@ -359,8 +410,10 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 {views.map((entry) => (
                   <button
                     key={entry}
+                    id={tabId(entry)}
                     type="button"
                     role="tab"
+                    aria-controls={entry === 'board' || entry === shownView ? paneId(entry) : undefined}
                     className="pb-view"
                     aria-selected={shownView === entry}
                     tabIndex={shownView === entry ? 0 : -1}
@@ -379,16 +432,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 ))}
               </div>
             )}
-            {connection !== 'open' && (
-              <span className={`pb-conn ${connection}`} role="status">
-                <span className="pb-conn-dot" aria-hidden="true" />
-                {connection === 'closed' ? 'Core not reachable · reconnecting' : 'Connecting…'}
-              </span>
-            )}
+            {conn}
           </header>
         )}
         <div className="pb-main">
-          <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown}>
+          <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (
               <BoardScreen board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} accountLabel={accountLabel} />
             ) : (
@@ -402,6 +450,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           </div>
           {sessionShown && openCard && (
             <div className="pb-pane pb-session">
+              {conn && <div className="pb-conn-bar">{conn}</div>}
               <SessionView
                 key={openCard.id}
                 card={openCard}
@@ -421,7 +470,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
             </div>
           )}
           {shownView === 'overview' && snapshot && (
-            <div className="pb-pane pb-scheme">
+            <div className="pb-pane pb-scheme" {...pane('overview')}>
               <ReactFlowProvider>
                 {snapshot.overview && snapshot.overview.groups.length > 0 ? (
                   <OverviewView snapshot={snapshot} overview={snapshot.overview} onRebuild={() => send({ type: 'map.overview' })} />
@@ -432,7 +481,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
             </div>
           )}
           {shownView === 'c4' && snapshot && c4 && (
-            <div className="pb-pane pb-scheme">
+            <div className="pb-pane pb-scheme" {...pane('c4')}>
               <ReactFlowProvider>
                 <C4View snapshot={snapshot} model={c4} />
               </ReactFlowProvider>
@@ -478,7 +527,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           initialCategory={settingsCategory}
           projectName={name}
           launch={launch ?? undefined}
-          sendBoard={sendBoard}
+          sendBoard={sendSettings}
+          boardError={error}
         />
       )}
       {onboarding && settings && (

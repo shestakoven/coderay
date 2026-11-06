@@ -28,6 +28,10 @@ type Dialog = 'open' | 'create' | 'clone' | null;
 type Menu = { kind: 'new'; anchor: MenuAnchor } | { kind: 'overflow'; anchor: MenuAnchor; ids: string[] } | null;
 // The screen before the session board, kept reachable for comparison only by opening the page with ?classic=1.
 const isClassic = (): boolean => new URLSearchParams(location.search).get('classic') === '1';
+// The entries of open projects only; the same object when none is gone.
+function keepOpen<T>(entries: Record<string, T>, ids: Set<string>): Record<string, T> {
+  return Object.keys(entries).every((id) => ids.has(id)) ? entries : Object.fromEntries(Object.entries(entries).filter(([id]) => ids.has(id)));
+}
 
 export function App() {
   const token = useMemo(launchToken, []);
@@ -190,6 +194,8 @@ export function App() {
     for (const id of Object.keys(seen.current)) if (!ids.has(id)) delete seen.current[id];
     for (const id of Object.keys(born.current)) if (!ids.has(id)) delete born.current[id];
     for (const id of Object.keys(busy.current)) if (!ids.has(id)) delete busy.current[id];
+    setNeedsYou((current) => keepOpen(current, ids));
+    setLimits((current) => keepOpen(current, ids));
   }, [projects.projects]);
 
   const closeProject = useCallback((id: string) => {
