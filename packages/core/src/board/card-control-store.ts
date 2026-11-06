@@ -3,6 +3,8 @@ import type { CardPlanView, CardReviewView } from '@ide/protocol';
 import { isRecord, parseJson } from '../json';
 import { writeFileNoFollow } from '../mcp/config';
 import type { Fingerprint } from './dirty-fingerprint';
+import type { PlanPartInput } from './plan-check';
+import type { Workdir } from './workdir';
 
 /** Where a span of a card's work starts in one workdir: its head and the files already dirty then, root-relative, null for a deleted one. */
 export interface SpanBase {
@@ -12,12 +14,21 @@ export interface SpanBase {
   at: number;
 }
 
+/** What the agent proposed and where it worked then: a pending plan is checked again from it. */
+export interface PlanProposal {
+  parts: PlanPartInput[];
+  links: { from: string; to: string }[];
+  workdir: Workdir;
+}
+
 export interface CardControlRecord {
   plans: CardPlanView[];
   review: CardReviewView | null;
   /** Keyed by workdir top; kept until the review is accepted. */
   spans: Record<string, SpanBase>;
   fingerprint: Fingerprint | null;
+  /** Keyed by plan id; only the pending plan's. */
+  proposals?: Record<string, PlanProposal>;
 }
 
 type Cards = Record<string, CardControlRecord>;

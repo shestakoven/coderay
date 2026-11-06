@@ -37,6 +37,7 @@ const proposeInput = {
   })).min(1).max(40, 'At most 40 parts: split the plan or drop read-only parts.'),
   links: z.array(z.object({ from: z.string(), to: z.string() })).max(80).optional(),
 };
+export const proposeSchema = z.object(proposeInput);
 const reviewInput = { summary: z.string().max(2000), files: z.array(z.string()).max(500, 'At most 500 files.') };
 const titleInput = { title: z.string().min(1).max(80) };
 

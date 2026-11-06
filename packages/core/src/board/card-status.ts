@@ -14,6 +14,8 @@ export interface BoardEvent {
   sessionId?: string;
   /** Set on every 'prompt' a listener hears: true when CodeRay typed it, false for the owner's own. */
   typed?: boolean;
+  /** Set on every 'start' a listener hears: true when the CLI picks the card's conversation up again, false for a new one. */
+  resumed?: boolean;
 }
 
 export function nextStatus(status: CardStatus, signal: StatusSignal): CardStatus {

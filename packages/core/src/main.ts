@@ -17,10 +17,12 @@ import { codexCommand } from './agent/codex/command';
 import { opencodeCommand } from './agent/opencode/command';
 import { hideSecrets } from './agent/codex/secrets';
 import type { Engine } from './agent/engines/registry';
+import { BoardControl } from './board/board-control';
 import { boardEventRoute } from './board/board-event-route';
 import { boardMcpRoute, type CardTools } from './board/board-mcp';
 import { BoardSessions } from './board/board-sessions';
 import { BoardError, BoardStore } from './board/board-store';
+import { CardControlStore } from './board/card-control-store';
 import { LaunchSettingsStore } from './board/launch-settings';
 import { createExecutionRuntime } from './execution/runtime';
 import { GitService } from './git/git-service';
@@ -254,14 +256,10 @@ try {
   };
   const accounts = accountStores.claude!;
   const boardSecret = randomBytes(24).toString('base64url');
-  const notYet = async (): Promise<string> => {
-    throw new Error('Not available yet.');
-  };
   const cardTools = (cardId: string): CardTools | null => {
     if (!Object.hasOwn(boardStore.read().cards, cardId)) return null;
     return {
-      propose: notYet,
-      review: notYet,
+      ...boardControl.toolsFor(cardId),
       setTitle: (title) => {
         if (boardStore.read().cards[cardId]?.titleSource === 'owner') return false;
         try {
@@ -291,6 +289,16 @@ try {
     onTokenDropped: (cardId) => {
       boardMcp.closeKey(cardId).catch((error: unknown) => console.error(`board-mcp: could not close the sessions of card ${cardId}: ${String(error)}`));
     },
+    control: (cardId) => boardControl.control(cardId),
+    pending: (cardId) => boardControl.pending(cardId),
+  });
+  const boardControl = new BoardControl({
+    root,
+    store: new CardControlStore({ path: join(projectDir(home, root), 'board-control.json') }),
+    sessions: boards,
+    indexed: () => new Set(indexer?.files().map((file) => file.path) ?? []),
+    edges: () => snapshot?.fileEdges ?? [],
+    indexReady: () => snapshot !== undefined,
   });
   // The board the clients were last sent; it names the cards whose terminals belong to the board.
   let board = boards.view();
@@ -299,6 +307,7 @@ try {
     server?.broadcast({ type: 'board.snapshot', board: view });
   };
   boards.onChange(publishBoard);
+  boardControl.onChange(() => publishBoard());
   const isCard = (id: string): boolean => Object.hasOwn(board.cards, id);
   // Registered before the clients' broadcast: a throw here would keep terminal.exit from the clients.
   terminals.onMessage((message) => {
@@ -622,6 +631,7 @@ try {
           return;
         case 'board.card.delete':
           await boards.deleteCard(message.cardId);
+          boardControl.remove(message.cardId);
           return;
         case 'board.card.seen':
           boards.seen(message.cardId);
@@ -786,6 +796,17 @@ try {
       case 'launch.settings.save':
         await handleBoard(message, reply);
         return;
+      case 'board.plan.answer': {
+        let error: string | null = null;
+        try {
+          boardControl.answerPlan(message.cardId, message.planId, message.revision, message.answer);
+        } catch (failure) {
+          error = failure instanceof Error ? failure.message : String(failure);
+          if (!(failure instanceof BoardError)) console.error(`board: could not answer the plan of card ${message.cardId}: ${error}`);
+        }
+        reply({ type: 'board.control.result', requestId: message.requestId, error });
+        return;
+      }
       case 'fs.list':
         reply({ type: 'fs.list.result', requestId: message.requestId, ...listDirectories(message.path, homedir()) });
         return;
@@ -1021,6 +1042,7 @@ try {
       c4.model.warnings.push(...classifyWarnings(names.status(), models.status()));
       snapshot = { ...buildSnapshot(version, projectName, files, edges, view), c4: c4.model, overview: overview.build(view.components, files, edges, view.status.layer === 'ai' && view.status.grouping !== 'running') };
       running.broadcast({ type: 'map.snapshot', snapshot });
+      boardControl.recheckPlans();
       return snapshot;
     }
     index.onChange(() => {

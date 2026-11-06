@@ -1,0 +1,336 @@
+import { randomBytes } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import { join, posix } from 'node:path';
+import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
+import type { CardControl, CardPlanStatus, CardPlanView, FileEdge, PlanAnswerInput } from '@ide/protocol';
+import { projectPrefix } from '../gate/worktrees';
+import { createRun, type GitRun } from '../git/git-run';
+import { planAnswerText, typedLength } from './answer-text';
+import { PROPOSE_REPLY, proposeSchema, type CardTools } from './board-mcp';
+import type { BoardSessions } from './board-sessions';
+import { BoardError } from './board-store';
+import type { BoardEvent } from './card-status';
+import type { CardControlRecord, CardControlStore, PlanProposal } from './card-control-store';
+import { editedSince, fingerprint } from './dirty-fingerprint';
+import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
+import { toRootRelative, workdirOf, worktreeOutside, type Workdir } from './workdir';
+
+export interface BoardControlOptions {
+  root: string;
+  store: CardControlStore;
+  sessions: BoardSessions;
+  indexed: () => ReadonlySet<string>;
+  edges: () => readonly FileEdge[];
+  indexReady: () => boolean;
+  git?: (cwd: string) => GitRun;
+  now?: () => number;
+  newId?: () => string;
+  /** The owner approved the card's plan, with a button or by answering it in the terminal. */
+  onApproved?: (cardId: string) => void;
+}
+
+const WORKING = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
+const ASKING = 'The agent is asking something in the terminal. Answer it there first.';
+const NOT_RUNNING = 'That session is not running.';
+const REPLACED = 'That plan was replaced by a newer one.';
+const EARLIER = 'This plan was for an earlier conversation.';
+const ANSWERED = 'That plan was already answered.';
+const MAX_EDITED = 50;
+const READ = { readOnly: true };
+
+const latestPlan = (record: CardControlRecord): CardPlanView | null => record.plans.findLast((plan) => plan.status !== 'superseded') ?? null;
+const isFile = (path: string): Promise<boolean> => stat(path).then((found) => found.isFile(), () => false);
+const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item, i) => item === b[i]);
+
+function withPlan(record: CardControlRecord, planId: string, change: Partial<CardPlanView>): CardControlRecord {
+  return { ...record, plans: record.plans.map((plan) => (plan.id === planId ? { ...plan, ...change } : plan)) };
+}
+
+function withoutProposal(record: CardControlRecord, planId: string): CardControlRecord {
+  const proposals = { ...record.proposals };
+  delete proposals[planId];
+  return { ...record, proposals };
+}
+
+async function committedSince(run: GitRun, from: string | null, to: string | null): Promise<string[]> {
+  if (to === null || from === to) return [];
+  const args = from === null ? ['ls-tree', '-r', '--name-only', '-z', to] : ['diff', '--name-only', '--no-renames', '-z', from, to];
+  try {
+    return (await run(args, READ)).split('\0').filter((path) => path !== '');
+  } catch (error) {
+    console.error(`board: could not list the commits since the plan: ${String(error)}`);
+    return [];
+  }
+}
+
+export class BoardControl {
+  private readonly options: BoardControlOptions;
+  private readonly git: (cwd: string) => GitRun;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly listeners = new Set<(cardId: string) => void>();
+  // The fingerprint each card's latest proposal is still taking: a turn-end compares only once it is in.
+  private readonly watching = new Map<string, Promise<void>>();
+  private readonly editChecks = new Map<string, number>();
+  private readonly rechecking = new Set<string>();
+  private readonly removed = new Set<string>();
+
+  constructor(options: BoardControlOptions) {
+    this.options = options;
+    this.git = options.git ?? createRun;
+    this.now = options.now ?? Date.now;
+    this.newId = options.newId ?? (() => randomBytes(8).toString('hex'));
+    options.sessions.onSignal((cardId, event) => this.heard(cardId, event));
+  }
+
+  /** The coderay tools of one card; the title tool is the board's own. */
+  toolsFor(cardId: string): Omit<CardTools, 'setTitle'> {
+    return {
+      propose: (raw) => this.propose(cardId, raw),
+      review: async () => {
+        throw new Error('Not available yet.');
+      },
+    };
+  }
+
+  answerPlan(cardId: string, planId: string, revision: number, answer: PlanAnswerInput): void {
+    const status = this.options.sessions.liveStatus(cardId);
+    if (status === null) throw new BoardError(NOT_RUNNING);
+    const record = this.options.store.read(cardId);
+    const plan = latestPlan(record);
+    if (plan === null || plan.id !== planId || plan.revision !== revision) {
+      // Only a new conversation leaves a superseded plan last: a new proposal always follows the one it replaces.
+      const last = record.plans.at(-1);
+      throw new BoardError(last?.id === planId && last.status === 'superseded' ? EARLIER : REPLACED);
+    }
+    if (plan.status !== 'pending') throw new BoardError(ANSWERED);
+    const length = typedLength(answer, null);
+    if (length > MAX_TYPED) throw new BoardError(`Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`);
+    // Typed into an open permission prompt, the answer would approve a tool call the owner never saw.
+    if (status === 'needs-you') throw new BoardError(ASKING);
+    if (status === 'working') throw new BoardError(WORKING);
+    this.options.sessions.typeMessage(cardId, planAnswerText(answer));
+    this.decide(cardId, record, plan.id, answer.kind === 'approve' ? 'approved' : 'notes');
+  }
+
+  control(cardId: string): CardControl {
+    const record = this.options.store.read(cardId);
+    return { ...EMPTY_CONTROL, plan: latestPlan(record), review: record.review, mcpConnected: this.options.sessions.mcpConnected(cardId) };
+  }
+
+  pending(cardId: string): boolean {
+    const record = this.options.store.read(cardId);
+    return latestPlan(record)?.status === 'pending' || (record.review?.source === 'agent' && record.review.status === 'pending');
+  }
+
+  /** Checks again each pending plan proposed before the index was ready, once it is. */
+  recheckPlans(): void {
+    if (!this.options.indexReady()) return;
+    try {
+      for (const [cardId, record] of Object.entries(this.options.store.all())) {
+        const plan = latestPlan(record);
+        const proposal = plan === null ? undefined : record.proposals?.[plan.id];
+        if (plan === null || plan.status !== 'pending' || plan.indexReady || proposal === undefined || this.rechecking.has(plan.id)) continue;
+        this.rechecking.add(plan.id);
+        void this.recheck(cardId, plan.id, proposal).finally(() => this.rechecking.delete(plan.id));
+      }
+    } catch (error) {
+      console.error(`board: could not check the pending plans again: ${String(error)}`);
+    }
+  }
+
+  onChange(listener: (cardId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  remove(cardId: string): void {
+    this.removed.add(cardId);
+    this.watching.delete(cardId);
+    this.editChecks.delete(cardId);
+    this.options.store.remove(cardId);
+  }
+
+  private async propose(cardId: string, raw: unknown): Promise<string> {
+    const parsed = proposeSchema.safeParse(raw);
+    if (!parsed.success) throw new Error(parsed.error.issues.map((issue) => issue.message).join(' '));
+    const { title, summary, parts, links = [] } = parsed.data;
+    const { root } = this.options;
+    const card = this.options.sessions.record(cardId);
+    const workdir = (await workdirOf(root, card?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
+    const proposal: PlanProposal = { parts, links, workdir };
+    const check = await this.check(proposal);
+    if (this.removed.has(cardId)) throw new Error('This card is no longer on the board.');
+    const record = this.options.store.read(cardId);
+    const plan: CardPlanView = {
+      id: this.newId(),
+      revision: (record.plans.at(-1)?.revision ?? 0) + 1,
+      title,
+      summary,
+      parts: check.parts,
+      links: check.links,
+      status: 'pending',
+      editedBeforeAnswer: [],
+      worktreeOutside: worktreeOutside(workdir, root),
+      indexReady: check.indexReady,
+      gitless: workdir.relation === 'gitless',
+      proposedAt: this.now(),
+      decidedAt: null,
+    };
+    const plans = record.plans.map((earlier) => (earlier.status === 'pending' ? { ...earlier, status: 'superseded' as const } : earlier));
+    this.options.store.write(cardId, { ...record, plans: [...plans, plan], proposals: { [plan.id]: proposal }, fingerprint: null });
+    this.emit(cardId);
+    if (plan.gitless) this.watching.delete(cardId);
+    else this.watch(cardId, plan.id, workdir);
+    return PROPOSE_REPLY;
+  }
+
+  private async check(proposal: PlanProposal): Promise<PlanCheck & { indexReady: boolean }> {
+    const { root } = this.options;
+    const { tracked, exists } = await this.onDisk(proposal.workdir, proposal.parts);
+    const indexReady = this.options.indexReady();
+    const check = checkPlan({
+      parts: proposal.parts, links: proposal.links, root, workdir: proposal.workdir, indexed: this.options.indexed(), tracked, exists, edges: this.options.edges(), indexReady,
+    });
+    return { ...check, indexReady };
+  }
+
+  // Paths come back relative to the project root; a file exists when it is a file in the workdir and git does not ignore it.
+  private async onDisk(workdir: Workdir, parts: readonly PlanPartInput[]): Promise<{ tracked: ReadonlySet<string>; exists: (rel: string) => boolean }> {
+    const { root } = this.options;
+    const gitless = workdir.relation === 'gitless';
+    const run = this.git(workdir.top);
+    const tracked = gitless ? new Set<string>() : await this.tracked(run, workdir);
+    const prefix = gitless ? '' : projectPrefix(root);
+    const asked = new Set<string>();
+    for (const part of parts) {
+      const rel = normalizePlanPath(part.path, root, workdir);
+      if (rel !== null && !tracked.has(rel)) asked.add(rel);
+    }
+    const found = await Promise.all([...asked].map(async (rel) => ((await isFile(join(workdir.top, prefix, rel))) ? rel : null)));
+    const files = found.filter((rel): rel is string => rel !== null);
+    const ignored = gitless || files.length === 0 ? new Set<string>() : await this.ignored(run, prefix, files);
+    const existing = new Set(files.filter((rel) => !ignored.has(rel)));
+    return { tracked, exists: (rel) => existing.has(rel) };
+  }
+
+  private async tracked(run: GitRun, workdir: Workdir): Promise<ReadonlySet<string>> {
+    try {
+      const paths = (await run(['ls-files', '-z'], READ)).split('\0');
+      return new Set(paths.flatMap((path) => (path === '' ? [] : (toRootRelative(workdir, this.options.root, path) ?? []))));
+    } catch (error) {
+      console.error(`board: could not list the tracked files of ${workdir.top}: ${String(error)}`);
+      return new Set();
+    }
+  }
+
+  private async ignored(run: GitRun, prefix: string, rels: readonly string[]): Promise<ReadonlySet<string>> {
+    try {
+      // check-ignore refuses the literal pathspecs every run is given; ls-files takes them.
+      const out = await run(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...rels.map((rel) => `${prefix}${rel}`)], READ);
+      return new Set(out.split('\0').flatMap((path) => (path.startsWith(prefix) && path.length > prefix.length ? [path.slice(prefix.length)] : [])));
+    } catch (error) {
+      console.error(`board: could not ask git which plan files it ignores: ${String(error)}`);
+      return new Set();
+    }
+  }
+
+  private watch(cardId: string, planId: string, workdir: Workdir): void {
+    const taking = fingerprint(this.git(workdir.top)).then((print) => {
+      const record = this.options.store.read(cardId);
+      if (latestPlan(record)?.id !== planId) return;
+      this.options.store.write(cardId, { ...record, fingerprint: print });
+    }).catch((error: unknown) => console.error(`board: could not record the files of card ${cardId} at its plan: ${String(error)}`));
+    this.watching.set(cardId, taking);
+  }
+
+  private heard(cardId: string, event: BoardEvent): void {
+    if (event.signal === 'prompt' && event.typed === false) this.answeredInTerminal(cardId);
+    else if (event.signal === 'turn-end') void this.checkEdits(cardId);
+    else if (event.signal === 'start' && event.resumed === false) this.newConversation(cardId);
+  }
+
+  // The new conversation never saw what is pending: an answer typed into it would answer nothing.
+  private newConversation(cardId: string): void {
+    let record = this.options.store.read(cardId);
+    const plan = latestPlan(record);
+    const closesPlan = plan?.status === 'pending';
+    const closesReview = record.review?.source === 'agent' && record.review.status === 'pending';
+    if (!closesPlan && !closesReview) return;
+    if (plan !== null && closesPlan) record = { ...withoutProposal(withPlan(record, plan.id, { status: 'superseded' }), plan.id), fingerprint: null };
+    if (record.review !== null && closesReview) record = { ...record, review: { ...record.review, status: null } };
+    this.options.store.write(cardId, record);
+    this.emit(cardId);
+  }
+
+  private answeredInTerminal(cardId: string): void {
+    const record = this.options.store.read(cardId);
+    const plan = latestPlan(record);
+    if (plan?.status === 'pending') this.decide(cardId, record, plan.id, 'answered');
+  }
+
+  private decide(cardId: string, record: CardControlRecord, planId: string, status: CardPlanStatus): void {
+    this.options.store.write(cardId, withoutProposal(withPlan(record, planId, { status, decidedAt: this.now() }), planId));
+    this.emit(cardId);
+    if (status !== 'approved' && status !== 'answered') return;
+    try {
+      this.options.onApproved?.(cardId);
+    } catch (error) {
+      console.error(`board: could not start the span of card ${cardId}: ${String(error)}`);
+    }
+  }
+
+  private async checkEdits(cardId: string): Promise<void> {
+    const plan = latestPlan(this.options.store.read(cardId));
+    if (plan === null || plan.status !== 'pending' || plan.gitless) return;
+    const turn = (this.editChecks.get(cardId) ?? 0) + 1;
+    this.editChecks.set(cardId, turn);
+    try {
+      await this.watching.get(cardId);
+      const { fingerprint: before, proposals } = this.options.store.read(cardId);
+      const proposal = proposals?.[plan.id];
+      if (before === null || proposal === undefined) return;
+      const run = this.git(proposal.workdir.top);
+      const now = await fingerprint(run);
+      const edited = this.shown(editedSince(before, now, await committedSince(run, before.head, now.head)));
+      const record = this.options.store.read(cardId);
+      const current = latestPlan(record);
+      if (this.editChecks.get(cardId) !== turn || current?.id !== plan.id || current.status !== 'pending' || sameList(current.editedBeforeAnswer, edited)) return;
+      this.options.store.write(cardId, withPlan(record, plan.id, { editedBeforeAnswer: edited }));
+      this.emit(cardId);
+    } catch (error) {
+      console.error(`board: could not check card ${cardId} for edits before the answer: ${String(error)}`);
+    }
+  }
+
+  // git names files from the repository top; the plan names them from the project root.
+  private shown(paths: readonly string[]): string[] {
+    const prefix = projectPrefix(this.options.root);
+    const sorted = paths.map((path) => (prefix === '' ? path : posix.relative(prefix, path))).sort();
+    return sorted.length > MAX_EDITED ? [...sorted.slice(0, MAX_EDITED), '…'] : sorted;
+  }
+
+  private async recheck(cardId: string, planId: string, proposal: PlanProposal): Promise<void> {
+    try {
+      const check = await this.check(proposal);
+      if (!check.indexReady) return;
+      const record = this.options.store.read(cardId);
+      const current = latestPlan(record);
+      if (current?.id !== planId || current.status !== 'pending') return;
+      this.options.store.write(cardId, withPlan(record, planId, { parts: check.parts, links: check.links, indexReady: true }));
+      this.emit(cardId);
+    } catch (error) {
+      console.error(`board: could not check the plan of card ${cardId} again: ${String(error)}`);
+    }
+  }
+
+  private emit(cardId: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(cardId);
+      } catch (error) {
+        console.error(`board: a control listener failed: ${String(error)}`);
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import {
-  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME,
-  MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type LoginMethod, type Policy, type PromptAnswer,
+  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME, MAX_NOTE, MAX_NOTES,
+  MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type PlanAnswerInput, type LoginMethod, type Policy, type PromptAnswer,
   type ReviewGraphFile, type WatchdogAnswer,
 } from '@ide/protocol';
 import { isAccountId } from '../accounts/account-store';
@@ -24,7 +24,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const {
     type, text, requestId, answer, level, name, entry, previousName, entryHash, fileHashes, policy, hashes, planId, version, promptId, eventId, path, before,
     after, revertId, changeIds, stepKey, confirm, id, ids, modelChoice, effort, cols, rows, kind, data, images, title, parent, url, code, paths, side, message, key, files,
-    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings,
+    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings, revision,
   } = value;
   switch (type) {
     case 'chat.send':
@@ -187,6 +187,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case 'board.session.resume':
     case 'board.session.restart':
       return isBoardId(cardId) && isSize(cols) && isSize(rows) ? { type, requestId, cardId, cols, rows } : null;
+    case 'board.plan.answer': {
+      const parsed = parseBoardPlanAnswer(answer);
+      return isBoardId(cardId) && isBoardId(planId) && isSize(revision) && parsed ? { type, requestId, cardId, planId, revision, answer: parsed } : null;
+    }
     case 'launch.settings.save': {
       const parsed = parseLaunchSettings(settings);
       return isLevel(level) && typeof parsed !== 'string' ? { type, requestId, level, settings: parsed } : null;
@@ -263,6 +267,16 @@ function loginTarget(engine: unknown, method: unknown, apiKey: unknown): { engin
     ...(method === undefined ? {} : { method: method as LoginMethod }),
     ...(apiKey === undefined ? {} : { apiKey: apiKey as string }),
   };
+}
+
+function parseBoardPlanAnswer(value: unknown): PlanAnswerInput | null {
+  if (!isRecord(value) || (value.kind !== 'approve' && value.kind !== 'notes')) return null;
+  const { notes } = value;
+  if (!Array.isArray(notes) || notes.length > MAX_NOTES) return null;
+  const parsed = notes.map((note: unknown) => isRecord(note) && (note.path === null || isBoundedString(note.path, MAX_PATH_LENGTH)) && isBoundedString(note.text, MAX_NOTE)
+    ? { path: note.path, text: note.text }
+    : null);
+  return parsed.every((note) => note !== null) ? { kind: value.kind, notes: parsed } : null;
 }
 
 function parsePlanAnswer(value: unknown): PlanAnswer | null {

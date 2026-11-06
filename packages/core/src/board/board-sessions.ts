@@ -2,7 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
-import type { BoardView, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
+import type { BoardView, CardControl, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
 import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
 import { linkSharedConfig } from '../accounts/shared-config';
@@ -34,6 +34,9 @@ export interface BoardSessionsOptions {
   mcpUrl: () => string;
   /** A card's token is gone: its process exited or the card was deleted. */
   onTokenDropped?: (cardId: string) => void;
+  control?: (cardId: string) => CardControl;
+  /** A live card waits on the owner while this holds, whatever its CLI reports. */
+  pending?: (cardId: string) => boolean;
 }
 
 interface SessionPick {
@@ -122,8 +125,10 @@ export class BoardSessions {
     const { columns, cards } = this.options.store.read();
     const views = Object.values(cards).map((card): [string, CardView] => {
       const live = this.live.get(card.id);
+      const status = live === undefined ? 'stopped' : !ended(live.status) && this.options.pending?.(card.id) === true ? 'needs-you' : live.status;
       return [card.id, {
-        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null, control: this.control(card.id),
+        ...card, status, workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null,
+        control: this.options.control?.(card.id) ?? this.control(card.id),
       }];
     });
     return { columns, cards: Object.fromEntries(views) };
@@ -163,6 +168,17 @@ export class BoardSessions {
     return live === undefined || ended(live.status) ? null : live.mcpConnected;
   }
 
+  /** What the CLI of a live card reports, before a pending plan or review makes it `needs-you`; null when it is not running. */
+  liveStatus(cardId: string): CardStatus | null {
+    const live = this.live.get(cardId);
+    return live === undefined || ended(live.status) ? null : live.status;
+  }
+
+  record(cardId: string): CardRecord | undefined {
+    const { cards } = this.options.store.read();
+    return Object.hasOwn(cards, cardId) ? cards[cardId] : undefined;
+  }
+
   async start(columnId: string, pick: SessionPick, cols: number, rows: number): Promise<string> {
     const shell = pick.engine === 'shell';
     const accountId = shell ? null : pick.accountId;
@@ -183,6 +199,7 @@ export class BoardSessions {
       removeBoardHookFiles(this.options.runDir, card.id);
       throw error;
     }
+    this.hear({ cardId: card.id, signal: 'start', resumed: false });
     this.emit();
     return card.id;
   }
@@ -192,6 +209,7 @@ export class BoardSessions {
       this.mustBeEnded(cardId);
       await this.options.terminals.close(cardId);
       this.launch(this.cardOf(cardId), true, cols, rows);
+      this.hear({ cardId, signal: 'start', resumed: true });
       this.emit();
     });
   }
@@ -206,6 +224,7 @@ export class BoardSessions {
       // Stored once the process runs: a launch that throws keeps the old conversation resumable.
       this.launch({ ...card, engineSessionId }, false, cols, rows);
       this.options.store.updateCard(cardId, { engineSessionId });
+      this.hear({ cardId, signal: 'start', resumed: false });
       this.emit();
     });
   }
@@ -327,7 +346,6 @@ export class BoardSessions {
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
     live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
     this.live.set(card.id, live);
-    this.hear({ cardId: card.id, signal: 'start' });
   }
 
   private control(cardId: string): CardView['control'] {
@@ -533,11 +551,6 @@ export class BoardSessions {
       if (this.busy.get(cardId) === settled) this.busy.delete(cardId);
     });
     return run;
-  }
-
-  private record(cardId: string): CardRecord | undefined {
-    const { cards } = this.options.store.read();
-    return Object.hasOwn(cards, cardId) ? cards[cardId] : undefined;
   }
 
   private cardOf(cardId: string): CardRecord {
