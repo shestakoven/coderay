@@ -86,6 +86,7 @@ describe('scheme layout', () => {
     const links = chain.slice(1).map((to, index) => ({ from: chain[index]!, to }));
     const natural = await layoutScheme(chain, links);
     expect(natural.width).toBeGreaterThan(1500);
+    expect(natural.partWidth).toBe(WIDTH);
 
     const room = 600;
     const fitted = await layoutScheme(chain, links, room);
@@ -101,5 +102,33 @@ describe('scheme layout', () => {
 
     // Room to spare changes nothing.
     expect(await layoutScheme(chain, links, natural.width + 100)).toEqual(natural);
+  });
+
+  it('narrows the parts, down to 200 px, until two columns fit the room before it falls back to one', async () => {
+    // Contract: `partWidth` is the width every part is drawn at: 232 unless the room asks for less, never below 200. A part never reaches past `width`.
+    const links = [
+      { from: ENTRY, to: ROUTE },
+      { from: ROUTE, to: GATE },
+      { from: GATE, to: SCOPE },
+      { from: GATE, to: BUDGET },
+      { from: GATE, to: ALONE },
+    ];
+    const check = async (room: number) => {
+      const laid = await layoutScheme(PATHS, links, room);
+      expect(laid.partWidth).toBeGreaterThanOrEqual(200);
+      expect(laid.partWidth).toBeLessThanOrEqual(WIDTH);
+      expect(laid.width).toBeLessThanOrEqual(room);
+      for (const [index, one] of laid.parts.entries()) {
+        expect(one.x).toBeGreaterThanOrEqual(0);
+        expect(one.x + laid.partWidth, `${one.path} reaches past the canvas`).toBeLessThanOrEqual(laid.width);
+        for (const other of laid.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= laid.partWidth || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
+      }
+      return new Set(laid.parts.map((entry) => entry.x)).size;
+    };
+
+    // 507 px: two parts of 217 and the gap between them, side by side.
+    expect(await check(507)).toBe(2);
+    // 420 px: two columns would be under 200 px each; nothing may reach past the room all the same.
+    await check(420);
   });
 });

@@ -436,6 +436,24 @@ describe('scheme pane', () => {
     expect(mounted.hub.fit.mock.calls).toEqual([['p1']]);
   });
 
+  it('a pane closed in the middle of a drag keeps the width it was dragged to', () => {
+    const mounted = mountView(card('p1', 'working'), { root: '/work/drag-kept' });
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    resizeBodyTo(1200);
+    const writes = vi.spyOn(store, 'setItem');
+    const pointer = (name: string, clientX: number) => mounted.screen.fire(mounted.separator()!, name, { button: 0, pointerId: 1, clientX, clientY: 300 });
+    pointer('onPointerDown', 700);
+    pointer('onPointerMove', 660);
+    expect(writes.mock.calls).toEqual([]);
+
+    mounted.press(mounted.closeButton(), 'the Close scheme button');
+    expect(writes.mock.calls).toEqual([['coderay.scheme.width./work/drag-kept', '568']]);
+
+    // Opened again it is that wide.
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    expect(Number(mounted.separator()!.props['aria-valuenow'])).toBe(568);
+  });
+
   it('a bare click on the splitter does not refit the terminal and leaves the size and the later refits alone', () => {
     const mounted = mountView(card('p1', 'working'), { root: '/work/drag-click' });
     mounted.press(mounted.toggle(), 'the Scheme toggle');

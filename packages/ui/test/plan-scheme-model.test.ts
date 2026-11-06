@@ -29,8 +29,9 @@ describe('plan scheme model', () => {
     const missing = part(`${GATE}/policy.ts`, 'missing', 'reads the policy');
 
     expect(countLine(plan(files(3)))).toBe('3 files · drawn from the code index');
-    expect(countLine(plan([...files(5), missing]))).toBe('6 files · 1 not in the code · drawn from the code index');
-    expect(countLine(plan([...files(2), missing, { ...missing, path: `${GATE}/other.ts` }]))).toBe('4 files · 2 not in the code · drawn from the code index');
+    // Files in the code are counted apart from the ones that are not (A2: six parts, one missing, read `5 files · 1 not in the code`).
+    expect(countLine(plan([...files(5), missing]))).toBe('5 files · 1 not in the code · drawn from the code index');
+    expect(countLine(plan([...files(2), missing, { ...missing, path: `${GATE}/other.ts` }]))).toBe('2 files · 2 not in the code · drawn from the code index');
     expect(countLine(plan(files(3), { worktreeOutside: true }))).toBe('3 files · Worktree outside the project: links not checked');
     expect(countLine(plan(files(3), { indexReady: false }))).toBe('3 files · Code index not ready: links not checked yet');
     expect(countLine(plan(files(3), { worktreeOutside: true, indexReady: false }))).toBe('3 files · Worktree outside the project: links not checked');

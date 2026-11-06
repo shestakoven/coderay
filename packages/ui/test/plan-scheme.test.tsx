@@ -55,7 +55,7 @@ afterEach(() => {
 });
 
 /** A row of parts, a link between each linked pair. */
-function grid(paths: string[], links: { from: string; to: string }[]): LaidOut {
+function grid(paths: string[], links: { from: string; to: string }[], partWidth = 232): LaidOut {
   const parts = paths.map((path, index) => ({ path, x: index * 280, y: 0 }));
   const at = (path: string) => parts.find((entry) => entry.path === path) ?? { path, x: 0, y: 0 };
   return {
@@ -63,6 +63,7 @@ function grid(paths: string[], links: { from: string; to: string }[]): LaidOut {
     links: links.map(({ from, to }) => ({ from, to, points: [{ x: at(from).x + 232, y: 36 }, { x: at(to).x, y: 36 }] })),
     width: paths.length * 280,
     height: 72,
+    partWidth,
   };
 }
 
@@ -136,6 +137,8 @@ async function open(plan: CardPlanView, options: Options = {}) {
   const buttons = () => screen.all((host) => host.tag === 'button');
   const button = (label: string) => buttons().find((host) => textOf(host).trim() === label);
   const partButton = (path: string) => buttons().find((host) => labelOf(host).startsWith(`${path}, `));
+  /** The part whatever element it is: a plan that no longer waits may draw its parts as something other than buttons. */
+  const partHost = (path: string) => screen.all((host) => labelOf(host).startsWith(`${path}, `))[0];
   const field = (placeholder: string) => screen.all((host) => host.tag === 'textarea' || host.tag === 'input').find((host) => host.props.placeholder === placeholder || labelOf(host) === placeholder);
   const noteField = () => field('Note for the agent');
   const paneText = () => textOf(screen.tree);
@@ -170,7 +173,7 @@ async function open(plan: CardPlanView, options: Options = {}) {
   const result = (requestId: string, outcome: SchemeResult) => {
     update({ results: new Map(state.results).set(requestId, outcome) });
   };
-  return { screen, send, hub, onDrafts, state, settle, buttons, button, partButton, field, noteField, paneText, readable, sent, answers, click, type, press, writeNote, update, result };
+  return { screen, send, hub, onDrafts, state, settle, buttons, button, partButton, partHost, field, noteField, paneText, readable, sent, answers, click, type, press, writeNote, update, result };
 }
 
 describe('plan scheme', () => {
@@ -182,7 +185,7 @@ describe('plan scheme', () => {
     expect(text).toContain('Gate small edits');
     expect(text).toContain(plan.summary);
     expect(text).toContain(countLine(plan));
-    expect(text).toContain('6 files · 1 not in the code · drawn from the code index');
+    expect(text).toContain('5 files · 1 not in the code · drawn from the code index');
     expect(text).toContain('Stops by instruction');
     for (const legend of ['new file', 'will change', 'read only', 'not in the code']) expect(text).toContain(legend);
     expect(text).not.toContain("agent's claim");
@@ -361,7 +364,7 @@ describe('plan scheme', () => {
     expect(checked.paneText()).not.toContain("agent's claim");
   });
 
-  it('parts carry their kind and links their tone, and a missing part shows its closest path', async () => {
+  it('parts carry their kind and links their tone, and a missing part shows its closest path in full', async () => {
     // Contract for the styling hooks: a part's class list names its kind, a link's <g class="slink"> names how it is drawn (code, claim, missing).
     const view = await open(planOf({ links: [link(ENTRY, ROUTE, 'code'), link(ROUTE, HOOK_GATE, 'agent'), link(HOOK_GATE, POLICY, 'agent')] }));
 
@@ -370,9 +373,9 @@ describe('plan scheme', () => {
     const tones = view.screen.all((host) => host.tag === 'g' && classesOf(host).includes('slink')).map((host) => classesOf(host).filter((name) => name !== 'slink'));
     expect(tones).toEqual([['code'], ['claim'], ['missing']]);
 
-    // The part shows the closest real path from where it parts from its own, since its directory line is right above.
-    expect(textOf(view.partButton(POLICY)!)).toContain('not in code → policy/policy.ts');
-    expect(textOf(view.partButton(POLICY)!)).not.toContain(CLOSEST);
+    // The part shows the closest real path in full, and the tooltip has the whole line for when the part has to cut it short.
+    expect(textOf(view.partButton(POLICY)!)).toContain(`not in code → ${CLOSEST}`);
+    expect(view.partButton(POLICY)!.props.title).toBe(`not in code → ${CLOSEST}`);
   });
 
   it('a stopped card offers resume instead of the bar', async () => {
@@ -516,5 +519,132 @@ describe('plan scheme', () => {
     const clean = await open(planOf());
     expect(clean.paneText()).not.toContain('Edited before your answer');
     expect(clean.paneText()).not.toContain('No git here');
+  });
+
+  it('text typed in a note field and not saved goes with Approve plan', async () => {
+    const view = await open(planOf());
+    view.click(view.partButton(SCOPE), 'the scope part');
+
+    // Spaces are no note.
+    view.type(view.noteField(), '   ', 'the note field');
+    expect(view.buttons().filter((host) => textOf(host).trim().startsWith('Send '))).toEqual([]);
+
+    view.type(view.noteField(), 'Report only edited files.', 'the note field');
+    expect(view.button('Send 1 note')).toBeDefined();
+    view.click(view.button('Approve plan'), 'the Approve plan button');
+    expect(view.answers()).toEqual([{
+      type: 'board.plan.answer', requestId: expect.any(String), cardId: 'c1', planId: 'plan-1', revision: 2,
+      answer: { kind: 'approve', notes: [{ path: SCOPE, text: 'Report only edited files.' }] },
+    }]);
+  });
+
+  it('unsaved text in a part field and in the free field is counted by Send and sent once', async () => {
+    const view = await open(planOf(), { drafts: [{ path: HOOK_GATE, text: 'Ask first.' }] });
+
+    // Editing a saved note: the new text replaces it, it is not a second note.
+    view.click(view.partButton(HOOK_GATE), 'the hook-gate part');
+    view.type(view.noteField(), 'Ask before the edit.', 'the note field');
+    expect(view.button('Send 1 note')).toBeDefined();
+    view.type(view.field('Add a note for the whole plan'), 'Ship it behind a flag.', 'the free note field');
+    expect(view.button('Send 2 notes')).toBeDefined();
+
+    view.click(view.button('Send 2 notes'), 'the Send button');
+    expect(view.answers()).toEqual([{
+      type: 'board.plan.answer', requestId: expect.any(String), cardId: 'c1', planId: 'plan-1', revision: 2,
+      answer: { kind: 'notes', notes: [{ path: HOOK_GATE, text: 'Ask before the edit.' }, { path: null, text: 'Ship it behind a flag.' }] },
+    }]);
+  });
+
+  it('unsaved text counts toward the limits', async () => {
+    const full: PlanNote[] = Array.from({ length: 40 }, () => ({ path: null, text: 'Check it.' }));
+    const crowded = await open(planOf(), { drafts: full });
+    expect(isDisabled(crowded.button('Approve plan')!)).toBe(false);
+    crowded.type(crowded.field('Add a note for the whole plan'), 'One more.', 'the free note field');
+    expect(isDisabled(crowded.button('Approve plan')!)).toBe(true);
+    expect(crowded.readable()).toMatch(/\b40\b/);
+    crowded.click(crowded.button('Approve plan'), 'the Approve plan button');
+    expect(crowded.answers()).toEqual([]);
+    crowded.screen.unmount();
+
+    const long = await open(planOf());
+    long.click(long.partButton(HOOK_GATE), 'the hook-gate part');
+    long.type(long.noteField(), 'x'.repeat(501), 'the note field');
+    expect(isDisabled(long.button('Approve plan')!)).toBe(true);
+    expect(long.readable()).toMatch(/\b500\b/);
+  });
+
+  it('switching to another part opens its own field, which takes the focus', async () => {
+    const view = await open(planOf());
+    view.click(view.partButton(HOOK_GATE), 'the hook-gate part');
+    const first = view.noteField()!.path;
+    view.type(view.noteField(), 'Ask first.', 'the note field');
+    // Typing stays in the same field; another part's field is a new one (keyed by path), so autofocus runs again.
+    expect(view.noteField()!.path).toBe(first);
+
+    view.click(view.partButton(SCOPE), 'the scope part');
+    const second = view.noteField()!;
+    expect(second.path).not.toBe(first);
+    expect(second.props.autoFocus).toBe(true);
+    expect(String(second.props.value ?? '')).toBe('');
+    expect(view.onDrafts).toHaveBeenLastCalledWith([{ path: HOOK_GATE, text: 'Ask first.' }]);
+  });
+
+  it('a part opens its note field as a disclosure', async () => {
+    const view = await open(planOf());
+    const expanded = () => PARTS.map((entry) => String(view.partHost(entry.path)!.props['aria-expanded']));
+    expect(expanded()).toEqual(PARTS.map(() => 'false'));
+    expect(PARTS.every((entry) => view.partHost(entry.path)!.props['aria-pressed'] === undefined)).toBe(true);
+
+    view.click(view.partButton(SCOPE), 'the scope part');
+    expect(expanded()).toEqual(['false', 'false', 'false', 'false', 'true', 'false']);
+    const controls = view.partHost(SCOPE)!.props['aria-controls'];
+    expect(typeof controls).toBe('string');
+    const targets = descendants(view.screen.tree).filter((host) => host.props.id === controls);
+    expect(targets).toHaveLength(1);
+    expect(targets[0]!.tag === 'textarea' || descendants(targets[0]!).some((host) => host.tag === 'textarea')).toBe(true);
+  });
+
+  it('parts of a plan that is no longer waiting are not tab stops', async () => {
+    const tabStop = (host: Host): boolean => !isDisabled(host) && Number(host.props.tabIndex ?? (host.tag === 'button' ? 0 : -1)) >= 0;
+    const waiting = await open(planOf());
+    expect(PARTS.map((entry) => tabStop(waiting.partHost(entry.path)!))).toEqual(PARTS.map(() => true));
+    waiting.screen.unmount();
+
+    for (const status of ['approved', 'notes', 'answered', 'superseded'] as const) {
+      const view = await open(planOf({ status, decidedAt: NOW - 60_000 }), { status: 'working' });
+      const hosts = PARTS.map((entry) => view.partHost(entry.path));
+      expect(hosts.map((host) => host !== undefined && !tabStop(host)), status).toEqual(PARTS.map(() => true));
+      view.screen.unmount();
+    }
+  });
+
+  it('Resume in the pane shows it is working until the session is live again', async () => {
+    const view = await open(planOf(), { status: 'stopped' });
+    view.click(view.button('Resume'), 'the Resume button');
+    expect(view.sent()).toEqual([expect.objectContaining({ type: 'board.session.resume', cardId: 'c1' })]);
+
+    const resume = view.button('Resume')!;
+    expect(isBusy(resume)).toBe(true);
+    expect(descendants(resume).some((host) => classesOf(host).some((name) => /spin/.test(name)))).toBe(true);
+    view.click(resume, 'the Resume button');
+    expect(view.sent()).toHaveLength(1);
+
+    view.update({ card: card('c1', 'working', { control: { ...EMPTY_CONTROL, plan: planOf() } }) });
+    expect(view.button('Resume')).toBeUndefined();
+    expect(view.button('Approve plan')).toBeDefined();
+  });
+
+  it('draws the parts at the width the layout gives them', async () => {
+    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links, 217)));
+    const view = await open(planOf());
+    // The width reaches the canvas as a style (a width or a custom property) on the part or an element around it, not from a fixed CSS size.
+    const styled = (host: Host): boolean => {
+      for (let node: Host | null = host; node; node = node.parent) {
+        const style = node.props.style as Record<string, unknown> | undefined;
+        if (style !== undefined && Object.values(style).some((value) => value === 217 || value === '217px')) return true;
+      }
+      return false;
+    };
+    expect(PARTS.map((entry) => styled(view.partHost(entry.path)!))).toEqual(PARTS.map(() => true));
   });
 });
