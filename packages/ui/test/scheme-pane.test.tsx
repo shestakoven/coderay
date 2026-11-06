@@ -419,6 +419,76 @@ describe('scheme pane', () => {
     expect([size(), writes.mock.calls]).toEqual([624, [['coderay.scheme.width./work/drag', '624']]]);
   });
 
+  it('a pane that goes in the middle of a drag leaves the terminal fitting again', () => {
+    const mounted = mountView(card('p1', 'working'), { root: '/work/drag-gone' });
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    resizeBodyTo(1200);
+    const pointer = (name: string, clientX: number) => mounted.screen.fire(mounted.separator()!, name, { button: 0, pointerId: 1, clientX, clientY: 300 });
+    pointer('onPointerDown', 700);
+    pointer('onPointerMove', 660);
+
+    // The pointer is still down when the pane closes: no release ever reaches the splitter.
+    mounted.press(mounted.closeButton(), 'the Close scheme button');
+    expect(mounted.pane()).toBeUndefined();
+
+    mounted.hub.fit.mockClear();
+    resizeBodyTo(1200);
+    expect(mounted.hub.fit.mock.calls).toEqual([['p1']]);
+  });
+
+  it('a bare click on the splitter does not refit the terminal and leaves the size and the later refits alone', () => {
+    const mounted = mountView(card('p1', 'working'), { root: '/work/drag-click' });
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    resizeBodyTo(1200);
+    const size = () => Number(mounted.separator()!.props['aria-valuenow']);
+    const before = size();
+    const writes = vi.spyOn(store, 'setItem');
+    mounted.hub.fit.mockClear();
+    const pointer = (name: string) => mounted.screen.fire(mounted.separator()!, name, { button: 0, pointerId: 1, clientX: 700, clientY: 300 });
+
+    pointer('onPointerDown');
+    pointer('onPointerUp');
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect([mounted.hub.fit.mock.calls, writes.mock.calls, size()]).toEqual([[], [], before]);
+
+    // The click is over: the terminal follows its own size again.
+    resizeBodyTo(1200);
+    expect(mounted.hub.fit.mock.calls).toEqual([['p1']]);
+  });
+
+  it('announces each status change of the card once in the live region, not in the pill', () => {
+    const announced = (steps: [CardView, string][], first: CardView) => {
+      const mounted = mountView(first);
+      const spoken = () => mounted.screen.all((host) => host.props.role === 'status' || host.props.role === 'alert' || host.props['aria-live'] !== undefined);
+      const pills = () => mounted.screen.all((host) => classesOf(host).includes('bsess-chip'));
+      const liveAbove = (host: Host): boolean => {
+        for (let node: Host | null = host; node; node = node.parent) if (node.props['aria-live'] !== undefined || node.props.role === 'status' || node.props.role === 'alert') return true;
+        return false;
+      };
+      expect([mounted.liveText(), pills().length]).toEqual(['', 1]);
+      const seen: string[] = [];
+      for (const [next, text] of steps) {
+        mounted.update({ card: next });
+        seen.push(mounted.liveText());
+        // The same status rendered again says nothing new and nothing twice.
+        mounted.update({ card: { ...next } });
+        expect(mounted.liveText()).toBe(text);
+        expect(spoken().map(textOf).filter((spokenText) => spokenText.includes(text))).toHaveLength(1);
+        expect(pills().some(liveAbove)).toBe(false);
+      }
+      mounted.screen.unmount();
+      return seen;
+    };
+
+    expect(announced([
+      [card('p1', 'idle'), 'Idle'],
+      [card('p1', 'working'), 'Working'],
+      [card('p1', 'needs-you'), 'Needs you'],
+      [card('p1', 'stopped', { engineSessionId: 'sess-1' }), 'Stopped'],
+    ], card('p1', 'working'))).toEqual(['Idle', 'Working', 'Needs you', 'Stopped']);
+    expect(announced([[card('p2', 'failed', { failure: 'Error: not signed in' }), 'Failed']], card('p2', 'working'))).toEqual(['Failed']);
+  });
+
   it('Esc in the pane on a stopped card puts the focus on Resume, as Close does', () => {
     const stopped = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }));
     stopped.press(stopped.toggle(), 'the Scheme toggle');
