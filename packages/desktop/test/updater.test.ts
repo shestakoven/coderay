@@ -10,7 +10,7 @@ const FOUR_HOURS_MS = 4 * 60 * 60_000;
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function setup({ window = true } = {}) {
+function setup({ window = true, confirmRestart }: { window?: boolean; confirmRestart?: (proceed: () => void) => void } = {}) {
   const autoUpdater = Object.assign(new EventEmitter(), {
     autoDownload: false,
     autoInstallOnAppQuit: false,
@@ -27,6 +27,7 @@ function setup({ window = true } = {}) {
     getWindow: () => (window ? WINDOW : null),
     version: VERSION,
     log: vi.fn(),
+    ...(confirmRestart && { confirmRestart }),
     onChange: (snapshot: unknown) => {
       snapshots.push(snapshot);
       menuLabels.push(updater.menuItem().label);
@@ -236,6 +237,23 @@ describe('updater', () => {
     updater.restart();
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  });
+
+  it('installs only when the shell lets the restart go on, from the window and from the menu', () => {
+    const proceeds: Array<() => void> = [];
+    const { autoUpdater, updater } = setup({ confirmRestart: (proceed) => proceeds.push(proceed) });
+    autoUpdater.emit('update-downloaded', { version: NEXT });
+
+    updater.restart();
+    expect(proceeds).toHaveLength(1);
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    proceeds[0]();
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+
+    updater.menuItem().click();
+    expect(proceeds).toHaveLength(2);
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
   it('does not start another check while one is running, downloading or waiting for a restart', () => {
