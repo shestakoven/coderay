@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EMPTY_CONTROL } from '@ide/protocol';
+import { EMPTY_CONTROL, MAX_REVIEW_FILES } from '@ide/protocol';
 import type { BackgroundAiStatus, CardReviewView, CardStatus, ClientMessage, FileDiff, PlanLinkView, ReviewFileKind, ReviewFileView } from '@ide/protocol';
 import { SchemePane, type SchemeResult } from '../src/scheme/SchemePane';
 import type { LaidOut } from '../src/scheme/scheme-layout';
@@ -19,7 +19,7 @@ import { descendants, mountTree, textOf, type Host } from './fake-tree';
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const layout = vi.hoisted(() => ({ layoutScheme: vi.fn() }));
-vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme }));
+vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme, PART_SIZE: { width: 232, height: 72 } }));
 
 const diffView = vi.hoisted(() => ({ calls: [] as { path: string; diff: unknown }[] }));
 vi.mock('../src/history/DiffView', () => ({
@@ -124,6 +124,18 @@ const isBusy = (host: Host): boolean => String(host.props['aria-busy']) === 'tru
 const labelOf = (host: Host): string => String(host.props['aria-label'] ?? '');
 const hasSpinner = (host: Host): boolean => descendants(host).some((child) => classesOf(child).some((name) => /spin/.test(name)));
 const isAsk = (host: Host): boolean => host.tag === 'button' && /^Ask(ed| why)$/.test(textOf(host).trim());
+
+/**
+ * Stands in for the DOM node the pane keeps for a part (through its ref), so a test sees the focus the pane gives it. Set it right before the
+ * diff opens: the node a ref holds is replaced each time the part is drawn, and a part under a diff is not drawn.
+ */
+const probeOf = (host: Host): { focus: ReturnType<typeof vi.fn> } => {
+  const probe = { focus: vi.fn() };
+  const ref = host.props.ref;
+  if (typeof ref === 'function') ref(probe);
+  else (ref as { current: unknown }).current = probe;
+  return probe;
+};
 
 interface Options {
   status?: CardStatus;
@@ -232,7 +244,7 @@ describe('review scheme', () => {
       '4 test files, +48 · 4 test files',
     ]);
     const tests = view.buttons().find((host) => labelOf(host).startsWith('4 test files, '))!;
-    expect(textOf(tests)).toContain('packages/core/test, packages/ui/test');
+    expect(textOf(descendants(tests).find((host) => classesOf(host).includes('spart-dir'))!)).toBe('packages/core/test, packages/ui/test');
     expect(textOf(tests)).toContain('4 test files');
     expect(textOf(view.partButton(SETTINGS)!)).toContain('packages/protocol/src/');
     expect(textOf(view.partButton(SETTINGS)!)).toContain('settings.ts');
@@ -326,8 +338,10 @@ describe('review scheme', () => {
     view.click(waiting, 'the Accept changes button');
     expect(view.answers()).toHaveLength(1);
 
-    // The core agrees; the review is accepted and the bar gives way to when it happened.
+    // The core agrees; the review is accepted, the keyboard goes back to the terminal and the bar gives way to when it happened.
+    expect(view.hub.focus).not.toHaveBeenCalled();
     view.result(requestId, { error: null });
+    expect(view.hub.focus).toHaveBeenCalledWith('c1');
     expect(isBusy(view.button('Accept changes')!)).toBe(false);
     view.decide({ status: 'accepted', decidedAt: NOW - 60_000 });
     expect(view.button('Accept changes')).toBeUndefined();
@@ -407,7 +421,14 @@ describe('review scheme', () => {
     expect(view.answers()).toEqual([{ type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'ask-why', path: SETTINGS } }]);
     const first = view.idOf(view.answers()[0]);
 
+    // The clicked row waits with the spinner, and the other row sends nothing meanwhile.
+    expect(isBusy(view.askOf(SETTINGS)!)).toBe(true);
+    expect(hasSpinner(view.askOf(SETTINGS)!)).toBe(true);
+    view.click(view.askOf(ONBOARDING), 'the Ask why button of Onboarding.tsx');
+    expect(view.answers()).toHaveLength(1);
+
     view.result(first, { error: null });
+    expect(view.hub.focus).not.toHaveBeenCalled();
     expect(textOf(view.rowOf(SETTINGS)!)).toContain('Asked');
     expect(isDisabled(view.askOf(SETTINGS)!)).toBe(true);
     view.click(view.askOf(SETTINGS), 'the asked row');
@@ -540,6 +561,12 @@ describe('review scheme', () => {
     view.result(view.idOf(view.refreshes()[0]), { error: null });
     expect(isBusy(view.button('Refresh')!)).toBe(false);
     expect(hasSpinner(view.button('Refresh')!)).toBe(false);
+    expect(view.legend()).toBeUndefined();
+
+    view.click(view.button('Refresh'), 'the Refresh button');
+    view.result(view.idOf(view.refreshes()[1]), { error: 'The review could not be computed.' });
+    expect(view.paneText()).toContain('The review could not be computed.');
+    expect(isBusy(view.button('Refresh')!)).toBe(false);
   });
 
   it('an empty on-demand review says no changes since the span start', async () => {
@@ -588,6 +615,8 @@ describe('review scheme', () => {
       expect(view.button('Accept changes')).toBeUndefined();
       expect(view.button('Send back')).toBeUndefined();
       expect(view.screen.all(isAsk).filter((host) => !isDisabled(host))).toEqual([]);
+      expect(text).toContain('Worth a look');
+      expect(text).not.toContain('before you accept');
       expect(text).not.toContain('or answer in the terminal');
       view.screen.unmount();
     }
@@ -640,5 +669,245 @@ describe('review scheme', () => {
       return false;
     };
     expect([SETTINGS, ONBOARDING, CLAUDE_LOGIN, ACCOUNT_LOGIN, SECTION].map((path) => styled(view.partButton(path)!))).toEqual([true, true, true, true, true]);
+  });
+
+  it('Accept waits while Send back text is typed', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Send back'), 'the Send back button');
+    expect(isDisabled(view.button('Accept changes')!)).toBe(false);
+
+    // Spaces are no note.
+    view.type(view.sendBackField(), '   ', 'the note field');
+    expect(isDisabled(view.button('Accept changes')!)).toBe(false);
+
+    // A note is not dropped by Accept: Accept waits until it is sent or cleared, and says why.
+    view.type(view.sendBackField(), 'Add a test for the error.', 'the note field');
+    const accept = view.button('Accept changes')!;
+    expect(isDisabled(accept)).toBe(true);
+    expect(String(accept.props.title)).toMatch(/note/);
+    view.click(accept, 'the Accept changes button');
+    expect(view.answers()).toEqual([]);
+
+    view.type(view.sendBackField(), '', 'the note field');
+    expect(isDisabled(view.button('Accept changes')!)).toBe(false);
+    view.click(view.button('Accept changes'), 'the Accept changes button');
+    expect(view.answers()).toEqual([{ type: 'board.review.answer', requestId: expect.any(String), cardId: 'c1', reviewId: 'review-1', answer: { kind: 'accept' } }]);
+  });
+
+  it('Esc anywhere in the review leaves the diff first, and Back or Esc puts the keyboard on the file again', async () => {
+    const view = await open(reviewOf());
+    const openDiff = view.button('Open diff');
+    const probe = probeOf(view.partButton(SETTINGS)!);
+    view.click(openDiff, 'the Open diff button');
+    view.result(view.idOf(view.diffs()[0]), { error: null, diff: DIFF });
+    expect(view.diffHost()).toBeDefined();
+
+    // From the bar, which is outside the diff: the diff closes, the pane's own Esc, which goes to the terminal, does not run.
+    view.press(view.button('Accept changes'), 'the Accept changes button', { key: 'Escape' });
+    expect(view.diffHost()).toBeUndefined();
+    expect(view.partButton(SETTINGS)).toBeDefined();
+    expect(probe.focus).toHaveBeenCalledTimes(1);
+    expect(view.hub.focus).not.toHaveBeenCalled();
+
+    // The next Esc is the pane's: it goes to the terminal.
+    view.press(view.partButton(CLAUDE_LOGIN), 'a part', { key: 'Escape' });
+    expect(view.hub.focus).toHaveBeenCalledTimes(1);
+    expect(view.hub.focus).toHaveBeenCalledWith('c1');
+    view.screen.unmount();
+
+    const second = await open(reviewOf());
+    const openAgain = second.button('Open diff');
+    const again = probeOf(second.partButton(SETTINGS)!);
+    second.click(openAgain, 'the Open diff button');
+    second.result(second.idOf(second.diffs()[0]), { error: null, diff: DIFF });
+    second.click(second.back(), 'the Back button');
+    expect(again.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('Enter or a double click opens the diff of a part, a click and Space only select it', async () => {
+    const view = await open(reviewOf());
+
+    // Space is the button's own key: it clicks the part and opens nothing.
+    expect(view.press(view.partButton(CLAUDE_LOGIN), 'the claude-login part', { key: ' ' }).prevented).toBe(false);
+    view.click(view.partButton(CLAUDE_LOGIN), 'the claude-login part');
+    expect(String(view.partButton(CLAUDE_LOGIN)!.props['aria-pressed'])).toBe('true');
+    expect(view.diffs()).toEqual([]);
+
+    expect(view.press(view.partButton(CLAUDE_LOGIN), 'the claude-login part', { key: 'Enter' }).prevented).toBe(true);
+    expect(view.diffs()).toEqual([{ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: CLAUDE_LOGIN }]);
+    view.click(view.back(), 'the Back button');
+    await view.settle();
+
+    view.screen.fire(view.partButton(ACCOUNT_LOGIN)!, 'onDoubleClick');
+    void view.screen.tree;
+    expect(view.diffs()).toHaveLength(2);
+    expect(view.diffs()[1]).toEqual({ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: ACCOUNT_LOGIN });
+  });
+
+  it('a part that did not change has no diff to open, and the default skips it', async () => {
+    const view = await open(reviewOf());
+    const idle = view.partButton(ONBOARDING)!;
+
+    view.press(idle, 'the Onboarding part', { key: 'Enter' });
+    view.screen.fire(view.partButton(ONBOARDING)!, 'onDoubleClick');
+    expect(view.diffs()).toEqual([]);
+    view.click(view.partButton(ONBOARDING), 'the Onboarding part');
+    const openDiff = view.button('Open diff')!;
+    expect(isDisabled(openDiff)).toBe(true);
+    expect(openDiff.props.title).toBe('This file did not change, so it has no diff');
+    view.click(openDiff, 'the Open diff button');
+    expect(view.diffs()).toEqual([]);
+    view.screen.unmount();
+
+    // The first flagged file is one that did not change; the default is the next one that has a diff, and it shows as selected.
+    const skipped = 'packages/core/src/skipped.ts';
+    const surprise = 'packages/core/src/surprise.ts';
+    const plain = 'packages/core/src/plain.ts';
+    const files = [file(skipped, 'not-changed', 0), file(surprise, 'unreported', 5, 0, { op: '+' }), file(plain, 'as-planned', 2)];
+    const second = await open(reviewOf({ files, links: [] }));
+    expect(String(second.partButton(surprise)!.props['aria-pressed'])).toBe('true');
+    expect(String(second.partButton(skipped)!.props['aria-pressed'])).toBe('false');
+    second.click(second.button('Open diff'), 'the Open diff button');
+    expect(second.diffs()).toEqual([{ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: surprise }]);
+  });
+
+  it('the count line counts the files that changed, and takes the core total only at the cap', async () => {
+    // Nine files are listed and eight changed; a total the core counted elsewhere does not change what the scheme counts.
+    const view = await open(reviewOf(), { filesChanged: 12 });
+    expect(view.paneText()).toContain('8 files · +69 −5 · drawn from the real diff');
+    expect(view.paneText()).not.toContain('12 files');
+    view.screen.unmount();
+
+    // At the cap the core listed fewer files than it counted.
+    const capped = Array.from({ length: MAX_REVIEW_FILES }, (_, index) => file(`packages/core/src/f${index}.ts`, 'no-plan', 1));
+    const atCap = await open(reviewOf({ files: capped, links: [], planId: null }), { filesChanged: 700 });
+    expect(atCap.paneText()).toContain(`700 files · +${MAX_REVIEW_FILES} · drawn from the real diff`);
+    atCap.screen.unmount();
+
+    const below = await open(reviewOf({ files: capped.slice(1), links: [], planId: null }), { filesChanged: 700 });
+    expect(below.paneText()).toContain(`${MAX_REVIEW_FILES - 1} files · +${MAX_REVIEW_FILES - 1} · drawn from the real diff`);
+    expect(below.paneText()).not.toContain('700 files');
+  });
+
+  it('links into the grouped test files are one link to the group, and the code wins over a claim', async () => {
+    const source = 'packages/core/src/source.ts';
+    const names = ['a', 'b', 'c'].map((name) => `packages/core/test/${name}.ts`);
+    const files = [file(source, 'as-planned', 2), ...names.map((path) => file(path, 'as-planned', 1))];
+    const links = [link(source, names[0]!, 'code'), link(source, names[1]!, 'agent'), link(names[2]!, source, 'agent')];
+    const view = await open(reviewOf({ files, links }));
+
+    const tones = view.screen.all((host) => host.tag === 'g' && classesOf(host).includes('slink')).map((host) => classesOf(host).filter((name) => name !== 'slink'));
+    expect(tones).toEqual([['code'], ['claim']]);
+  });
+
+  it('a refused Ask why shows the refusal and the row can ask again', async () => {
+    const view = await open(reviewOf());
+    view.click(view.askOf(SETTINGS), 'the Ask why button of settings.ts');
+    const first = view.idOf(view.answers()[0]);
+
+    const refusal = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
+    view.result(first, { error: refusal });
+
+    expect(view.paneText()).toContain(refusal);
+    expect(textOf(view.rowOf(SETTINGS)!)).not.toContain('Asked');
+    expect(isBusy(view.askOf(SETTINGS)!)).toBe(false);
+    expect(isDisabled(view.askOf(SETTINGS)!)).toBe(false);
+    view.click(view.askOf(SETTINGS), 'the Ask why button of settings.ts');
+    expect(view.answers()).toHaveLength(2);
+    expect(view.idOf(view.answers()[1])).not.toBe(first);
+  });
+
+  it('a binary file shows a note in place of lines', async () => {
+    const view = await open(reviewOf());
+    view.click(view.button('Open diff'), 'the Open diff button');
+    view.result(view.idOf(view.diffs()[0]), { error: null, diff: { ...DIFF, binary: true } });
+
+    expect(view.paneText()).toMatch(/binary file/);
+    expect(view.diffHost()).toBeUndefined();
+    expect(view.back()).toBeDefined();
+  });
+
+  it('a core that does not answer, or cannot be reached, is said so and can be asked again', async () => {
+    const silent = 'The CodeRay core did not answer.';
+    const offline = 'Not connected to the CodeRay core.';
+
+    const answer = await open(reviewOf());
+    answer.click(answer.button('Accept changes'), 'the Accept changes button');
+    expect(isBusy(answer.button('Accept changes')!)).toBe(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(answer.paneText()).toContain(silent);
+    expect(isBusy(answer.button('Accept changes')!)).toBe(false);
+    answer.screen.unmount();
+
+    const diff = await open(reviewOf());
+    diff.click(diff.button('Open diff'), 'the Open diff button');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(diff.paneText()).toContain(silent);
+    expect(diff.paneText()).not.toContain('Reading the diff');
+    diff.click(diff.button('Try again'), 'the Try again button');
+    expect(diff.diffs()).toHaveLength(2);
+    expect(diff.paneText()).toContain('Reading the diff');
+    diff.screen.unmount();
+
+    // Nothing could be sent: the line is there at once, and nothing waits.
+    const unsent = await open(reviewOf());
+    unsent.send.mockReturnValue(false);
+    unsent.click(unsent.button('Accept changes'), 'the Accept changes button');
+    expect(unsent.paneText()).toContain(offline);
+    expect(isBusy(unsent.button('Accept changes')!)).toBe(false);
+    unsent.screen.unmount();
+
+    const unreached = await open(reviewOf());
+    unreached.send.mockReturnValue(false);
+    unreached.click(unreached.button('Open diff'), 'the Open diff button');
+    expect(unreached.paneText()).toContain(offline);
+    expect(unreached.paneText()).not.toContain('Reading the diff');
+    expect(unreached.button('Try again')).toBeDefined();
+  });
+
+  it('a stopped card offers resume instead of the bar', async () => {
+    for (const status of ['stopped', 'failed'] as const) {
+      const view = await open(reviewOf(), { status });
+      expect(view.button('Accept changes')).toBeUndefined();
+      expect(view.button('Send back')).toBeUndefined();
+      expect(view.screen.all(isAsk)).toEqual([]);
+      expect(view.paneText()).toContain('Resume the session to answer');
+      view.click(view.button('Resume'), 'the Resume button');
+      expect(view.sent()).toEqual([expect.objectContaining({ type: 'board.session.resume', cardId: 'c1' })]);
+      view.screen.unmount();
+    }
+  });
+
+  it('a new review closes the open diff and keeps the picked file while the review still has it', async () => {
+    const view = await open(reviewOf());
+    view.click(view.partButton(CLAUDE_LOGIN), 'the claude-login part');
+    view.click(view.button('Open diff'), 'the Open diff button');
+    view.result(view.idOf(view.diffs()[0]), { error: null, diff: DIFF });
+    expect(view.diffHost()).toBeDefined();
+
+    // The core counts again: the new review takes the place of the old one.
+    view.decide({ id: 'review-2', computedAt: NOW });
+    await view.settle();
+    expect(view.diffHost()).toBeUndefined();
+    expect(view.back()).toBeUndefined();
+    expect(String(view.partButton(CLAUDE_LOGIN)!.props['aria-pressed'])).toBe('true');
+
+    // A file the next review no longer has is not kept: the default takes its place.
+    view.decide({ id: 'review-3', files: FILES.filter((entry) => entry.path !== CLAUDE_LOGIN) });
+    await view.settle();
+    expect(view.partButton(CLAUDE_LOGIN)).toBeUndefined();
+    expect(isDisabled(view.button('Open diff')!)).toBe(false);
+    view.click(view.button('Open diff'), 'the Open diff button');
+    expect(view.diffs()[1]).toEqual({ type: 'board.review.diff', requestId: expect.any(String), cardId: 'c1', path: SETTINGS });
+  });
+
+  it('a layout that cannot be worked out still shows the parts and the bar', async () => {
+    layout.layoutScheme.mockImplementation(() => Promise.reject(new Error('no layout')));
+    const view = await open(reviewOf());
+
+    expect(view.paneText()).toContain('The links could not be laid out.');
+    expect(view.partButton(SETTINGS)).toBeDefined();
+    expect(view.partButton(ONBOARDING)).toBeDefined();
+    expect(view.button('Accept changes')).toBeDefined();
   });
 });
