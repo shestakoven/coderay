@@ -13,7 +13,8 @@ interface ReviewInput {
   span: { from: number; to: number | null };
 }
 
-const ORDER: Record<ReviewFileKind, number> = { 'off-plan': 0, unreported: 1, 'reported-unchanged': 2, 'as-planned': 3, 'no-plan': 4, 'not-changed': 5 };
+// Real changes come before the paths that did not change, so a long list of those never pushes a change out of the capped review.
+const ORDER: Record<ReviewFileKind, number> = { 'off-plan': 0, unreported: 1, 'as-planned': 2, 'no-plan': 3, 'reported-unchanged': 4, 'not-changed': 5 };
 
 const unchanged = (path: string, kind: ReviewFileKind): ReviewFileView =>
   ({ path, op: '~', added: 0, removed: 0, binary: false, tooLarge: false, kind, alsoChangedBy: null });

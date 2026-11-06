@@ -15,7 +15,7 @@ import { PROPOSE_REPLY, proposeSchema, REVIEW_REPLY, reviewSchema, type CardTool
 import type { BoardSessions } from './board-sessions';
 import { BoardError } from './board-store';
 import type { BoardEvent } from './card-status';
-import type { CardControlRecord, CardControlStore, PlanProposal, SpanBase } from './card-control-store';
+import type { CardControlRecord, CardControlStore, PlanProposal, ReviewBase, SpanBase } from './card-control-store';
 import { editedSince, fingerprint } from './dirty-fingerprint';
 import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
 import { compareReview, type OtherReport } from './review-compare';
@@ -61,8 +61,18 @@ const UNCHANGED: ReadonlySet<ReviewFileKind> = new Set(['reported-unchanged', 'n
 /** The card's changed files and the span bases they were counted against, keyed by workdir top. */
 interface Counted { entries: SpanEntry[]; spans: Record<string, SpanBase> }
 
+/** A review just computed, what it was counted against, and the count run it belongs to. */
+interface Built { review: CardReviewView; counted: Counted | null; run: number }
+
 /** The session an answer was given to: its launch and its conversation. */
 interface AnsweredIn { launch: number; conversation: number }
+
+// The review's own changed files and the span bases they were counted against; null when nothing was counted.
+function baseOf(review: CardReviewView, counted: Counted | null): ReviewBase | null {
+  if (counted === null) return null;
+  const listed = new Set(review.files.map((file) => file.path));
+  return { reviewId: review.id, spans: counted.spans, counted: Object.fromEntries(counted.entries.flatMap((entry) => (listed.has(entry.path) ? [[entry.path, entry.workdir]] : []))) };
+}
 
 const fromEarlier = (record: CardControlRecord, plan: CardPlanView): boolean => plan.revision <= (record.earlierThrough ?? 0);
 
@@ -119,8 +129,10 @@ export class BoardControl {
   private readonly launches = new Map<string, number>();
   private readonly counts = new Map<string, number | null>();
   private readonly countTimers = new Map<string, NodeJS.Timeout>();
-  // The spans each card's review was counted against: its diffs are read from the same ones.
-  private readonly reviewSpans = new Map<string, { reviewId: string; counted: Counted | null }>();
+  // Numbers each card's counts as they start: a slow one that ends after a newer one is dropped.
+  private readonly countRuns = new Map<string, number>();
+  // The plan each card's button approval is to be typed for, once its spans are taken.
+  private readonly awaiting = new Map<string, string>();
   private readonly debounceMs: number;
 
   constructor(options: BoardControlOptions) {
@@ -176,8 +188,14 @@ export class BoardControl {
       this.emit(cardId);
       return;
     }
+    this.awaiting.set(cardId, plan.id);
     this.emit(cardId);
-    void spanned.then(type).catch((error: unknown) => {
+    void spanned.then(() => {
+      // A prompt the owner typed by hand meanwhile answered the plan in the terminal.
+      if (this.awaiting.get(cardId) !== plan.id) return;
+      this.awaiting.delete(cardId);
+      type();
+    }).catch((error: unknown) => {
       // The decision was undone: the card shows the plan waiting again.
       this.emit(cardId);
       console.error(`board: could not type the answer to the plan of card ${cardId}: ${String(error)}`);
@@ -228,23 +246,22 @@ export class BoardControl {
     if (this.removed.has(cardId)) return;
     const current = this.options.store.read(cardId).review;
     // The agent's review waiting for an answer keeps its place on the card.
-    if (current?.source === 'agent' && current.status === 'pending') this.setCount(cardId, built.counted);
+    if (current?.source === 'agent' && current.status === 'pending') this.setCount(cardId, built.run, built.counted);
     else this.keep(cardId, built);
     this.options.sessions.seen(cardId);
   }
 
   /** One file of the card's review, against the start of the span its counts came from. */
   async diff(cardId: string, path: string): Promise<FileDiff> {
-    const { review } = this.options.store.read(cardId);
+    const { review, reviewBase } = this.options.store.read(cardId);
     const file = review?.files.find((entry) => entry.path === path);
     if (review === null || file === undefined) throw new BoardError(NOT_IN_REVIEW);
     if (UNCHANGED.has(file.kind)) return { ...EMPTY_DIFF };
-    const kept = this.reviewSpans.get(cardId);
-    const counted = kept?.reviewId === review.id ? kept.counted : await this.counted(cardId);
-    const top = counted?.entries.find((entry) => entry.path === path)?.workdir;
+    const base = reviewBase?.reviewId === review.id ? reviewBase : baseOf(review, await this.counted(cardId));
+    const top = base?.counted[path];
     // Changed back since the review was counted.
-    if (counted === null || top === undefined) return { ...EMPTY_DIFF };
-    const span = counted.spans[top];
+    if (base === null || top === undefined) return { ...EMPTY_DIFF };
+    const span = base.spans[top];
     const workdir = span === undefined ? null : await this.stillThere(span.workdir);
     if (span === undefined || workdir === null || this.options.shadow === undefined) throw new BoardError(WORKDIR_GONE);
     return spanDiff(this.git(workdir.top), await this.options.shadow(), span, workdir, this.options.root, path);
@@ -304,7 +321,8 @@ export class BoardControl {
     clearTimeout(this.countTimers.get(cardId));
     this.countTimers.delete(cardId);
     this.counts.delete(cardId);
-    this.reviewSpans.delete(cardId);
+    this.countRuns.delete(cardId);
+    this.awaiting.delete(cardId);
     this.options.store.remove(cardId);
   }
 
@@ -356,13 +374,14 @@ export class BoardControl {
   }
 
   // Every file changed in the card's spans against what was reported and, for the agent's own review, the plan it approved.
-  private async reviewNow(cardId: string, source: CardReviewView['source'], summary: string | null, reported: readonly string[]): Promise<{ review: CardReviewView; counted: Counted | null }> {
+  private async reviewNow(cardId: string, source: CardReviewView['source'], summary: string | null, reported: readonly string[]): Promise<Built> {
     const { root } = this.options;
     const computedAt = this.now();
+    const run = this.countRun(cardId);
     const workdir = (await workdirOf(root, this.options.sessions.record(cardId)?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' as const };
     const gitless = workdir.relation === 'gitless';
     const counted = gitless ? null : await this.counted(cardId);
-    const starts = Object.values(this.options.store.read(cardId).spans).map((span) => span.at);
+    const starts = Object.values(counted?.spans ?? {}).map((span) => span.at);
     const spanFrom = starts.length === 0 ? computedAt : Math.min(...starts);
     const plan = source === 'agent' ? this.approvedPlan(cardId) : null;
     // A path the project does not hold is kept as reported: git finds it unchanged.
@@ -375,7 +394,7 @@ export class BoardControl {
       id: this.newId(), source, summary, files, links: outside || !this.options.indexReady() ? [] : this.codeLinks(files), planId: plan?.id ?? null,
       status: source === 'agent' ? 'pending' : null, spanFrom, computedAt, decidedAt: null, worktreeOutside: outside, gitless,
     };
-    return { review, counted };
+    return { review, counted, run };
   }
 
   // Every other card's own review, so a file it reported reads as its change there, not as this card's.
@@ -399,18 +418,30 @@ export class BoardControl {
     });
   }
 
-  private keep(cardId: string, { review, counted }: { review: CardReviewView; counted: Counted | null }): void {
-    this.options.store.write(cardId, { ...this.options.store.read(cardId), review });
-    this.reviewSpans.set(cardId, { reviewId: review.id, counted });
-    this.counts.set(cardId, counted?.entries.length ?? null);
+  private keep(cardId: string, { review, counted, run }: Built): void {
+    const { reviewBase: _earlier, ...record } = this.options.store.read(cardId);
+    const base = baseOf(review, counted);
+    this.options.store.write(cardId, { ...record, review, ...(base === null ? {} : { reviewBase: base }) });
+    this.takeCount(cardId, run, counted);
     this.emit(cardId);
   }
 
-  private setCount(cardId: string, counted: Counted | null): void {
+  private countRun(cardId: string): number {
+    const run = (this.countRuns.get(cardId) ?? 0) + 1;
+    this.countRuns.set(cardId, run);
+    return run;
+  }
+
+  private setCount(cardId: string, run: number, counted: Counted | null): void {
+    if (this.takeCount(cardId, run, counted)) this.emit(cardId);
+  }
+
+  // True when the card's count changed.
+  private takeCount(cardId: string, run: number, counted: Counted | null): boolean {
     const count = counted?.entries.length ?? null;
-    if (this.counts.get(cardId) === count) return;
+    if (this.countRuns.get(cardId) !== run || this.counts.get(cardId) === count) return false;
     this.counts.set(cardId, count);
-    this.emit(cardId);
+    return true;
   }
 
   // Turn ends within one window share a count, taken at its end so it sees the last of them.
@@ -418,8 +449,9 @@ export class BoardControl {
     if (this.countTimers.has(cardId) || this.options.shadow === undefined || this.removed.has(cardId)) return;
     this.countTimers.set(cardId, setTimeout(() => {
       this.countTimers.delete(cardId);
+      const run = this.countRun(cardId);
       this.counted(cardId).then((counted) => {
-        if (!this.removed.has(cardId)) this.setCount(cardId, counted);
+        if (!this.removed.has(cardId)) this.setCount(cardId, run, counted);
       }).catch((error: unknown) => console.error(`board: could not count the files card ${cardId} changed: ${String(error)}`));
     }, this.debounceMs));
   }
@@ -534,7 +566,8 @@ export class BoardControl {
     const last = record.plans.at(-1)?.revision ?? 0;
     if (!closesPlan && !closesReview && last <= (record.earlierThrough ?? 0)) return;
     if (plan !== null && closesPlan) record = { ...withoutProposal(withPlan(record, plan.id, { status: 'superseded' }), plan.id), fingerprint: null };
-    if (record.review !== null && closesReview) record = { ...record, review: { ...record.review, status: null } };
+    // Closed now: another card's change after this point is no longer this review's to claim.
+    if (record.review !== null && closesReview) record = { ...record, review: { ...record.review, status: null, decidedAt: this.now() } };
     record = { ...record, earlierThrough: last };
     this.options.store.write(cardId, record);
     this.emit(cardId);
@@ -545,8 +578,12 @@ export class BoardControl {
     const plan = cardPlan(record);
     const planPending = plan?.status === 'pending';
     const reviewPending = record.review?.source === 'agent' && record.review.status === 'pending';
-    if (!planPending && !reviewPending) return;
+    const approving = this.awaiting.get(cardId);
+    this.awaiting.delete(cardId);
+    if (!planPending && !reviewPending && approving === undefined) return;
     const at = this.now();
+    // The approval still waiting for its spans is not typed: the owner's own prompt is the answer, and the spans taken for it stay.
+    if (approving !== undefined) record = withPlan(record, approving, { status: 'answered', decidedAt: at });
     if (plan !== null && planPending) record = withoutProposal(withPlan(record, plan.id, { status: 'answered', decidedAt: at }), plan.id);
     if (record.review !== null && reviewPending) record = { ...record, review: { ...record.review, status: 'answered', decidedAt: at } };
     this.options.store.write(cardId, record);

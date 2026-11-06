@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
-import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
+import { copyFile, mkdtemp, realpath, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { FileDiff } from '@ide/protocol';
 import { projectPrefix } from '../gate/worktrees';
 import type { GitRun } from '../git/git-run';
@@ -106,8 +106,16 @@ async function untrackedNow(run: GitRun, pathspec: string[] = []): Promise<strin
   return tokens(await run(['ls-files', '-o', '--exclude-standard', '-z', ...pathspec], READ)).filter((path) => !path.endsWith('/'));
 }
 
-async function dirtyFile(shadow: ShadowRepo, abs: string, path: string, recorded: string | null, workdir: string): Promise<SpanEntry | null> {
-  if (((await shadow.hash(abs))?.hash ?? null) === recorded) return null;
+// A folder replaced by a link since the span began would have a file outside the workdir read as if it were in it.
+async function inWorkdir(top: string, abs: string): Promise<boolean> {
+  const parent = await realpath(dirname(abs)).catch(() => null);
+  if (parent === null) return true;
+  const rel = relative(await realpath(top), parent);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+async function dirtyFile(shadow: ShadowRepo, top: string, abs: string, path: string, recorded: string | null, workdir: string): Promise<SpanEntry | null> {
+  if (!(await inWorkdir(top, abs)) || ((await shadow.hash(abs))?.hash ?? null) === recorded) return null;
   const now = (await shadow.put(abs))?.hash ?? null;
   const diff = await shadow.diff(recorded, now);
   return {
@@ -155,14 +163,17 @@ export async function spanFiles(run: GitRun, shadow: ShadowRepo, base: SpanBase,
   const added = await inLanes(fresh, async ({ path, rel }): Promise<SpanEntry> =>
     ({ path: rel, op: '+', ...counted(await run(['diff', ...FLAGS, '--numstat', ...NO_INDEX(path)], { ...READ, okCodes: [1] })), tooLarge: false, workdir: base.workdir }));
   const changed = await inLanes(Object.entries(base.dirty), ([rel, recorded]) =>
-    dirtyFile(shadow, join(workdir.top, topPath(workdir, root, rel)), rel, recorded, base.workdir));
+    dirtyFile(shadow, workdir.top, join(workdir.top, topPath(workdir, root, rel)), rel, recorded, base.workdir));
   return [...files, ...added, ...changed.filter((file): file is SpanEntry => file !== null)];
 }
 
 /** The diff of one root-relative file over the span, against what it was at the span's start. */
 export async function spanDiff(run: GitRun, shadow: ShadowRepo, base: SpanBase, workdir: Workdir, root: string, path: string): Promise<FileDiff> {
   const at = topPath(workdir, root, path);
-  if (Object.hasOwn(base.dirty, path)) return shadow.diff(base.dirty[path] ?? null, (await shadow.put(join(workdir.top, at)))?.hash ?? null);
+  if (Object.hasOwn(base.dirty, path)) {
+    const abs = join(workdir.top, at);
+    return (await inWorkdir(workdir.top, abs)) ? shadow.diff(base.dirty[path] ?? null, (await shadow.put(abs))?.hash ?? null) : { ...EMPTY_DIFF };
+  }
   const tree = await baseTree(run, base);
   const tracked = await withOwnIndex(run, async (own) =>
     ((await own(['diff', '--name-only', '-z', '--no-renames', tree, '--', at], READ)) === '' ? null : diffOf(own, [tree, '--', at])));

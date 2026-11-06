@@ -19,7 +19,7 @@ const UNREADABLE_REQUEST = 'That request could not be read.';
 // Each of these answers with a result of its own, under its request id, so the client waiting on it hears back.
 const UNPARSED: Record<string, (requestId: string) => ServerMessage> = {
   'board.plan.answer': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_ANSWER }),
-  'board.review.answer': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_ANSWER }),
+  'board.review.answer': (requestId) => ({ type: 'board.control.result', requestId, error: 'That answer could not be read.' }),
   'board.review.refresh': (requestId) => ({ type: 'board.control.result', requestId, error: UNREADABLE_REQUEST }),
   'board.review.diff': (requestId) => ({ type: 'board.review.result', requestId, error: `Could not read the diff: ${UNREADABLE_REQUEST}` }),
 };

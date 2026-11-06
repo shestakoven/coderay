@@ -21,9 +21,17 @@ export interface PlanProposal {
   workdir: Workdir;
 }
 
+/** What the card's latest review was counted against: its span bases, and the workdir each changed file of it was counted in. */
+export interface ReviewBase {
+  reviewId: string;
+  spans: Record<string, SpanBase>;
+  counted: Record<string, string>;
+}
+
 export interface CardControlRecord {
   plans: CardPlanView[];
   review: CardReviewView | null;
+  reviewBase?: ReviewBase;
   /** Keyed by workdir top; kept until the review is accepted. */
   spans: Record<string, SpanBase>;
   fingerprint: Fingerprint | null;
