@@ -46,8 +46,8 @@ interface Live {
   quiet: NodeJS.Timeout | undefined;
   screen: ScreenTail;
   prompted: boolean;
-  // The owner pressed Enter, Esc, Ctrl-C or Ctrl-D: an exit after that is their answer, not a failed launch.
-  answered: boolean;
+  // The owner typed something: an exit after that is theirs, not a failed launch.
+  typed: boolean;
   failure: string | null;
   asking: NodeJS.Timeout | undefined;
 }
@@ -55,8 +55,11 @@ interface Live {
 const DEFAULT_QUIET_MS = 4000;
 const STARTUP_QUESTION_MS = 2000;
 const FAILED_LAUNCH_MS = 5000;
-const ENDING_KEYS = /[\r\x03\x04]/;
 const ESC = '\x1b';
+// What xterm sends by itself: its replies to the CLI's queries, as CSI, OSC or DCS strings.
+const TERMINAL_REPLY = /^\x1b[[\]P]/;
+// Enter, Esc, Ctrl-C, Ctrl-D or a numbered choice; a letter can be the start of a typed key or name.
+const ANSWER_KEYS = /^(?:[\r\x03\x04\x1b]|[1-9])$/;
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 
 const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
@@ -173,11 +176,11 @@ export class BoardSessions {
     this.signal(cardId, 'seen');
   }
 
-  /** A non-zero exit soon after launch, before the owner answered anything, is a failed launch. */
+  /** A non-zero exit soon after launch, before the owner typed anything, is a failed launch. */
   exited(cardId: string, code: number | null): void {
     const live = this.live.get(cardId);
     if (live === undefined) return;
-    const failed = code !== null && code !== 0 && !live.answered && Date.now() - live.startedAt < FAILED_LAUNCH_MS;
+    const failed = code !== null && code !== 0 && !live.typed && Date.now() - live.startedAt < FAILED_LAUNCH_MS;
     if (!this.step(live, failed ? 'fail' : 'exit')) return;
     if (failed) live.failure = failureLine(live.screen.text) ?? `Exited with code ${code} right after launch.`;
     this.emit();
@@ -203,15 +206,13 @@ export class BoardSessions {
     const live = this.live.get(cardId);
     if (live === undefined) return;
     this.options.terminals.input(cardId, data);
-    if (ENDING_KEYS.test(data) || data === ESC) {
-      live.answered = true;
-      // Before the first prompt the key answers what the CLI asked: it is not a prompt, and only the screen drawn next can ask again.
-      if (!live.prompted) {
-        live.screen = new ScreenTail();
-        if (live.status === 'needs-you') {
-          if (this.step(live, 'start')) this.emit();
-          return;
-        }
+    if (data === ESC || !TERMINAL_REPLY.test(data)) live.typed = true;
+    // Before the first prompt such a key answers what the CLI asked: it is not a prompt, and only the screen drawn next can ask again.
+    if (!live.prompted && ANSWER_KEYS.test(data)) {
+      live.screen = new ScreenTail();
+      if (live.status === 'needs-you') {
+        if (this.step(live, 'start')) this.emit();
+        return;
       }
     }
     if (data !== '\r' || !promptsOnEnter(live.engine)) return;
@@ -222,7 +223,8 @@ export class BoardSessions {
   output(cardId: string, data: string): void {
     const live = this.live.get(cardId);
     if (live === undefined) return;
-    live.screen.push(data);
+    // The screen is read for startup questions and for a failed launch's error, both over once the first prompt is in and 5 s passed.
+    if (!live.prompted || Date.now() - live.startedAt < FAILED_LAUNCH_MS) live.screen.push(data);
     if (live.engine === 'opencode') this.arm(live);
     // A question drawn after the first check is asked as soon as it shows.
     if (Date.now() - live.startedAt >= STARTUP_QUESTION_MS) this.ask(live);
@@ -237,7 +239,7 @@ export class BoardSessions {
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify }));
     const live: Live = {
       engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
-      screen: new ScreenTail(), prompted: false, answered: false, failure: null, asking: undefined,
+      screen: new ScreenTail(), prompted: false, typed: false, failure: null, asking: undefined,
     };
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
     live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
