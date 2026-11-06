@@ -1,0 +1,480 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_CONTROL } from '@ide/protocol';
+import type { BackgroundAiStatus, CardPlanView, CardStatus, ClientMessage, PlanLinkView, PlanNote, PlanPartView } from '@ide/protocol';
+import { SchemePane, type SchemeResult } from '../src/scheme/SchemePane';
+import { countLine, notesLength, statusLine } from '../src/scheme/plan-scheme-model';
+import type { LaidOut } from '../src/scheme/scheme-layout';
+import type { TerminalHub } from '../src/terminal/terminal-hub';
+import { card } from './board-fixtures';
+import { descendants, mountTree, textOf, type Host } from './fake-tree';
+
+// No DOM here: the plan tab is read and driven through the pane, which is how the board mounts it. Contract the tab keeps for that: only hooks from
+// 'react' (useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId), no portal; parts are <button>s labelled "<path>, <status line>",
+// a part's pin is an element labelled "Note <n>" inside it; the note field is a <textarea placeholder="Note for the agent"> that claims its own Esc
+// (stopPropagation, so the pane's Esc, which returns to the terminal, does not run); a button that waits for the core has aria-busy and a
+// spinner element whose class contains "spin"; the layout comes from layoutScheme (mocked here, so no worker is needed).
+vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
+
+const layout = vi.hoisted(() => ({ layoutScheme: vi.fn() }));
+vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme }));
+
+const noop = () => undefined;
+class FakeNode {}
+class FakeResizeObserver {
+  observe = noop;
+  unobserve = noop;
+  disconnect = noop;
+}
+
+const NOW = new Date('2026-11-06T12:00:00Z').getTime();
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  vi.stubGlobal('window', {
+    addEventListener: noop,
+    removeEventListener: noop,
+    requestAnimationFrame: (callback: (time: number) => void) => setTimeout(() => callback(0), 0),
+    cancelAnimationFrame: (handle: number) => clearTimeout(handle),
+    setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+    clearTimeout: (handle: number) => clearTimeout(handle),
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+  });
+  vi.stubGlobal('document', { activeElement: null, addEventListener: noop, removeEventListener: noop });
+  vi.stubGlobal('Node', FakeNode);
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  layout.layoutScheme.mockReset();
+  layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links)));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** A row of parts, a link between each linked pair. */
+function grid(paths: string[], links: { from: string; to: string }[]): LaidOut {
+  const parts = paths.map((path, index) => ({ path, x: index * 280, y: 0 }));
+  const at = (path: string) => parts.find((entry) => entry.path === path) ?? { path, x: 0, y: 0 };
+  return {
+    parts,
+    links: links.map(({ from, to }) => ({ from, to, points: [{ x: at(from).x + 232, y: 36 }, { x: at(to).x, y: 36 }] })),
+    width: paths.length * 280,
+    height: 72,
+  };
+}
+
+const GATE = 'packages/core/src/gate';
+const ENTRY = 'packages/core/src/hook/pre-tool-use.mjs';
+const ROUTE = `${GATE}/hook-route.ts`;
+const HOOK_GATE = `${GATE}/hook-gate.ts`;
+const BUDGET = `${GATE}/small-edit-budget.ts`;
+const SCOPE = `${GATE}/scope.ts`;
+const POLICY = `${GATE}/policy.ts`;
+const CLOSEST = 'packages/core/src/policy/policy.ts';
+
+const part = (path: string, kind: PlanPartView['kind'], role = '', extra: Partial<PlanPartView> = {}): PlanPartView => ({ path, role, kind, closest: null, alreadyExists: false, ...extra });
+const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source });
+
+const PARTS: PlanPartView[] = [
+  part(ENTRY, 'read'),
+  part(ROUTE, 'read'),
+  part(HOOK_GATE, 'change', 'asks the budget first'),
+  part(BUDGET, 'new', '3 files per task'),
+  part(SCOPE, 'change', 'reports touched files'),
+  part(POLICY, 'missing', 'reads the policy', { closest: CLOSEST }),
+];
+
+const planOf = (overrides: Partial<CardPlanView> = {}): CardPlanView => ({
+  id: 'plan-1', revision: 2, title: 'Gate small edits', summary: 'Ask the budget before an edit and count the files touched per task.', parts: PARTS,
+  links: [link(ENTRY, ROUTE), link(ROUTE, HOOK_GATE), link(HOOK_GATE, SCOPE)], status: 'pending', editedBeforeAnswer: [], worktreeOutside: false, indexReady: true,
+  gitless: false, proposedAt: 100, decidedAt: null, ...overrides,
+});
+
+const ready: BackgroundAiStatus = { state: 'ready', engine: 'claude', modelId: 'haiku', note: null };
+
+const classesOf = (host: Host): string[] => String(host.props.className ?? '').split(' ');
+const isDisabled = (host: Host): boolean => host.props.disabled === true || String(host.props['aria-disabled']) === 'true';
+const isBusy = (host: Host): boolean => String(host.props['aria-busy']) === 'true';
+const labelOf = (host: Host): string => String(host.props['aria-label'] ?? '');
+
+interface Options {
+  status?: CardStatus;
+  drafts?: PlanNote[];
+}
+
+async function open(plan: CardPlanView, options: Options = {}) {
+  const state = {
+    card: card('c1', options.status ?? 'needs-you', { control: { ...EMPTY_CONTROL, plan } }),
+    drafts: options.drafts ?? [],
+    results: new Map<string, SchemeResult>() as ReadonlyMap<string, SchemeResult>,
+  };
+  const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
+  const onDrafts = vi.fn((notes: PlanNote[]) => {
+    state.drafts = notes;
+  });
+  const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+  // Stands for the board above the pane: it keeps the drafts and the results of the core and hands them back down.
+  function Board() {
+    return (
+      <SchemePane
+        card={state.card} tab="plan" onTab={noop} onClose={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        drafts={state.drafts} onDrafts={onDrafts} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
+      />
+    );
+  }
+  const screen = mountTree(<Board />);
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    void screen.tree;
+  };
+  await settle();
+
+  const buttons = () => screen.all((host) => host.tag === 'button');
+  const button = (label: string) => buttons().find((host) => textOf(host).trim() === label);
+  const partButton = (path: string) => buttons().find((host) => labelOf(host).startsWith(`${path}, `));
+  const field = (placeholder: string) => screen.all((host) => host.tag === 'textarea' || host.tag === 'input').find((host) => host.props.placeholder === placeholder || labelOf(host) === placeholder);
+  const noteField = () => field('Note for the agent');
+  const paneText = () => textOf(screen.tree);
+  /** Everything a person can read or hover: the text, and the titles and labels on elements. */
+  const readable = () => [paneText(), ...screen.all((host) => host.props.title !== undefined || host.props['aria-label'] !== undefined).map((host) => `${String(host.props.title ?? '')} ${labelOf(host)}`)].join(' | ');
+  const sent = () => send.mock.calls.map(([message]) => message);
+  const answers = () => sent().filter((message) => message.type === 'board.plan.answer');
+  const click = (host: Host | undefined, what: string) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    screen.fire(host, 'onClick');
+    void screen.tree;
+  };
+  const type = (host: Host | undefined, text: string, what: string) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    screen.type(host, text);
+  };
+  const press = (host: Host | undefined, what: string, init: Record<string, unknown>) => {
+    if (host === undefined) throw new Error(`${what} is missing`);
+    const outcome = screen.fire(host, 'onKeyDown', init);
+    void screen.tree;
+    return outcome;
+  };
+  const writeNote = (path: string, text: string) => {
+    click(partButton(path), `the part ${path}`);
+    type(noteField(), text, 'the note field');
+    press(noteField(), 'the note field', { key: 'Enter' });
+  };
+  const update = (next: Partial<typeof state>) => {
+    Object.assign(state, next);
+    void screen.tree;
+  };
+  const result = (requestId: string, outcome: SchemeResult) => {
+    update({ results: new Map(state.results).set(requestId, outcome) });
+  };
+  return { screen, send, hub, onDrafts, state, settle, buttons, button, partButton, field, noteField, paneText, readable, sent, answers, click, type, press, writeNote, update, result };
+}
+
+describe('plan scheme', () => {
+  it('shows the title, summary and the answer bar', async () => {
+    const plan = planOf();
+    const view = await open(plan);
+    const text = view.paneText();
+
+    expect(text).toContain('Gate small edits');
+    expect(text).toContain(plan.summary);
+    expect(text).toContain(countLine(plan));
+    expect(text).toContain('6 files · 1 not in the code · drawn from the code index');
+    expect(text).toContain('Stops by instruction');
+    for (const legend of ['new file', 'will change', 'read only', 'not in the code']) expect(text).toContain(legend);
+    expect(text).not.toContain("agent's claim");
+    expect(text).toContain('Your notes go to the agent with your answer. Click a part to add one.');
+    expect(view.field('Add a note for the whole plan')).toBeDefined();
+
+    // One part per file, in the plan's order, as keyboard-reachable buttons with the status line in their name.
+    const parts = PARTS.map((entry) => view.partButton(entry.path));
+    expect(parts.map((host) => (host === undefined ? null : labelOf(host)))).toEqual(PARTS.map((entry) => `${entry.path}, ${statusLine(entry)}`));
+    expect(labelOf(parts[2]!)).toBe(`${HOOK_GATE}, change · asks the budget first`);
+    expect(labelOf(parts[5]!)).toBe(`${POLICY}, not in code → ${CLOSEST}`);
+    for (const host of parts) {
+      expect(host!.props.type).toBe('button');
+      expect(Number(host!.props.tabIndex ?? 0)).toBeGreaterThanOrEqual(0);
+    }
+    expect(textOf(parts[2]!)).toContain(`${GATE}/`);
+    expect(textOf(parts[2]!)).toContain('hook-gate.ts');
+    expect(textOf(parts[2]!)).toContain('change · asks the budget first');
+    const order = view.buttons();
+    const approve = view.button('Approve plan')!;
+    expect(order.indexOf(approve)).toBeGreaterThan(order.indexOf(parts[5]!));
+
+    // The bar has one primary button and offers no Send before there is a note.
+    expect(approve).toBeDefined();
+    expect(view.buttons().filter((host) => classesOf(host).some((name) => /primary/.test(name))).map((host) => textOf(host).trim())).toEqual(['Approve plan']);
+    expect(view.buttons().filter((host) => textOf(host).trim().startsWith('Send '))).toEqual([]);
+    expect(text).toContain('or answer in the terminal');
+  });
+
+  it('shows the code index loading while the layout is pending', async () => {
+    let release: () => void = noop;
+    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => new Promise<LaidOut>((resolve) => {
+      release = () => resolve(grid(paths, links));
+    }));
+    const view = await open(planOf());
+
+    expect(view.paneText()).toContain('Reading the code index · 6 files');
+    expect(view.partButton(HOOK_GATE)).toBeUndefined();
+
+    release();
+    await view.settle();
+    expect(view.paneText()).not.toContain('Reading the code index');
+    expect(view.partButton(HOOK_GATE)).toBeDefined();
+  });
+
+  it('a note adds a pin and the send button', async () => {
+    const view = await open(planOf());
+    expect(view.noteField()).toBeUndefined();
+
+    // Click opens the field; Shift+Enter is a newline and leaves it open, Enter saves.
+    view.click(view.partButton(BUDGET), 'the small-edit-budget part');
+    expect(view.noteField()).toBeDefined();
+    view.type(view.noteField(), 'Count files per task, not per session.', 'the note field');
+    expect(view.press(view.noteField(), 'the note field', { key: 'Enter', shiftKey: true }).prevented).toBe(false);
+    expect(view.noteField()).toBeDefined();
+    expect(view.press(view.noteField(), 'the note field', { key: 'Enter' }).prevented).toBe(true);
+
+    expect(view.noteField()).toBeUndefined();
+    expect(descendants(view.partButton(BUDGET)!).some((host) => labelOf(host) === 'Note 1' && textOf(host).trim() === '1')).toBe(true);
+    expect(view.paneText()).toContain('small-edit-budget.ts');
+    expect(view.paneText()).toContain('Count files per task, not per session.');
+    expect(view.button('Remove')).toBeDefined();
+    expect(view.button('Send 1 note')).toBeDefined();
+    expect(view.buttons().filter((host) => classesOf(host).some((name) => /primary/.test(name))).map((host) => textOf(host).trim())).toEqual(['Approve plan']);
+
+    view.writeNote(HOOK_GATE, 'Ask before the edit, not after.');
+    expect(view.button('Send 2 notes')).toBeDefined();
+    expect(descendants(view.partButton(HOOK_GATE)!).some((host) => labelOf(host) === 'Note 2')).toBe(true);
+  });
+
+  it('a free note is saved with Enter and has no pin', async () => {
+    const view = await open(planOf());
+    view.type(view.field('Add a note for the whole plan'), 'Ship it behind a flag.', 'the free note field');
+    view.press(view.field('Add a note for the whole plan'), 'the free note field', { key: 'Enter' });
+
+    expect(view.onDrafts).toHaveBeenLastCalledWith([{ path: null, text: 'Ship it behind a flag.' }]);
+    expect(view.paneText()).toContain('Ship it behind a flag.');
+    expect(view.button('Send 1 note')).toBeDefined();
+    expect(view.screen.all((host) => /^Note \d+$/.test(labelOf(host)))).toEqual([]);
+  });
+
+  it('Esc in the note field cancels it and leaves the pane alone', async () => {
+    const view = await open(planOf());
+    view.click(view.partButton(SCOPE), 'the scope part');
+    view.type(view.noteField(), 'never mind', 'the note field');
+
+    const { prevented } = view.press(view.noteField(), 'the note field', { key: 'Escape' });
+
+    expect(prevented).toBe(true);
+    expect(view.noteField()).toBeUndefined();
+    expect(view.screen.all((host) => labelOf(host).startsWith('Note '))).toEqual([]);
+    expect(view.button('Send 1 note')).toBeUndefined();
+    expect(view.onDrafts).not.toHaveBeenCalled();
+    expect(view.hub.focus).not.toHaveBeenCalled();
+  });
+
+  it('notes sent with the answer follow the pin numbers on screen', async () => {
+    const view = await open(planOf(), { drafts: [{ path: null, text: 'Ship it behind a flag.' }] });
+    view.writeNote(SCOPE, 'Report only edited files.');
+    view.writeNote(ROUTE, 'Keep the route as it is.');
+
+    const inPartOrder: PlanNote[] = [
+      { path: ROUTE, text: 'Keep the route as it is.' },
+      { path: SCOPE, text: 'Report only edited files.' },
+      { path: null, text: 'Ship it behind a flag.' },
+    ];
+    view.click(view.button('Send 3 notes'), 'the Send button');
+    expect(view.answers()).toEqual([{ type: 'board.plan.answer', requestId: expect.any(String), cardId: 'c1', planId: 'plan-1', revision: 2, answer: { kind: 'notes', notes: inPartOrder } }]);
+
+    // The board answers; the bar frees up and Approve carries the same notes along.
+    view.result((view.answers()[0] as { requestId: string }).requestId, { error: null });
+    view.click(view.button('Approve plan'), 'the Approve plan button');
+    expect(view.answers()[1]).toEqual({ type: 'board.plan.answer', requestId: expect.any(String), cardId: 'c1', planId: 'plan-1', revision: 2, answer: { kind: 'approve', notes: inPartOrder } });
+  });
+
+  it('approve sends the answer with a request id and shows the spinner until the result', async () => {
+    const view = await open(planOf());
+    expect(view.answers()).toEqual([]);
+
+    view.click(view.button('Approve plan'), 'the Approve plan button');
+    expect(view.answers()).toEqual([{ type: 'board.plan.answer', requestId: expect.any(String), cardId: 'c1', planId: 'plan-1', revision: 2, answer: { kind: 'approve', notes: [] } }]);
+    const requestId = (view.answers()[0] as { requestId: string }).requestId;
+    expect(requestId.length).toBeGreaterThan(0);
+
+    // Waiting for the core: the clicked button has the spinner, and the bar sends nothing more.
+    const waiting = view.button('Approve plan')!;
+    expect(isBusy(waiting)).toBe(true);
+    expect(descendants(waiting).some((host) => classesOf(host).some((name) => /spin/.test(name)))).toBe(true);
+    view.click(waiting, 'the Approve plan button');
+    expect(view.answers()).toHaveLength(1);
+
+    // The core agrees; the plan is approved and the bar gives way to when it happened.
+    view.result(requestId, { error: null });
+    expect(isBusy(view.button('Approve plan')!)).toBe(false);
+    view.update({ card: card('c1', 'working', { control: { ...EMPTY_CONTROL, plan: planOf({ status: 'approved', decidedAt: NOW - 60_000 }) } }) });
+    expect(view.button('Approve plan')).toBeUndefined();
+    expect(view.paneText()).toContain('Approved · ');
+  });
+
+  it('shows the core refusal in the bar and lets the owner answer again', async () => {
+    const view = await open(planOf());
+    view.click(view.button('Approve plan'), 'the Approve plan button');
+    const first = (view.answers()[0] as { requestId: string }).requestId;
+    expect(isBusy(view.button('Approve plan')!)).toBe(true);
+
+    const refusal = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
+    view.result(first, { error: refusal });
+
+    expect(view.paneText()).toContain(refusal);
+    const again = view.button('Approve plan')!;
+    expect(isBusy(again)).toBe(false);
+    expect(isDisabled(again)).toBe(false);
+    view.click(again, 'the Approve plan button');
+    const second = (view.answers()[1] as { requestId: string }).requestId;
+    expect(second).not.toBe(first);
+    // The refusal belongs to the answer that was refused.
+    expect(view.paneText()).not.toContain(refusal);
+  });
+
+  it('agent links carry the claim tooltip', async () => {
+    const claimed = planOf({ links: [link(ENTRY, ROUTE, 'code'), link(ROUTE, HOOK_GATE, 'agent')] });
+    const view = await open(claimed);
+    const tooltips = view.screen.all((host) => host.tag === 'title' && textOf(host) === "agent's claim");
+    expect(tooltips).toHaveLength(1);
+    expect(view.paneText()).toContain("agent's claim");
+    view.screen.unmount();
+
+    const checked = await open(planOf({ links: [link(ENTRY, ROUTE, 'code'), link(ROUTE, HOOK_GATE, 'code')] }));
+    expect(checked.screen.all((host) => host.tag === 'title' && textOf(host) === "agent's claim")).toEqual([]);
+    expect(checked.paneText()).not.toContain("agent's claim");
+  });
+
+  it('a stopped card offers resume instead of the bar', async () => {
+    for (const status of ['stopped', 'failed'] as const) {
+      const view = await open(planOf(), { status });
+      expect(view.button('Approve plan')).toBeUndefined();
+      expect(view.paneText()).not.toContain('or answer in the terminal');
+      expect(view.paneText()).toContain('Resume the session to answer');
+      view.click(view.button('Resume'), 'the Resume button');
+      expect(view.sent()).toEqual([expect.objectContaining({ type: 'board.session.resume', cardId: 'c1' })]);
+      view.screen.unmount();
+    }
+  });
+
+  it('an answered plan shows when it was answered', async () => {
+    const at = new Date('2026-11-06T09:41:00Z').getTime();
+    const later = new Date('2026-11-06T10:05:00Z').getTime();
+    const lines = new Map<string, string>();
+    for (const [status, copy] of [['approved', 'Approved · '], ['notes', 'Notes sent · '], ['answered', 'Answered in the terminal · ']] as const) {
+      const view = await open(planOf({ status, decidedAt: at }), { status: 'working' });
+      const text = view.paneText();
+      expect(text).toContain(copy);
+      const when = text.slice(text.indexOf(copy) + copy.length).trim();
+      expect(when).toMatch(/\d/);
+      lines.set(status, when);
+      expect(view.button('Approve plan')).toBeUndefined();
+      expect(view.buttons().filter((host) => textOf(host).trim().startsWith('Send '))).toEqual([]);
+      expect(text).not.toContain('or answer in the terminal');
+      view.screen.unmount();
+    }
+
+    // The time is the decision's own.
+    const view = await open(planOf({ status: 'answered', decidedAt: later }), { status: 'working' });
+    const text = view.paneText();
+    expect(text.slice(text.indexOf('Answered in the terminal · ') + 'Answered in the terminal · '.length).trim()).not.toBe(lines.get('answered'));
+  });
+
+  it('a plan from an earlier conversation is read only', async () => {
+    const view = await open(planOf({ status: 'superseded' }), { status: 'working' });
+
+    expect(view.paneText()).toContain('This plan was for an earlier conversation.');
+    expect(view.paneText()).toContain('Gate small edits');
+    expect(view.partButton(HOOK_GATE)).toBeDefined();
+    expect(view.button('Approve plan')).toBeUndefined();
+    expect(view.paneText()).not.toContain('or answer in the terminal');
+    expect(view.buttons().filter((host) => textOf(host).trim().startsWith('Send '))).toEqual([]);
+    view.click(view.partButton(HOOK_GATE), 'a part');
+    expect(view.noteField()).toBeUndefined();
+    expect(view.field('Add a note for the whole plan')).toBeUndefined();
+  });
+
+  it('drafts are kept through onDrafts', async () => {
+    const view = await open(planOf());
+    view.writeNote(HOOK_GATE, 'Ask first.');
+    expect(view.onDrafts).toHaveBeenLastCalledWith([{ path: HOOK_GATE, text: 'Ask first.' }]);
+
+    // Back from the board, the same drafts come in again: the pin, the row and the send button are there.
+    view.screen.unmount();
+    const back = await open(planOf(), { drafts: [{ path: HOOK_GATE, text: 'Ask first.' }, { path: null, text: 'Keep it small.' }] });
+    expect(back.screen.all((host) => labelOf(host) === 'Note 1').length).toBeGreaterThanOrEqual(1);
+    expect(back.paneText()).toContain('Ask first.');
+    expect(back.paneText()).toContain('Keep it small.');
+    expect(back.button('Send 2 notes')).toBeDefined();
+
+    // A removed note goes from the drafts and takes its pin and the button with it.
+    const remove = back.screen.all((host) => host.tag === 'button' && (textOf(host).trim() === 'Remove' || labelOf(host).startsWith('Remove')));
+    expect(remove).toHaveLength(2);
+    back.click(remove[1], 'the Remove button of the free note');
+    expect(back.onDrafts).toHaveBeenLastCalledWith([{ path: HOOK_GATE, text: 'Ask first.' }]);
+    expect(back.button('Send 1 note')).toBeDefined();
+    expect(back.paneText()).not.toContain('Keep it small.');
+  });
+
+  it('keeps to the server limits: 40 notes, 500 characters each', async () => {
+    const tooMany: PlanNote[] = Array.from({ length: 41 }, () => ({ path: null, text: 'Check it.' }));
+    const tooLong: PlanNote[] = [{ path: HOOK_GATE, text: 'x'.repeat(501) }];
+    const atLimit: PlanNote[] = Array.from({ length: 40 }, () => ({ path: null, text: 'Check it.' }));
+
+    for (const [drafts, limit] of [[tooMany, /\b40\b/], [tooLong, /\b500\b/]] as const) {
+      const view = await open(planOf(), { drafts: [...drafts] });
+      const send = view.buttons().find((host) => /^Send \d+ notes?$/.test(textOf(host).trim()))!;
+      expect(isDisabled(send)).toBe(true);
+      expect(isDisabled(view.button('Approve plan')!)).toBe(true);
+      expect(view.readable()).toMatch(limit);
+      view.screen.unmount();
+    }
+
+    const fine = await open(planOf(), { drafts: atLimit });
+    expect(isDisabled(fine.button('Send 40 notes')!)).toBe(false);
+    expect(isDisabled(fine.button('Approve plan')!)).toBe(false);
+  });
+
+  it('counts the typed length past 6000 and stops sending past 8000', async () => {
+    const notes = (count: number): PlanNote[] => Array.from({ length: count }, () => ({ path: null, text: 'y'.repeat(480) }));
+
+    const few = await open(planOf(), { drafts: notes(12) });
+    expect(notesLength(notes(12))).toBeLessThanOrEqual(6000);
+    expect(few.paneText()).not.toMatch(/ of 8000/);
+    few.screen.unmount();
+
+    const near = await open(planOf(), { drafts: notes(13) });
+    expect(notesLength(notes(13))).toBeGreaterThan(6000);
+    expect(notesLength(notes(13))).toBeLessThanOrEqual(8000);
+    expect(near.paneText()).toContain(`${notesLength(notes(13))} of 8000`);
+    expect(isDisabled(near.button('Send 13 notes')!)).toBe(false);
+    near.screen.unmount();
+
+    const over = await open(planOf(), { drafts: notes(17) });
+    expect(notesLength(notes(17))).toBeGreaterThan(8000);
+    expect(over.paneText()).toContain(`${notesLength(notes(17))} of 8000`);
+    expect(isDisabled(over.button('Send 17 notes')!)).toBe(true);
+    expect(isDisabled(over.button('Approve plan')!)).toBe(true);
+  });
+
+  it('flags edits made before the answer, and a folder without git', async () => {
+    const edited = await open(planOf({ editedBeforeAnswer: [HOOK_GATE, SCOPE], gitless: true }));
+    expect(edited.paneText()).toContain(`Edited before your answer: ${HOOK_GATE}, ${SCOPE}`);
+    expect(edited.paneText()).toContain('No git here: edits before your answer are not detected');
+    edited.screen.unmount();
+
+    const clean = await open(planOf());
+    expect(clean.paneText()).not.toContain('Edited before your answer');
+    expect(clean.paneText()).not.toContain('No git here');
+  });
+});
