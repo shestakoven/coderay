@@ -38,7 +38,14 @@ const ANSWERED = 'That plan was already answered.';
 const MAX_EDITED = 50;
 const READ = { readOnly: true };
 
-const latestPlan = (record: CardControlRecord): CardPlanView | null => record.plans.findLast((plan) => plan.status !== 'superseded') ?? null;
+const fromEarlier = (record: CardControlRecord, plan: CardPlanView): boolean => plan.revision <= (record.earlierThrough ?? 0);
+
+// The card's plan: its latest revision, and once a new conversation began without one, the last of the earlier, read-only.
+function cardPlan(record: CardControlRecord): CardPlanView | null {
+  const last = record.plans.at(-1);
+  if (last !== undefined && fromEarlier(record, last)) return { ...last, status: 'superseded' };
+  return record.plans.findLast((plan) => plan.status !== 'superseded') ?? null;
+}
 const isFile = (path: string): Promise<boolean> => stat(path).then((found) => found.isFile(), () => false);
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item, i) => item === b[i]);
 
@@ -97,12 +104,10 @@ export class BoardControl {
     const status = this.options.sessions.liveStatus(cardId);
     if (status === null) throw new BoardError(NOT_RUNNING);
     const record = this.options.store.read(cardId);
-    const plan = latestPlan(record);
-    if (plan === null || plan.id !== planId || plan.revision !== revision) {
-      // Only a new conversation leaves a superseded plan last: a new proposal always follows the one it replaces.
-      const last = record.plans.at(-1);
-      throw new BoardError(last?.id === planId && last.status === 'superseded' ? EARLIER : REPLACED);
-    }
+    const asked = record.plans.find((plan) => plan.id === planId);
+    if (asked !== undefined && fromEarlier(record, asked)) throw new BoardError(EARLIER);
+    const plan = cardPlan(record);
+    if (plan === null || plan.id !== planId || plan.revision !== revision) throw new BoardError(REPLACED);
     if (plan.status !== 'pending') throw new BoardError(ANSWERED);
     const length = typedLength(answer, null);
     if (length > MAX_TYPED) throw new BoardError(`Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`);
@@ -115,12 +120,18 @@ export class BoardControl {
 
   control(cardId: string): CardControl {
     const record = this.options.store.read(cardId);
-    return { ...EMPTY_CONTROL, plan: latestPlan(record), review: record.review, mcpConnected: this.options.sessions.mcpConnected(cardId) };
+    return { ...EMPTY_CONTROL, plan: cardPlan(record), review: record.review, mcpConnected: this.options.sessions.mcpConnected(cardId) };
   }
 
   pending(cardId: string): boolean {
     const record = this.options.store.read(cardId);
-    return latestPlan(record)?.status === 'pending' || (record.review?.source === 'agent' && record.review.status === 'pending');
+    return cardPlan(record)?.status === 'pending' || (record.review?.source === 'agent' && record.review.status === 'pending');
+  }
+
+  /** The plan the owner approved, by button or in the terminal, in the card's current conversation; null when there is none. */
+  approvedPlan(cardId: string): CardPlanView | null {
+    const record = this.options.store.read(cardId);
+    return record.plans.findLast((plan) => !fromEarlier(record, plan) && (plan.status === 'approved' || plan.status === 'answered')) ?? null;
   }
 
   /** Checks again each pending plan proposed before the index was ready, once it is. */
@@ -128,7 +139,7 @@ export class BoardControl {
     if (!this.options.indexReady()) return;
     try {
       for (const [cardId, record] of Object.entries(this.options.store.all())) {
-        const plan = latestPlan(record);
+        const plan = cardPlan(record);
         const proposal = plan === null ? undefined : record.proposals?.[plan.id];
         if (plan === null || plan.status !== 'pending' || plan.indexReady || proposal === undefined || this.rechecking.has(plan.id)) continue;
         this.rechecking.add(plan.id);
@@ -238,7 +249,8 @@ export class BoardControl {
   private watch(cardId: string, planId: string, workdir: Workdir): void {
     const taking = fingerprint(this.git(workdir.top)).then((print) => {
       const record = this.options.store.read(cardId);
-      if (latestPlan(record)?.id !== planId) return;
+      const current = cardPlan(record);
+      if (current?.id !== planId || current.status !== 'pending') return;
       this.options.store.write(cardId, { ...record, fingerprint: print });
     }).catch((error: unknown) => console.error(`board: could not record the files of card ${cardId} at its plan: ${String(error)}`));
     this.watching.set(cardId, taking);
@@ -250,22 +262,24 @@ export class BoardControl {
     else if (event.signal === 'start' && event.resumed === false) this.newConversation(cardId);
   }
 
-  // The new conversation never saw what is pending: an answer typed into it would answer nothing.
+  // The new conversation never saw the earlier plans: an answer typed into it would answer nothing, an approval there approves nothing here.
   private newConversation(cardId: string): void {
     let record = this.options.store.read(cardId);
-    const plan = latestPlan(record);
+    const plan = cardPlan(record);
     const closesPlan = plan?.status === 'pending';
     const closesReview = record.review?.source === 'agent' && record.review.status === 'pending';
-    if (!closesPlan && !closesReview) return;
+    const last = record.plans.at(-1)?.revision ?? 0;
+    if (!closesPlan && !closesReview && last <= (record.earlierThrough ?? 0)) return;
     if (plan !== null && closesPlan) record = { ...withoutProposal(withPlan(record, plan.id, { status: 'superseded' }), plan.id), fingerprint: null };
     if (record.review !== null && closesReview) record = { ...record, review: { ...record.review, status: null } };
+    record = { ...record, earlierThrough: last };
     this.options.store.write(cardId, record);
     this.emit(cardId);
   }
 
   private answeredInTerminal(cardId: string): void {
     const record = this.options.store.read(cardId);
-    const plan = latestPlan(record);
+    const plan = cardPlan(record);
     if (plan?.status === 'pending') this.decide(cardId, record, plan.id, 'answered');
   }
 
@@ -281,7 +295,7 @@ export class BoardControl {
   }
 
   private async checkEdits(cardId: string): Promise<void> {
-    const plan = latestPlan(this.options.store.read(cardId));
+    const plan = cardPlan(this.options.store.read(cardId));
     if (plan === null || plan.status !== 'pending' || plan.gitless) return;
     const turn = (this.editChecks.get(cardId) ?? 0) + 1;
     this.editChecks.set(cardId, turn);
@@ -294,7 +308,7 @@ export class BoardControl {
       const now = await fingerprint(run);
       const edited = this.shown(editedSince(before, now, await committedSince(run, before.head, now.head)));
       const record = this.options.store.read(cardId);
-      const current = latestPlan(record);
+      const current = cardPlan(record);
       if (this.editChecks.get(cardId) !== turn || current?.id !== plan.id || current.status !== 'pending' || sameList(current.editedBeforeAnswer, edited)) return;
       this.options.store.write(cardId, withPlan(record, plan.id, { editedBeforeAnswer: edited }));
       this.emit(cardId);
@@ -315,7 +329,7 @@ export class BoardControl {
       const check = await this.check(proposal);
       if (!check.indexReady) return;
       const record = this.options.store.read(cardId);
-      const current = latestPlan(record);
+      const current = cardPlan(record);
       if (current?.id !== planId || current.status !== 'pending') return;
       this.options.store.write(cardId, withPlan(record, planId, { parts: check.parts, links: check.links, indexReady: true }));
       this.emit(cardId);

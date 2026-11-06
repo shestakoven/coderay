@@ -29,6 +29,8 @@ export interface CardControlRecord {
   fingerprint: Fingerprint | null;
   /** Keyed by plan id; only the pending plan's. */
   proposals?: Record<string, PlanProposal>;
+  /** Plans up to this revision belong to an earlier conversation of the card. */
+  earlierThrough?: number;
 }
 
 type Cards = Record<string, CardControlRecord>;
