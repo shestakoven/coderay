@@ -1,4 +1,4 @@
-// The only door between the page and the app shell: the state of the update and the restart button.
+// The only door between the page and the app shell: the state of the update and the restart button, and the question before quitting.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('coderayDesktop', {
@@ -11,4 +11,10 @@ contextBridge.exposeInMainWorld('coderayDesktop', {
     },
     restart: () => ipcRenderer.invoke('update:restart'),
   },
+  onQuitRequest: (handler) => {
+    const forward = () => handler();
+    ipcRenderer.on('quit:request', forward);
+    return () => ipcRenderer.removeListener('quit:request', forward);
+  },
+  answerQuit: (titles) => ipcRenderer.send('quit:answer', titles),
 });

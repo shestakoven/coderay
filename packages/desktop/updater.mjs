@@ -2,7 +2,7 @@
 const FIRST_CHECK_MS = 15_000;
 const CHECK_EVERY_MS = 4 * 60 * 60_000;
 
-export function createUpdater({ autoUpdater, dialog, getWindow, version, log, onChange }) {
+export function createUpdater({ autoUpdater, dialog, getWindow, version, log, onChange, confirmRestart = (proceed) => proceed() }) {
   let state = { phase: 'idle' };
   // Counts the times the restart was offered, so the window can show it again after a "Later".
   let offers = 0;
@@ -27,7 +27,8 @@ export function createUpdater({ autoUpdater, dialog, getWindow, version, log, on
     askedByUser = false;
   };
 
-  const install = () => autoUpdater.quitAndInstall(false, true);
+  // Restarting stops the running agents; the shell may ask first.
+  const install = () => confirmRestart(() => autoUpdater.quitAndInstall(false, true));
 
   async function offerRestart({ byUser = false } = {}) {
     // With a window the offer is its toast. Without one nothing pops up on its own; the menu item and the next quit do the job.

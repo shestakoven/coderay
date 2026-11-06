@@ -15,6 +15,9 @@ export interface DesktopBridge {
     onChange(listener: (state: UpdateState) => void): () => void;
     restart(): Promise<void>;
   };
+  // The shell asks before quitting; the page answers with the titles of the sessions that would stop.
+  onQuitRequest(handler: () => void): () => void;
+  answerQuit(titles: string[]): void;
 }
 
 declare global {

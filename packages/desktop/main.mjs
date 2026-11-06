@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import electronUpdater from 'electron-updater';
 import { keepRoomForTrafficLights } from './chrome-insets.mjs';
+import { quitDecision } from './quit-confirm.mjs';
 import { createStopper } from './stop-children.mjs';
 import { createUpdater } from './updater.mjs';
 
@@ -122,6 +123,58 @@ async function waitForPort(port) {
 // A second launch of the built app would start a second hub on the same projects; it focuses the first window instead.
 if (packaged && !app.requestSingleInstanceLock()) app.exit(0);
 
+const fromOurUi = (event) => {
+  try {
+    return new URL(event.senderFrame.url).origin === UI_ORIGIN;
+  } catch {
+    return false;
+  }
+};
+
+// Quitting stops every agent, so the window is asked which sessions work before it goes on.
+const QUIT_ANSWER_MS = 2000;
+let quitAnswer = null;
+ipcMain.on('quit:answer', (event, titles) => {
+  if (fromOurUi(event)) quitAnswer?.(Array.isArray(titles) ? titles.filter((title) => typeof title === 'string') : null);
+});
+const askBusy = () =>
+  new Promise((done) => {
+    const [win] = BrowserWindow.getAllWindows();
+    if (!win) return done(null);
+    const finish = (titles) => {
+      clearTimeout(timer);
+      quitAnswer = null;
+      done(titles);
+    };
+    const timer = setTimeout(() => finish(null), QUIT_ANSWER_MS);
+    quitAnswer = finish;
+    win.webContents.send('quit:request');
+  });
+let signalled = false;
+let confirming = null;
+// Resolves true when quitting may go on. Several Cmd+Q presses share one question.
+const confirmQuit = () => {
+  if (signalled) return Promise.resolve(true);
+  confirming ??= (async () => {
+    const titles = await askBusy();
+    if (quitDecision(titles) === 'quit') return true;
+    const [win] = BrowserWindow.getAllWindows();
+    const options = {
+      type: 'warning',
+      message: 'Quit CodeRay?',
+      detail: `These sessions will stop: ${titles.join(', ')}`,
+      buttons: ['Quit', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    };
+    const { response } = await (win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+    return response === 0;
+  })().catch(() => true).finally(() => {
+    confirming = null;
+  });
+  return confirming;
+};
+
 // Quitting waits for the children to stop. An installing update quits through its own path and only signals them.
 let quitting = false;
 let installingUpdate = false;
@@ -131,12 +184,20 @@ nativeUpdater.on('before-quit-for-update', () => {
 });
 app.on('before-quit', (event) => {
   if (quitting || installingUpdate) return;
-  quitting = true;
   event.preventDefault();
-  stopper.stop().then(() => app.exit(0));
+  confirmQuit().then((ok) => {
+    if (!ok || quitting) return;
+    quitting = true;
+    stopper.stop().then(() => app.exit(0));
+  });
 });
 process.on('exit', () => stopper.signal());
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => app.quit());
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => {
+    signalled = true;
+    app.quit();
+  });
+}
 // As in any Mac app, closing the last window leaves CodeRay and its agents running; Cmd+Q quits.
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -162,13 +223,6 @@ app.whenReady().then(async () => {
     lastBroadcast = key;
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('update:state', update);
   };
-  const fromOurUi = (event) => {
-    try {
-      return new URL(event.senderFrame.url).origin === UI_ORIGIN;
-    } catch {
-      return false;
-    }
-  };
   ipcMain.handle('update:get', (event) => (fromOurUi(event) ? (updater?.getState() ?? null) : null));
   ipcMain.handle('update:restart', (event) => {
     if (fromOurUi(event)) updater?.restart();
@@ -178,6 +232,7 @@ app.whenReady().then(async () => {
     dialog,
     getWindow: () => BrowserWindow.getAllWindows()[0],
     version: app.getVersion(),
+    confirmRestart: (proceed) => confirmQuit().then((ok) => ok && proceed()),
     log: (line) => {
       try {
         appendFileSync(join(app.getPath('logs'), 'update.log'), `${new Date().toISOString()} ${line}\n`);

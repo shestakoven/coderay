@@ -179,6 +179,10 @@ export function App() {
   const onBusy = useCallback((id: string, titles: string[]) => {
     busy.current[id] = titles;
   }, []);
+  useEffect(() => {
+    const desktop = window.coderayDesktop;
+    return desktop?.onQuitRequest(() => desktop.answerQuit(Object.values(busy.current).flat()));
+  }, []);
 
   const activate = useCallback((id: string) => {
     if (live.current.activeId === id) return;
