@@ -154,6 +154,23 @@
   overflow: hidden;
 }
 
+/* Overview and C4: the map takes the whole body; the views lay themselves out inside it. */
+.scheme-map {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* The pane is too narrow for a minimap over the map; Fit stays in the controls. */
+.scheme-map .react-flow__minimap {
+  display: none;
+}
+
+/* Nothing sits above the map in the pane, so the narrow Overview toolbar keeps to the top edge. */
+.scheme-map .ov-toolbar {
+  top: var(--space-3);
+}
+
 .scheme {
   --slink: color-mix(in oklch, var(--muted) 70%, var(--border-strong));
 }

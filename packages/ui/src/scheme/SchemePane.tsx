@@ -1,7 +1,12 @@
-import { useId, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
+import { C4View } from '../c4/C4View';
+import { OverviewPending, OverviewView } from '../overview/OverviewView';
+import { NO_PLAN_OVERLAY, PlanOverlayContext } from '../plan/overlay';
 import { isMac } from '../project/shortcuts';
 import type { TerminalHub } from '../terminal/terminal-hub';
+import { overlayFor } from './plan-overlay-marks';
 import { PlanScheme } from './PlanScheme';
 import { ReviewScheme } from './ReviewScheme';
 import { reviewHeading } from './review-scheme-model';
@@ -111,8 +116,39 @@ const NO_QUESTIONS: AskedQuestion[] = [];
 
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
+const REFIT_MS = 120;
+const C4_FIT = { padding: 0.08 };
+
+/** Fits the C4 map to its pane once the pane stops changing size; a splitter drag fits once, after it ends. */
+function FitsOnResize({ dragging, children }: { dragging: RefObject<boolean>; children: ReactNode }) {
+  const { fitView } = useReactFlow();
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!element) return;
+    let size = `${element.clientWidth}x${element.clientHeight}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => (dragging.current ? settle() : void fitView(C4_FIT)), REFIT_MS);
+    };
+    const observer = new ResizeObserver(([entry]) => {
+      const next = `${Math.round(entry!.contentRect.width)}x${Math.round(entry!.contentRect.height)}`;
+      if (next === size) return;
+      size = next;
+      settle();
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [element, fitView, dragging]);
+  return <div ref={setElement} className="scheme-map">{children}</div>;
+}
+
 export function SchemePane({
-  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, reviewAsk, onDragStart, onDragEnd, onEscape, onResume,
+  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, backgroundAi, onOpenSettings, reviewAsk,
+  onDragStart, onDragEnd, onEscape, onResume,
 }: SchemePaneProps) {
   const ids = useId();
   const tabs = availableTabs(card.control, snapshot);
@@ -160,6 +196,10 @@ export function SchemePane({
   const onAsked = onQuestions ?? ((next: AskedQuestion[]) => {
     if (review) setOwnQuestions((previous) => ({ ...previous, [review.id]: next }));
   });
+  const map = shown === 'overview' || shown === 'c4';
+  const dragging = useRef(false);
+  const overlay = useMemo(() => (shown === 'c4' && snapshot ? overlayFor(card.control.plan, snapshot) : NO_PLAN_OVERLAY), [shown, card.control.plan, snapshot]);
+  const rebuildOverview = () => void send({ type: 'map.overview' });
   // The heading names what the pane shows; the tabs name the view.
   const heading = plan?.title.trim() ? plan.title : review ? reviewHeading(review) : TAB_LABELS[shown];
 
@@ -173,8 +213,14 @@ export function SchemePane({
         onChange={onWidth}
         label={stacked ? 'Scheme height' : 'Scheme width'}
         pane="after"
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
+        onDragStart={() => {
+          dragging.current = true;
+          onDragStart?.();
+        }}
+        onDragEnd={(px) => {
+          dragging.current = false;
+          onDragEnd?.(px);
+        }}
       />
       <div className="scheme-head">
         <h2 className={review?.summary?.trim() ? 'scheme-title is-wrapping' : 'scheme-title'} title={heading}>{heading}</h2>
@@ -200,7 +246,7 @@ export function SchemePane({
           <CloseIcon />
         </button>
       </div>
-      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan || review ? 'scheme-body is-flush' : 'scheme-body'}>
+      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan || review || map ? 'scheme-body is-flush' : 'scheme-body'}>
         {plan && (
           <PlanScheme
             key={`${plan.id}:${plan.revision}`}
@@ -213,6 +259,26 @@ export function SchemePane({
             onDone={toWork}
             onResume={onResume}
           />
+        )}
+        {shown === 'overview' && snapshot?.overview && (
+          <ReactFlowProvider>
+            <div className="scheme-map">
+              {snapshot.overview.groups.length > 0 ? (
+                <OverviewView snapshot={snapshot} overview={snapshot.overview} onRebuild={rebuildOverview} />
+              ) : (
+                <OverviewPending overview={snapshot.overview} backgroundAi={backgroundAi} onRebuild={rebuildOverview} onOpenSettings={onOpenSettings} />
+              )}
+            </div>
+          </ReactFlowProvider>
+        )}
+        {shown === 'c4' && snapshot && (
+          <ReactFlowProvider>
+            <FitsOnResize dragging={dragging}>
+              <PlanOverlayContext.Provider value={overlay}>
+                <C4View snapshot={snapshot} model={snapshot.c4} />
+              </PlanOverlayContext.Provider>
+            </FitsOnResize>
+          </ReactFlowProvider>
         )}
         {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} questions={asked} onQuestions={onAsked} />}
         {wantsReview && (reviewError !== null ? (

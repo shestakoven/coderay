@@ -28,7 +28,8 @@ import { LayoutMenu } from '../map/LayoutMenu';
 import { DEFAULT_LAYOUT, handlePositions, type LayoutSettings } from '../map/layout-settings';
 import { loadC4Layout, saveC4Layout, type C4Layout } from './c4-layout';
 
-const elk = new ELK({ workerUrl: elkWorkerUrl });
+// Started on the first layout: a worker at module load breaks every place that only imports the view.
+let elk: ELK | null = null;
 const C4_LAYOUT_FIELDS: (keyof LayoutSettings)[] = ['direction', 'edgeStyle', 'density'];
 
 const ICONS: Record<string, string> = {
@@ -154,7 +155,7 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
 
   useEffect(() => {
     let cancelled = false;
-    layoutC4(graph, elk, layout, taller).then(
+    layoutC4(graph, (elk ??= new ELK({ workerUrl: elkWorkerUrl })), layout, taller).then(
       (layout) => {
         if (cancelled) return;
         setNodes(layout.nodes.map((n) => (!n.parentId && moved.current.has(n.id) ? { ...n, position: moved.current.get(n.id)! } : n)));

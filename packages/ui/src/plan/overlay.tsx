@@ -16,7 +16,7 @@ export interface PlanOverlay {
   onAnchor(anchored: boolean): void;
 }
 
-export const PlanOverlayContext = createContext<PlanOverlay>({
+export const NO_PLAN_OVERLAY: PlanOverlay = {
   marks: EMPTY_MARKS,
   dimOthers: false,
   focus: null,
@@ -27,7 +27,9 @@ export const PlanOverlayContext = createContext<PlanOverlay>({
   highlight: new Set(),
   answerPrompt: () => undefined,
   onAnchor: () => undefined,
-});
+};
+
+export const PlanOverlayContext = createContext<PlanOverlay>(NO_PLAN_OVERLAY);
 
 export const usePlanOverlay = (): PlanOverlay => useContext(PlanOverlayContext);
 
