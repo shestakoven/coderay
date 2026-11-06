@@ -18,6 +18,17 @@ describe('asksAtStartup', () => {
     expect(asksAtStartup('codex', 'Do you trust this folder?')).toBe(false);
     expect(asksAtStartup('claude', 'Connect a provider')).toBe(false);
   });
+
+  it('matches a screen drawn without spaces, and the phrases the CLIs really show', () => {
+    expect(asksAtStartup('codex', 'Signin')).toBe(true);
+    expect(asksAtStartup('codex', 'Runwithoutdaemonthistime')).toBe(true);
+    expect(asksAtStartup('claude', 'Quicksafetycheck:Isthisaprojectyoucreatedoronetrust?Yes,Itrustthisfolder')).toBe(true);
+    expect(asksAtStartup('claude', 'Yes, I accept')).toBe(true);
+    expect(asksAtStartup('claude', 'Notloggedin·Run/login')).toBe(true);
+    expect(asksAtStartup('opencode', 'Connectaprovider')).toBe(true);
+
+    expect(asksAtStartup('claude', 'Itrust')).toBe(false);
+  });
 });
 
 describe('stripAnsi', () => {

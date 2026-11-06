@@ -765,4 +765,60 @@ describe('BoardSessions', () => {
     await send(h, asking, 'prompt', { prompt: 'Fix the login bug' });
     expect(statusOf(h, asking)).toBe('working');
   });
+
+  it('goes back to idle when the owner answers a startup question', async () => {
+    const h = setup();
+    const trust = await startCard(h, 'claude');
+    const login = await startCard(h, 'codex');
+    const both = () => [statusOf(h, trust), statusOf(h, login)];
+    h.sessions.output(trust, 'Yes, I trust this folder');
+    h.sessions.output(login, 'Sign in');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(both()).toEqual(['needs-you', 'needs-you']);
+
+    await type(h, trust, '\x1b');
+    await type(h, login, '\r');
+    expect(both()).toEqual(['idle', 'idle']);
+
+    // The answered screen is forgotten: what is drawn next decides, and an Enter later is the first prompt.
+    h.sessions.output(trust, 'Welcome back');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(both()).toEqual(['idle', 'idle']);
+    h.sessions.output(trust, 'Not logged in · Run /login');
+    expect(statusOf(h, trust)).toBe('needs-you');
+    await type(h, login, '\r');
+    expect(statusOf(h, login)).toBe('working');
+  });
+
+  it('counts a quick non-zero exit after an ending key as a stop, not a failure', async () => {
+    const h = setup();
+    const keys = { Enter: '\r', Esc: '\x1b', 'Ctrl-C': '\x03', 'Ctrl-D': '\x04', 'a letter': 'y', 'a terminal reply': '\x1b[?1;2c', 'no key': null };
+    const statuses: Record<string, CardStatus> = {};
+
+    for (const [name, data] of Object.entries(keys)) {
+      const id = await startCard(h, 'claude');
+      if (data !== null) await type(h, id, data);
+      h.sessions.exited(id, 1);
+      statuses[name] = statusOf(h, id);
+    }
+
+    expect(statuses).toEqual({ Enter: 'stopped', Esc: 'stopped', 'Ctrl-C': 'stopped', 'Ctrl-D': 'stopped', 'a letter': 'failed', 'a terminal reply': 'failed', 'no key': 'failed' });
+  });
+
+  it('explains a failed launch by its error line, not the hint printed after it', async () => {
+    const h = setup();
+    const codex = await startCard(h, 'codex');
+    const opencode = await startCard(h, 'opencode');
+    const silent = await startCard(h, 'codex');
+
+    h.sessions.output(codex, "error: invalid value 'untrusted' for '--ask-for-approval <APPROVAL_POLICY>'\r\n\r\nFor more information, try '--help'.\r\n");
+    h.sessions.exited(codex, 2);
+    h.sessions.output(opencode, 'Error: Session not found: ses_nope\r\n  at resume (cli.js:1)\r\n');
+    h.sessions.exited(opencode, 1);
+    h.sessions.exited(silent, 3);
+
+    expect(cardOf(h, codex).failure).toBe("error: invalid value 'untrusted' for '--ask-for-approval <APPROVAL_POLICY>'");
+    expect(cardOf(h, opencode).failure).toBe('Error: Session not found: ses_nope');
+    expect(cardOf(h, silent).failure).toBe('Exited with code 3 right after launch.');
+  });
 });
