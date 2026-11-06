@@ -1,0 +1,272 @@
+import { randomUUID } from 'node:crypto';
+import type { BoardView, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
+import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
+import type { AccountStore } from '../accounts/account-store';
+import { linkSharedConfig } from '../accounts/shared-config';
+import type { TerminalService } from '../terminal/terminal-service';
+import { writeBoardHookFiles } from './board-hooks';
+import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
+import { BoardError, type BoardStore } from './board-store';
+import { cardLaunch, LaunchError, type CardCommands } from './card-launch';
+import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
+import type { LaunchSettingsStore } from './launch-settings';
+
+export interface BoardSessionsOptions {
+  root: string;
+  store: BoardStore;
+  settings: LaunchSettingsStore;
+  terminals: TerminalService;
+  accounts: Partial<Record<EngineId, AccountStore>>;
+  commands: CardCommands;
+  runDir: string;
+  hookTarget: { url: string; secret: string };
+  findSessionId?: FindSessionId;
+  branchOf?: (cwd: string) => Promise<string | null>;
+  quietMs?: number;
+}
+
+interface SessionPick {
+  engine: CardEngine;
+  accountId: string | null;
+  model: string | null;
+}
+
+// A card whose CLI this core started.
+interface Live {
+  engine: CardEngine;
+  status: CardStatus;
+  workdir: CardView['workdir'];
+  cwd: string | null;
+  startedAt: number;
+  searched: boolean;
+  quiet: NodeJS.Timeout | undefined;
+}
+
+const DEFAULT_QUIET_MS = 4000;
+
+const learnsSessionId = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
+// claude reports its prompts through hooks; codex and opencode only show them as an Enter in the PTY.
+const promptsOnEnter = (engine: CardEngine): boolean => engine === 'codex' || engine === 'opencode';
+
+export class BoardSessions {
+  private readonly options: BoardSessionsOptions;
+  private readonly findSessionId: FindSessionId;
+  private readonly branchOf: (cwd: string) => Promise<string | null>;
+  private readonly quietMs: number;
+  private readonly live = new Map<string, Live>();
+  private readonly listeners = new Set<(board: BoardView) => void>();
+
+  constructor(options: BoardSessionsOptions) {
+    this.options = options;
+    this.findSessionId = options.findSessionId ?? sessionIdFinder({
+      root: options.root, commands: options.commands, accounts: options.accounts,
+      held: () => new Set(Object.values(options.store.read().cards).flatMap((card) => card.engineSessionId ?? [])),
+    });
+    this.branchOf = options.branchOf ?? gitBranch;
+    this.quietMs = options.quietMs ?? DEFAULT_QUIET_MS;
+  }
+
+  view(): BoardView {
+    const { columns, cards } = this.options.store.read();
+    const views = Object.values(cards).map((card): [string, CardView] => {
+      const live = this.live.get(card.id);
+      return [card.id, { ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null }];
+    });
+    return { columns, cards: Object.fromEntries(views) };
+  }
+
+  onChange(listener: (board: BoardView) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async start(columnId: string, pick: SessionPick, cols: number, rows: number): Promise<string> {
+    const shell = pick.engine === 'shell';
+    const accountId = shell ? null : pick.accountId;
+    this.homeOf(pick.engine, accountId);
+    const card = this.options.store.addCard(columnId, {
+      title: shell ? 'Terminal' : pick.engine,
+      titleSource: 'default',
+      engine: pick.engine,
+      accountId,
+      model: shell ? null : pick.model,
+      permission: this.options.settings.view().effective.permission,
+      engineSessionId: pick.engine === 'claude' ? randomUUID() : null,
+    });
+    try {
+      this.launch(card, false, cols, rows);
+    } catch (error) {
+      this.options.store.deleteCard(card.id);
+      throw error;
+    }
+    this.emit();
+    return card.id;
+  }
+
+  async resume(cardId: string, cols: number, rows: number): Promise<void> {
+    this.cardOf(cardId);
+    if ((this.live.get(cardId)?.status ?? 'stopped') !== 'stopped') throw new LaunchError('This session is already running.');
+    await this.options.terminals.close(cardId);
+    this.launch(this.cardOf(cardId), true, cols, rows);
+    this.emit();
+  }
+
+  async stop(cardId: string): Promise<void> {
+    this.cardOf(cardId);
+    await this.options.terminals.close(cardId);
+    this.exited(cardId);
+  }
+
+  async deleteCard(cardId: string): Promise<void> {
+    this.cardOf(cardId);
+    await this.options.terminals.close(cardId);
+    clearTimeout(this.live.get(cardId)?.quiet);
+    this.live.delete(cardId);
+    this.options.store.deleteCard(cardId);
+    this.emit();
+  }
+
+  seen(cardId: string): void {
+    this.signal(cardId, 'seen');
+  }
+
+  exited(cardId: string): void {
+    this.signal(cardId, 'exit');
+  }
+
+  event(event: BoardEvent): void {
+    const live = this.live.get(event.cardId);
+    let card = this.record(event.cardId);
+    if (live === undefined || card === undefined) return;
+    let changed = false;
+    if (event.cwd !== undefined) this.follow(live, event.cwd);
+    if (event.sessionId !== undefined && learnsSessionId(card.engine) && event.sessionId !== card.engineSessionId) {
+      card = this.options.store.updateCard(card.id, { engineSessionId: event.sessionId });
+      changed = true;
+    }
+    if (event.signal === 'prompt' ? this.prompted(card, live, event.prompt) : this.step(live, event.signal)) changed = true;
+    if (changed) this.emit();
+  }
+
+  input(cardId: string, data: string): void {
+    const live = this.live.get(cardId);
+    if (live === undefined) return;
+    this.options.terminals.input(cardId, data);
+    if (data !== '\r' || !promptsOnEnter(live.engine)) return;
+    const card = this.record(cardId);
+    if (card !== undefined && this.prompted(card, live)) this.emit();
+  }
+
+  output(cardId: string): void {
+    const live = this.live.get(cardId);
+    if (live?.engine === 'opencode') this.arm(live);
+  }
+
+  private launch(card: CardRecord, resume: boolean, cols: number, rows: number): void {
+    const home = this.homeOf(card.engine, card.accountId);
+    if (card.engine !== 'shell' && home.dir !== null) this.link(card.engine, home.dir);
+    const { root, commands, runDir, hookTarget, terminals } = this.options;
+    const { claudeSettingsPath, codexNotify } = writeBoardHookFiles(runDir, card.id, hookTarget);
+    terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify }));
+    this.live.set(card.id, {
+      engine: card.engine, status: 'idle', workdir: null, cwd: null, startedAt: Date.now(), searched: false, quiet: undefined,
+    });
+  }
+
+  private homeOf(engine: CardEngine, accountId: string | null): AccountHome {
+    if (engine === 'shell' || accountId === null) return SYSTEM_HOME;
+    const store = this.options.accounts[engine];
+    if (store === undefined || !store.list().accounts.some((account) => account.id === accountId)) {
+      throw new LaunchError('That account no longer exists.');
+    }
+    return store.home(accountId);
+  }
+
+  // The session starts without the owner's settings rather than not at all.
+  private link(engine: EngineId, dir: string): void {
+    try {
+      linkSharedConfig(engine, dir);
+    } catch (error) {
+      console.error(`board: could not share the CLI config with ${dir}: ${String(error)}`);
+    }
+  }
+
+  private prompted(card: CardRecord, live: Live, prompt?: string): boolean {
+    if (live.status === 'stopped') return false;
+    let changed = this.step(live, 'prompt');
+    if (prompt !== undefined && card.titleSource === 'default' && this.retitle(card.id, prompt)) changed = true;
+    if (live.engine === 'opencode') this.arm(live);
+    this.search(card, live);
+    return changed;
+  }
+
+  private retitle(cardId: string, prompt: string): boolean {
+    const line = prompt.split(/\r?\n/).find((text) => text.trim() !== '');
+    if (line === undefined) return false;
+    try {
+      this.options.store.updateCard(cardId, { title: line, titleSource: 'prompt' });
+      return true;
+    } catch (error) {
+      if (error instanceof BoardError) return false;
+      throw error;
+    }
+  }
+
+  private search(card: CardRecord, live: Live): void {
+    if (!learnsSessionId(card.engine) || card.engineSessionId !== null || live.searched) return;
+    live.searched = true;
+    void this.findSessionId(card, live.startedAt).then((sessionId) => {
+      if (sessionId === null) return;
+      const { cards } = this.options.store.read();
+      const now = Object.hasOwn(cards, card.id) ? cards[card.id] : undefined;
+      if (now === undefined || now.engineSessionId !== null || Object.values(cards).some((other) => other.engineSessionId === sessionId)) return;
+      this.options.store.updateCard(card.id, { engineSessionId: sessionId });
+      this.emit();
+    }).catch((error: unknown) => console.error(`board: could not keep the session id of card ${card.id}: ${String(error)}`));
+  }
+
+  private follow(live: Live, cwd: string): void {
+    live.cwd = cwd;
+    void this.branchOf(cwd).then((branch) => {
+      if (live.cwd !== cwd || (live.workdir?.path === cwd && live.workdir.branch === branch)) return;
+      live.workdir = { path: cwd, branch };
+      this.emit();
+    }).catch((error: unknown) => console.error(`board: could not follow the workdir ${cwd}: ${String(error)}`));
+  }
+
+  private arm(live: Live): void {
+    clearTimeout(live.quiet);
+    live.quiet = setTimeout(() => {
+      if (this.step(live, 'quiet')) this.emit();
+    }, this.quietMs);
+  }
+
+  private signal(cardId: string, signal: StatusSignal): void {
+    const live = this.live.get(cardId);
+    if (live !== undefined && this.step(live, signal)) this.emit();
+  }
+
+  private step(live: Live, signal: StatusSignal): boolean {
+    const status = nextStatus(live.status, signal);
+    if (status === live.status) return false;
+    live.status = status;
+    if (status === 'stopped') clearTimeout(live.quiet);
+    return true;
+  }
+
+  private record(cardId: string): CardRecord | undefined {
+    const { cards } = this.options.store.read();
+    return Object.hasOwn(cards, cardId) ? cards[cardId] : undefined;
+  }
+
+  private cardOf(cardId: string): CardRecord {
+    const card = this.record(cardId);
+    if (card === undefined) throw new BoardError(`no such card: ${cardId}`);
+    return card;
+  }
+
+  private emit(): void {
+    const board = this.view();
+    for (const listener of this.listeners) listener(board);
+  }
+}

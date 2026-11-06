@@ -215,8 +215,8 @@ export class TerminalService {
   }
 
   private async kill(terminal: Terminal): Promise<void> {
-    // claude stops its own tools on SIGTERM, as the chat's process is stopped; a shell takes SIGHUP like a closed window.
-    terminal.pty.kill(terminal.kind === 'agent' ? 'SIGTERM' : 'SIGHUP');
+    // claude stops its own tools on SIGTERM, as the chat's process and a board card's CLI are stopped; a shell takes SIGHUP like a closed window.
+    terminal.pty.kill(terminal.kind === 'shell' ? 'SIGHUP' : 'SIGTERM');
     if (await this.within(terminal.gone, KILL_GRACE_MS)) return;
     terminal.pty.kill('SIGKILL');
     // A process stuck in the kernel can outlive SIGKILL; the core must still be able to shut down.

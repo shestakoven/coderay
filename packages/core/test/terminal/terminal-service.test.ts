@@ -866,6 +866,16 @@ describe('TerminalService.open of a board terminal', () => {
     expect(() => service.open('over', 80, 24, BOARD)).toThrow(`At most ${MAX_BOARD_SESSIONS} sessions can run at once.`);
   });
 
+  it('stops a board terminal with SIGTERM, as an agent, while a shell next to it gets SIGHUP', () => {
+    const { service, ptys } = setup();
+    service.open('b', 80, 24, BOARD);
+    service.open('t', 80, 24);
+    ptys[0]!.dieOn = 'SIGTERM';
+    void service.close('b');
+    void service.close('t');
+    expect([ptys[0]!.kills, ptys[1]!.kills]).toEqual([['SIGTERM'], ['SIGHUP']]);
+  });
+
   it('a launch with baseEnv still hides the terminal-identity variables and layers launch.env on top', () => {
     const { service, ptys } = setup();
     service.open('b', 80, 24, { ...BOARD, env: { EXTRA: 'y' }, baseEnv: { ONLY: '1', CLAUDECODE: '1', TMUX: '/tmp/tmux-1' } });
