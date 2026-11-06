@@ -35,13 +35,13 @@ export function compareReview(input: ReviewInput): ReviewFileView[] {
 
   const views: ReviewFileView[] = [];
   const changed = new Set<string>();
-  for (const file of files) {
-    changed.add(file.path);
-    const mine = reported.has(file.path);
-    const other = reportedBy(file.path);
+  for (const { path, op, added, removed, binary, tooLarge } of files) {
+    changed.add(path);
+    const mine = reported.has(path);
+    const other = reportedBy(path);
     // Another card's own change, shown on that card.
     if (!mine && other !== null) continue;
-    views.push({ ...file, kind: kindOf(mine, file.path), alsoChangedBy: mine ? other : null });
+    views.push({ path, op, added, removed, binary, tooLarge, kind: kindOf(mine, path), alsoChangedBy: mine ? other : null });
   }
   if (agent) {
     for (const path of reported) if (!changed.has(path)) views.push(unchanged(path, 'reported-unchanged'));

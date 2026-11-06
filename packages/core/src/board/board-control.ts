@@ -15,7 +15,7 @@ import type { BoardEvent } from './card-status';
 import type { CardControlRecord, CardControlStore, PlanProposal } from './card-control-store';
 import { editedSince, fingerprint } from './dirty-fingerprint';
 import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
-import { mergeSpans, recordSpan, spanFiles, type SpanFile } from './review-span';
+import { mergeSpans, recordSpan, spanFiles, type SpanEntry } from './review-span';
 import { toRootRelative, workdirOf, worktreeOutside, type Workdir } from './workdir';
 
 export interface BoardControlOptions {
@@ -129,13 +129,28 @@ export class BoardControl {
     // Stored first: a decision that cannot be kept types nothing.
     const decision = answer.kind === 'approve' ? 'approved' : 'notes';
     this.store(cardId, record, plan.id, decision);
-    try {
-      this.options.sessions.typeMessage(cardId, planAnswerText(answer));
-    } catch (error) {
-      this.options.store.write(cardId, record);
-      throw error;
+    const type = (): void => {
+      if (this.removed.has(cardId)) return;
+      try {
+        this.options.sessions.typeMessage(cardId, planAnswerText(answer));
+      } catch (error) {
+        this.options.store.write(cardId, { ...this.options.store.read(cardId), plans: record.plans, proposals: record.proposals, spans: record.spans });
+        throw error;
+      }
+    };
+    // The agent may act the instant the answer arrives: the spans of an approval are taken before it is typed.
+    const spanned = decision === 'approved' ? this.freshSpans(cardId) : null;
+    if (spanned === null) {
+      type();
+      this.emit(cardId);
+      return;
     }
-    this.decided(cardId, decision);
+    this.emit(cardId);
+    void spanned.then(type).catch((error: unknown) => {
+      // The decision was undone: the card shows the plan waiting again.
+      this.emit(cardId);
+      console.error(`board: could not type the answer to the plan of card ${cardId}: ${String(error)}`);
+    });
   }
 
   control(cardId: string): CardControl {
@@ -155,7 +170,7 @@ export class BoardControl {
   }
 
   /** What changed in the card's spans, merged across its workdirs; a span whose workdir is gone is left out. */
-  async changedFiles(cardId: string): Promise<SpanFile[]> {
+  async changedFiles(cardId: string): Promise<SpanEntry[]> {
     await this.spanJobs.get(cardId);
     const spans = Object.values(this.options.store.read(cardId).spans);
     if (spans.length === 0 || this.options.shadow === undefined) return [];
@@ -201,7 +216,8 @@ export class BoardControl {
     if (!parsed.success) throw new Error(parsed.error.issues.map((issue) => issue.message).join(' '));
     const { title, summary, parts, links = [] } = parsed.data;
     const { root } = this.options;
-    const workdir = await this.workdirNow(cardId);
+    const card = this.options.sessions.record(cardId);
+    const workdir = (await workdirOf(root, card?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
     const proposal: PlanProposal = { parts, links, workdir };
     const conversation = this.conversations.get(cardId) ?? 0;
     const check = await this.check(proposal);
@@ -291,13 +307,8 @@ export class BoardControl {
     this.watching.set(cardId, taking);
   }
 
-  private async workdirNow(cardId: string): Promise<Workdir> {
-    const { root } = this.options;
-    return (await workdirOf(root, this.options.sessions.record(cardId)?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
-  }
-
   private heard(cardId: string, event: BoardEvent): void {
-    if (event.signal === 'start') this.firstSpan(cardId);
+    if (event.signal === 'start') this.started(cardId, event.resumed === false);
     if (event.cwd !== undefined) this.sawCwd(cardId, event.cwd);
     if (event.signal === 'prompt' && event.typed === false) this.answeredInTerminal(cardId);
     else if (event.signal === 'turn-end') void this.checkEdits(cardId);
@@ -325,24 +336,25 @@ export class BoardControl {
     const plan = cardPlan(record);
     if (plan?.status !== 'pending') return;
     this.store(cardId, record, plan.id, 'answered');
-    this.decided(cardId, 'answered');
+    this.emit(cardId);
+    void this.freshSpans(cardId);
   }
 
   private store(cardId: string, record: CardControlRecord, planId: string, status: CardPlanStatus): void {
     this.options.store.write(cardId, withoutProposal(withPlan(record, planId, { status, decidedAt: this.now() }), planId));
   }
 
-  private decided(cardId: string, status: CardPlanStatus): void {
-    this.emit(cardId);
-    if (status === 'approved' || status === 'answered') this.freshSpan(cardId);
-  }
-
-  private firstSpan(cardId: string): void {
+  // A card's first launch starts its span in the root; a new conversation starts over like a decision; a resume keeps the spans.
+  private started(cardId: string, newConversation: boolean): void {
     const at = this.now();
+    this.lastCwd.delete(cardId);
     this.spanJob(cardId, async (shadow) => {
-      if (Object.keys(this.options.store.read(cardId).spans).length > 0) return;
-      const workdir = await workdirOf(this.options.root, this.options.root, this.git);
-      if (workdir !== null) await this.takeSpan(cardId, shadow, workdir, at, 'add');
+      if (Object.keys(this.options.store.read(cardId).spans).length === 0) {
+        const workdir = await workdirOf(this.options.root, this.options.root, this.git);
+        if (workdir !== null) await this.addSpan(cardId, shadow, workdir, at, null);
+      } else if (newConversation) {
+        await this.renewSpans(cardId, shadow, at);
+      }
     });
   }
 
@@ -354,17 +366,29 @@ export class BoardControl {
       const workdir = await workdirOf(this.options.root, cwd, this.git);
       if (workdir === null || Object.hasOwn(this.options.store.read(cardId).spans, workdir.top)) return;
       const since = workdir.relation === 'worktree' ? await this.grownFrom(cardId, workdir) : null;
-      await this.takeSpan(cardId, shadow, workdir, at, 'add', since);
+      await this.addSpan(cardId, shadow, workdir, at, since);
     }, () => {
       if (this.lastCwd.get(cardId) === cwd) this.lastCwd.delete(cardId);
     });
   }
 
-  // Edits from before the owner's decision never count: one span starts over in the workdir the agent is in now.
-  private freshSpan(cardId: string): void {
+  /** Edits from before the owner's decision never count: spans start over now. Null when no span is kept. */
+  private freshSpans(cardId: string): Promise<void> | null {
     const at = this.now();
     this.lastCwd.delete(cardId);
-    this.spanJob(cardId, async (shadow) => this.takeSpan(cardId, shadow, await this.workdirNow(cardId), at, 'replace'));
+    return this.spanJob(cardId, (shadow) => this.renewSpans(cardId, shadow, at));
+  }
+
+  // One span for the project root and one for the workdir the agent was last in, when that is another.
+  private async renewSpans(cardId: string, shadow: ShadowRepo, at: number): Promise<void> {
+    const { root } = this.options;
+    const workTop = this.options.sessions.record(cardId)?.workTop ?? null;
+    const found = await Promise.all([workdirOf(root, root, this.git), workTop === null ? null : workdirOf(root, workTop, this.git)]);
+    if (found[0] === null) throw new Error('git could not tell where the project root is');
+    const workdirs = new Map(found.flatMap((workdir) => (workdir === null || workdir.relation === 'gitless' ? [] : [[workdir.top, workdir] as const])));
+    const spans = await Promise.all([...workdirs.values()].map((workdir) => recordSpan(this.git(workdir.top), shadow, workdir, root, at)));
+    if (this.removed.has(cardId)) return;
+    this.options.store.write(cardId, { ...this.options.store.read(cardId), spans: Object.fromEntries(spans.map((span) => [span.workdir, span])) });
   }
 
   // A worktree created after the root's span began, from its head, holds only work done since: it starts there, so what the
@@ -381,19 +405,18 @@ export class BoardControl {
     return grew ? span.head : null;
   }
 
-  private async takeSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, mode: 'add' | 'replace', since: string | null = null): Promise<void> {
-    const span = workdir.relation === 'gitless'
-      ? null
-      : since === null ? await recordSpan(this.git(workdir.top), shadow, workdir, this.options.root, at) : { workdir: workdir.top, head: since, dirty: {}, at };
-    if (this.removed.has(cardId) || (span === null && mode === 'add')) return;
+  private async addSpan(cardId: string, shadow: ShadowRepo, workdir: Workdir, at: number, since: string | null): Promise<void> {
+    if (workdir.relation === 'gitless') return;
+    const span = since === null ? await recordSpan(this.git(workdir.top), shadow, workdir, this.options.root, at) : { workdir: workdir.top, head: since, dirty: {}, at };
+    if (this.removed.has(cardId)) return;
     const record = this.options.store.read(cardId);
-    const kept = mode === 'add' ? record.spans : {};
-    this.options.store.write(cardId, { ...record, spans: span === null ? kept : { ...kept, [span.workdir]: span } });
+    this.options.store.write(cardId, { ...record, spans: { ...record.spans, [span.workdir]: span } });
   }
 
-  private spanJob(cardId: string, job: (shadow: ShadowRepo) => Promise<void>, failed?: () => void): void {
+  // Never rejects: a span that cannot be taken is logged. Null when no span is kept.
+  private spanJob(cardId: string, job: (shadow: ShadowRepo) => Promise<void>, failed?: () => void): Promise<void> | null {
     const { shadow } = this.options;
-    if (shadow === undefined) return;
+    if (shadow === undefined) return null;
     const next = (this.spanJobs.get(cardId) ?? Promise.resolve()).then(async () => {
       if (!this.removed.has(cardId)) await job(await shadow());
     }).catch((error: unknown) => {
@@ -401,6 +424,7 @@ export class BoardControl {
       console.error(`board: could not start the span of card ${cardId}: ${String(error)}`);
     });
     this.spanJobs.set(cardId, next);
+    return next;
   }
 
   // A workdir removed since its span began (a worktree merged back) has nothing left to read; its commits show in the root's span.

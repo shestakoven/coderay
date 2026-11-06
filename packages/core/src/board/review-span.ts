@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,9 @@ import { toRootRelative, type Workdir } from './workdir';
 
 /** One file changed in a span, root-relative, with the line counts git gives. */
 export interface SpanFile { path: string; added: number; removed: number; binary: boolean; tooLarge: boolean; op: '+' | '~' | '-' }
+
+/** A file as one span counted it: its diff is read from the span of this workdir. */
+export interface SpanEntry extends SpanFile { workdir: string }
 
 type Counts = Pick<SpanFile, 'added' | 'removed' | 'binary'>;
 
@@ -72,7 +76,7 @@ async function copyIndex(index: string, copy: string): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  await copyFile(index, copy);
+  await copyFile(index, copy, constants.COPYFILE_FICLONE);
   // git trusts an entry's stat only for a file older than the index: a copy dated now would hide a same-size edit made in the
   // second the owner's index was written. Floored to the second, the copy is never newer than the index it was copied from.
   await utimes(copy, written.atime, Math.floor(written.mtimeMs / 1000));
@@ -102,11 +106,13 @@ async function untrackedNow(run: GitRun, pathspec: string[] = []): Promise<strin
   return tokens(await run(['ls-files', '-o', '--exclude-standard', '-z', ...pathspec], READ)).filter((path) => !path.endsWith('/'));
 }
 
-async function dirtyFile(shadow: ShadowRepo, abs: string, path: string, recorded: string | null): Promise<SpanFile | null> {
+async function dirtyFile(shadow: ShadowRepo, abs: string, path: string, recorded: string | null, workdir: string): Promise<SpanEntry | null> {
   if (((await shadow.hash(abs))?.hash ?? null) === recorded) return null;
   const now = (await shadow.put(abs))?.hash ?? null;
   const diff = await shadow.diff(recorded, now);
-  return { path, op: recorded === null ? '+' : now === null ? '-' : '~', added: diff.added, removed: diff.removed, binary: diff.binary, tooLarge: diff.missing };
+  return {
+    path, op: recorded === null ? '+' : now === null ? '-' : '~', added: diff.added, removed: diff.removed, binary: diff.binary, tooLarge: diff.missing, workdir,
+  };
 }
 
 /** The base of a span starting now in `workdir`: its head and the content of every file dirty then, kept in the shadow repository. */
@@ -123,7 +129,7 @@ export async function recordSpan(run: GitRun, shadow: ShadowRepo, workdir: Workd
 }
 
 /** Every file that changed in `workdir` since the span began: commits made in it count, files dirty at its start only by what changed since. */
-export async function spanFiles(run: GitRun, shadow: ShadowRepo, base: SpanBase, workdir: Workdir, root: string): Promise<SpanFile[]> {
+export async function spanFiles(run: GitRun, shadow: ShadowRepo, base: SpanBase, workdir: Workdir, root: string): Promise<SpanEntry[]> {
   const tree = await baseTree(run, base);
   const [[names, counts], untracked] = await Promise.all([
     withOwnIndex(run, (own) => Promise.all([
@@ -137,19 +143,20 @@ export async function spanFiles(run: GitRun, shadow: ShadowRepo, base: SpanBase,
     const rel = toRootRelative(workdir, root, path);
     return rel === null || Object.hasOwn(base.dirty, rel) ? null : rel;
   };
-  const files: SpanFile[] = [];
+  const files: SpanEntry[] = [];
   for (const [path, letter] of names) {
     const rel = byGit(path);
-    if (rel !== null) files.push({ path: rel, op: letter === 'A' ? '+' : letter === 'D' ? '-' : '~', ...(counts.get(path) ?? NONE), tooLarge: false });
+    if (rel !== null) files.push({ path: rel, op: letter === 'A' ? '+' : letter === 'D' ? '-' : '~', ...(counts.get(path) ?? NONE), tooLarge: false, workdir: base.workdir });
   }
   const fresh = untracked.flatMap((path) => {
     const rel = byGit(path);
     return rel === null || names.has(path) ? [] : [{ path, rel }];
   });
-  const added = await inLanes(fresh, async ({ path, rel }): Promise<SpanFile> =>
-    ({ path: rel, op: '+', ...counted(await run(['diff', ...FLAGS, '--numstat', ...NO_INDEX(path)], { ...READ, okCodes: [1] })), tooLarge: false }));
-  const changed = await inLanes(Object.entries(base.dirty), ([rel, recorded]) => dirtyFile(shadow, join(workdir.top, topPath(workdir, root, rel)), rel, recorded));
-  return [...files, ...added, ...changed.filter((file): file is SpanFile => file !== null)];
+  const added = await inLanes(fresh, async ({ path, rel }): Promise<SpanEntry> =>
+    ({ path: rel, op: '+', ...counted(await run(['diff', ...FLAGS, '--numstat', ...NO_INDEX(path)], { ...READ, okCodes: [1] })), tooLarge: false, workdir: base.workdir }));
+  const changed = await inLanes(Object.entries(base.dirty), ([rel, recorded]) =>
+    dirtyFile(shadow, join(workdir.top, topPath(workdir, root, rel)), rel, recorded, base.workdir));
+  return [...files, ...added, ...changed.filter((file): file is SpanEntry => file !== null)];
 }
 
 /** The diff of one root-relative file over the span, against what it was at the span's start. */
@@ -164,8 +171,8 @@ export async function spanDiff(run: GitRun, shadow: ShadowRepo, base: SpanBase, 
 }
 
 /** The spans of several workdirs as one list: a path two of them changed keeps the entry with more changed lines. */
-export function mergeSpans(perWorkdir: SpanFile[][]): SpanFile[] {
-  const merged = new Map<string, SpanFile>();
+export function mergeSpans<T extends SpanFile>(perWorkdir: T[][]): T[] {
+  const merged = new Map<string, T>();
   for (const file of perWorkdir.flat()) {
     const kept = merged.get(file.path);
     if (kept === undefined || file.added + file.removed > kept.added + kept.removed) merged.set(file.path, file);
