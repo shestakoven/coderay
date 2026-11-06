@@ -42,9 +42,9 @@ export function normalizePlanPath(path: string, root: string, workdir: Workdir):
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function* both(a: Iterable<string>, b: Iterable<string>): Iterable<string> {
+function* both(a: ReadonlySet<string>, b: Iterable<string>): Iterable<string> {
   yield* a;
-  yield* b;
+  for (const path of b) if (!a.has(path)) yield path;
 }
 
 export function checkPlan(input: PlanCheckInput): PlanCheck {
@@ -57,6 +57,7 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     return normalized.get(path) ?? path;
   };
 
+  let known: PathIndex | null = null;
   const parts: PlanPartView[] = [];
   const existing = new Map<string, boolean>();
   for (const part of input.parts) {
@@ -68,7 +69,7 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     if (rel === null) parts.push({ path: part.path, role: part.role, kind: 'missing', closest: null, alreadyExists: false });
     else if (found) parts.push({ path: rel, role: part.role, kind: part.kind === 'new' ? 'change' : part.kind, closest: null, alreadyExists: part.kind === 'new' });
     else if (part.kind === 'new') parts.push({ path: rel, role: part.role, kind: 'new', closest: null, alreadyExists: false });
-    else parts.push({ path: rel, role: part.role, kind: 'missing', closest: closestPath(rel, both(indexed, tracked)), alreadyExists: false });
+    else parts.push({ path: rel, role: part.role, kind: 'missing', closest: closestIn(rel, (known ??= indexPaths(both(indexed, tracked)))), alreadyExists: false });
   }
 
   const code = new Set<string>();
@@ -151,36 +152,100 @@ function distance(a: string, b: string, bound: number, prev: Int32Array, cur: In
   return Math.min(above[m]!, over);
 }
 
-/** The real path a missing plan path most likely means: one with the same file name, else one a few edits away; null when none is close. */
-export function closestPath(path: string, candidates: Iterable<string>): string | null {
+interface PathIndex {
+  byName: Map<string, string[]>;
+  byLength: (string[] | undefined)[];
+}
+
+const nameOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+function indexPaths(paths: Iterable<string>): PathIndex {
+  const byName = new Map<string, string[]>();
+  const byLength: (string[] | undefined)[] = [];
+  for (const path of paths) {
+    const name = nameOf(path);
+    const named = byName.get(name);
+    if (named) named.push(path);
+    else byName.set(name, [path]);
+    (byLength[path.length] ??= []).push(path);
+  }
+  return { byName, byLength };
+}
+
+/** Of the paths with the same file name: the most shared trailing directories, then the fewest edits, then the smaller path. */
+function bestNamed(path: string, named: readonly string[]): string {
   const slash = path.lastIndexOf('/');
-  const name = path.slice(slash + 1);
   const dir = Math.max(slash, 0);
+  const nameLength = path.length - slash - 1;
+  let most = -1;
+  let tied: string[] = [];
+  let longest = 0;
+  for (const candidate of named) {
+    const shared = sharedDirs(path, dir, candidate, Math.max(candidate.length - nameLength - 1, 0));
+    if (shared > most) {
+      most = shared;
+      tied = [candidate];
+    } else if (shared === most) tied.push(candidate);
+    longest = Math.max(longest, candidate.length);
+  }
+  if (tied.length === 1) return tied[0]!;
+  const prev = new Int32Array(longest + 1);
+  const cur = new Int32Array(longest + 1);
+  let best = tied[0]!;
+  let fewest = Infinity;
+  for (const candidate of tied) {
+    const edits = distance(path, candidate, path.length + candidate.length, prev, cur);
+    if (edits < fewest || (edits === fewest && candidate < best)) {
+      best = candidate;
+      fewest = edits;
+    }
+  }
+  return best;
+}
+
+/** A lower bound of the edit distance to `b`: its characters left over once the path's (counted in `own`) are used up, stopping past `bound`. Non-ASCII characters share one count, which only lowers the bound. */
+function charsApart(b: string, own: Int32Array, left: Int32Array, bound: number): number {
+  left.set(own);
+  let extra = 0;
+  for (let i = 0; i < b.length && extra <= bound; i += 1) {
+    const c = Math.min(b.charCodeAt(i), 127);
+    if (left[c]! > 0) left[c]! -= 1;
+    else extra += 1;
+  }
+  return extra;
+}
+
+/** The path the fewest edits away, at most a third of the path's length and at most 8; the smaller path on a tie. */
+function nearest(path: string, byLength: readonly (string[] | undefined)[]): string | null {
   const limit = Math.min(MAX_DISTANCE, Math.floor(path.length / 3));
   const prev = new Int32Array(path.length + limit + 2);
   const cur = new Int32Array(path.length + limit + 2);
-  let named: string | null = null;
-  let namedShared = -1;
+  const own = new Int32Array(128);
+  for (let i = 0; i < path.length; i += 1) own[Math.min(path.charCodeAt(i), 127)]! += 1;
+  const left = new Int32Array(128);
   let near: string | null = null;
   let nearDistance = limit + 1;
-  for (const candidate of candidates) {
-    const nameAt = candidate.length - name.length;
-    if (nameAt >= 0 && candidate.endsWith(name) && (nameAt === 0 || candidate.charCodeAt(nameAt - 1) === SLASH)) {
-      const shared = sharedDirs(path, dir, candidate, Math.max(nameAt - 1, 0));
-      if (shared > namedShared || (shared === namedShared && candidate < named!)) {
-        named = candidate;
-        namedShared = shared;
+  for (let length = Math.max(0, path.length - limit); length <= path.length + limit; length += 1) {
+    for (const candidate of byLength[length] ?? []) {
+      const bound = near !== null && candidate < near ? nearDistance : nearDistance - 1;
+      if (bound < 0 || Math.abs(candidate.length - path.length) > bound) continue;
+      if (charsApart(candidate, own, left, bound) > bound) continue;
+      const found = distance(path, candidate, bound, prev, cur);
+      if (found <= bound) {
+        near = candidate;
+        nearDistance = found;
       }
-      continue;
-    }
-    if (named !== null) continue;
-    const bound = near !== null && candidate < near ? nearDistance : nearDistance - 1;
-    if (bound < 0 || Math.abs(candidate.length - path.length) > bound) continue;
-    const found = distance(path, candidate, bound, prev, cur);
-    if (found <= bound) {
-      near = candidate;
-      nearDistance = found;
     }
   }
-  return named ?? near;
+  return near;
+}
+
+function closestIn(path: string, known: PathIndex): string | null {
+  const named = known.byName.get(nameOf(path));
+  return named ? bestNamed(path, named) : nearest(path, known.byLength);
+}
+
+/** The real path a missing plan path most likely means: one with the same file name, else one a few edits away; null when none is close. */
+export function closestPath(path: string, candidates: Iterable<string>): string | null {
+  return closestIn(path, indexPaths(candidates));
 }
