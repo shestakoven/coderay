@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
 export interface SplitterProps {
   orientation: 'vertical' | 'horizontal';
@@ -12,7 +12,7 @@ export interface SplitterProps {
   pane?: 'before' | 'after';
   /** A pointer drag starts: the moves that follow go to onChange as they come. */
   onDragStart?: () => void;
-  /** The drag ends, with the size it reached, or null when the pointer never moved. */
+  /** The drag ends, with the size it reached, or null when there is none to keep: the pointer never moved, or the splitter went mid-drag. */
   onDragEnd?: (px: number | null) => void;
 }
 
@@ -26,6 +26,15 @@ export function Splitter({ orientation, value, min, max, onChange, label, pane =
   const [dragging, setDragging] = useState(false);
   const vertical = orientation === 'vertical';
   const sign = pane === 'after' ? -1 : 1;
+  const end = useRef(onDragEnd);
+  end.current = onDragEnd;
+
+  // A splitter that goes while the pointer is still down gets no release: the drag ends here.
+  useEffect(() => () => {
+    if (drag.current === null) return;
+    drag.current = null;
+    end.current?.(null);
+  }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const back = vertical ? 'ArrowLeft' : 'ArrowUp';

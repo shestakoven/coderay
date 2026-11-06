@@ -2,6 +2,7 @@ import { useId, type KeyboardEvent } from 'react';
 import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
 import { isMac } from '../project/shortcuts';
 import type { TerminalHub } from '../terminal/terminal-hub';
+import { PlanScheme } from './PlanScheme';
 import { Splitter } from './Splitter';
 import './scheme.css';
 
@@ -79,6 +80,8 @@ export interface SchemePaneProps {
   onDragEnd?: (px: number | null) => void;
   /** Where the first Esc in the pane hands the keyboard: the terminal, or Resume on a stopped card. Without it, the terminal. */
   onEscape?: () => void;
+  /** Resumes a stopped card for its plan to be answered; without it the pane asks the core itself. */
+  onResume?: () => void;
 }
 
 export interface ReviewAsk {
@@ -97,7 +100,7 @@ const GHOSTS = [0, 1, 2, 3, 4, 5];
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
 export function SchemePane({
-  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, results, hub, reviewAsk, onDragStart, onDragEnd, onEscape,
+  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, hub, reviewAsk, onDragStart, onDragEnd, onEscape, onResume,
 }: SchemePaneProps) {
   const ids = useId();
   const tabs = availableTabs(card.control, snapshot);
@@ -125,14 +128,22 @@ export function SchemePane({
     (event.currentTarget.parentElement?.children[index] as HTMLElement | undefined)?.focus();
   };
 
+  const toWork = () => {
+    if (onEscape) onEscape();
+    else hub.focus(card.id);
+  };
+
   // The first Esc anywhere in the pane hands the keyboard back to the terminal; fields inside stop their own Esc first.
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
     event.stopPropagation();
     event.preventDefault();
-    if (onEscape) onEscape();
-    else hub.focus(card.id);
+    toWork();
   };
+
+  const plan = shown === 'plan' ? card.control.plan : null;
+  // The heading names what the pane shows; the tabs name the view.
+  const heading = plan?.title.trim() ? plan.title : TAB_LABELS[shown];
 
   return (
     <aside className={stacked ? 'scheme is-stacked' : 'scheme'} style={stacked ? { height: width } : { width }} aria-label="Scheme" onKeyDown={onKeyDown}>
@@ -148,7 +159,7 @@ export function SchemePane({
         onDragEnd={onDragEnd}
       />
       <div className="scheme-head">
-        <h2 className="scheme-title">{TAB_LABELS[shown]}</h2>
+        <h2 className="scheme-title" title={heading}>{heading}</h2>
         <div className="scheme-tabs" role="tablist" aria-label="Scheme view">
           {tabs.map((entry) => (
             <button
@@ -171,7 +182,20 @@ export function SchemePane({
           <CloseIcon />
         </button>
       </div>
-      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className="scheme-body">
+      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan ? 'scheme-body is-flush' : 'scheme-body'}>
+        {plan && (
+          <PlanScheme
+            key={`${plan.id}:${plan.revision}`}
+            card={card}
+            plan={plan}
+            send={send}
+            results={results}
+            drafts={drafts}
+            onDrafts={onDrafts}
+            onDone={toWork}
+            onResume={onResume}
+          />
+        )}
         {wantsReview && (reviewError !== null ? (
           <div className="scheme-error">
             <p className="scheme-error-line" role="alert">{reviewError}</p>

@@ -137,6 +137,445 @@
   color: var(--missing-text);
 }
 
+/* The Plan tab: the scheme and its notes scroll; the answer bar stays at the foot of the pane. */
+.scheme-body.is-flush {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.scheme {
+  --slink: color-mix(in oklch, var(--muted) 70%, var(--border-strong));
+}
+
+.pscheme {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pscheme-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  padding: 0 var(--space-5) var(--space-4);
+}
+
+.pscheme-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: var(--space-3);
+}
+
+.pscheme-summary-wrap { margin-bottom: 4px; }
+
+.pscheme-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--fg-2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+
+.pscheme-summary.is-open { display: block; }
+
+.bsess .pscheme-more {
+  height: 24px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.bsess .pscheme-more:hover { background: var(--raised); color: var(--fg); }
+
+.pscheme-meta {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Legend: a swatch in each part's border style, one word each. */
+.slegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px var(--space-4);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.slegend li { display: inline-flex; align-items: center; gap: 6px; }
+
+.slegend-swatch {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+
+.slegend-swatch.read { background: var(--surface); }
+.slegend-swatch.change { border-color: color-mix(in oklch, var(--off-plan) 80%, transparent); }
+.slegend-swatch.new { border: 1px dashed var(--needs-you); }
+.slegend-swatch.missing { border-color: var(--missing); }
+
+.slegend-claim {
+  width: 16px;
+  height: 12px;
+  fill: none;
+  stroke: var(--slink);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+
+/* The canvas: a box as big as the scheme, scrolling on its own when the pane is narrower. */
+.scanvas-frame {
+  margin: 0 calc(-1 * var(--space-2));
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.scanvas {
+  position: relative;
+  flex: none;
+}
+
+.scanvas-links {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.slink-line {
+  fill: none;
+  stroke: var(--slink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.slink.claim .slink-line { stroke-dasharray: 4 4; }
+.slink.missing .slink-line { stroke: var(--missing); stroke-dasharray: 4 4; }
+.slink-head path { fill: var(--slink); }
+.slink-head.missing path { fill: var(--missing); }
+
+/* A wide, unseen stroke under a claimed link, so its tooltip is easy to hover. */
+.slink-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+}
+
+.scanvas-part {
+  position: absolute;
+  width: 232px;
+  height: 72px;
+}
+
+/* A scheme part: mono directory, file and one status line; the kind sets the border and the tint. */
+.bsess .spart {
+  --spart-border: var(--border-strong);
+  --spart-fill: var(--surface);
+  --spart-hover: var(--raised);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--spart-border);
+  border-radius: var(--radius-card);
+  background: var(--spart-fill);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  text-align: left;
+  cursor: default;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .scheme .spart, .bsess .scheme .spart:hover { border-color: var(--spart-border); }
+.bsess .scheme .spart.new, .bsess .scheme .spart.new:hover { border-style: dashed; }
+.bsess .scheme .spart.is-active { cursor: pointer; }
+.bsess .scheme .spart.is-active:hover, .bsess .scheme .spart.is-selected { background: var(--spart-hover); }
+.bsess .scheme .spart.is-selected { outline: 1px solid var(--fg-2); outline-offset: 3px; }
+.bsess .scheme .spart.is-selected:focus-visible { outline: 2px solid var(--needs-you); outline-offset: 2px; }
+
+.spart-dir, .spart-file, .spart-line {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The directory is cut at its start, so the folder next to the file stays readable. */
+.spart-dir {
+  direction: rtl;
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+.spart-file {
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  color: var(--fg);
+}
+
+.spart-line { color: var(--muted); }
+
+.spart.read .spart-file { color: var(--fg-2); }
+.spart.change { --spart-border: color-mix(in oklch, var(--off-plan) 60%, transparent); }
+.spart.change .spart-line { color: var(--off-plan-text); }
+.spart.new {
+  --spart-border: var(--needs-you);
+  --spart-fill: color-mix(in oklch, var(--needs-you) 6%, transparent);
+  --spart-hover: color-mix(in oklch, var(--needs-you) 11%, transparent);
+}
+.spart.new .spart-line { color: var(--needs-you-text); }
+.spart.missing {
+  --spart-border: var(--missing);
+  --spart-fill: color-mix(in oklch, var(--missing) 7%, transparent);
+  --spart-hover: color-mix(in oklch, var(--missing) 12%, transparent);
+}
+.spart.missing .spart-line { color: var(--missing-text); }
+
+/* A note's pin: a numbered blue dot over the part's top-right corner, and the same dot by the note under the scheme. */
+.spart-pin {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--needs-you);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--primary-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Notes: the field of the part being noted, the notes, then a field for the whole plan. */
+.pscheme-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: 14px;
+}
+
+.pscheme-hint {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.spath {
+  font-family: var(--font-mono);
+  font-size: var(--fs-term);
+  overflow-wrap: anywhere;
+}
+
+.spath-dir { color: var(--muted); }
+.spath-file { color: var(--fg-2); }
+
+.pscheme-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklch, var(--needs-you) 55%, transparent);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.pscheme-editor:focus-within { border-color: var(--needs-you); }
+
+.pscheme-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--space-3);
+}
+
+.pscheme-keys {
+  margin-left: auto;
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+.bsess .pscheme-field {
+  width: 100%;
+  min-height: calc(2 * 1.45em + 16px);
+  max-height: calc(8 * 1.45em + 16px);
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font: inherit;
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  color: var(--fg);
+  resize: none;
+  field-sizing: content;
+}
+
+.bsess .pscheme-field::placeholder { color: var(--muted); }
+.bsess .scheme .pscheme-field:focus-visible { outline: none; border-color: var(--needs-you); }
+.bsess .pscheme-editor .pscheme-field { min-height: calc(2 * 1.45em); padding: 0; border: 0; border-radius: 0; background: none; }
+.bsess .pscheme-notes > .pscheme-field { min-height: calc(1.45em + 18px); }
+
+.pscheme-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pscheme-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 8px 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.pscheme-note .spart-pin { position: static; }
+
+.pscheme-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 50%;
+}
+
+.pscheme-note-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pscheme-note-whole {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.pscheme-note-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bsess .pscheme-remove {
+  flex: none;
+  height: 28px;
+  margin: -4px 0;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-small);
+  color: var(--muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .pscheme-remove:hover { background: var(--raised); color: var(--fg); }
+
+.pscheme-count {
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pscheme-count.is-over { color: var(--missing-text); }
+.pscheme-editor .pscheme-count { align-self: flex-end; }
+
+/* The answer bar: approve, send the notes, or the plan's state once it is answered. */
+.pscheme-bar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 14px var(--space-5) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.pscheme-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pscheme-actions .bsess-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pscheme-or {
+  margin-left: auto;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.pscheme-state {
+  margin: 0;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pscheme-actions .pscheme-state { margin-right: auto; }
+
+.pscheme-edited {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--off-plan-text);
+  overflow-wrap: anywhere;
+}
+
+.pscheme-edited .bico { margin-top: 1px; }
+.pscheme-edited .bmono { overflow: visible; white-space: normal; }
+
+.pscheme-error {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--missing-text);
+}
+
+.bsess .scheme .bsess-secondary:hover { border-color: var(--border-strong); }
+.bsess .scheme .bsess-primary[aria-disabled='true'] { color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
+.bsess .scheme .bsess-secondary[aria-disabled='true'] { color: var(--muted); background: none; cursor: default; }
+
 /* The splitter: an 8px grip over the pane's edge, a 2px line when hovered, dragged or focused. */
 .ssplit {
   position: absolute;
@@ -180,5 +619,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .scheme, .scheme.is-stacked { animation-name: scheme-fade; }
-  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after { transition-property: opacity; }
+  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after, .spart, .bsess .pscheme-remove { transition-property: opacity; }
 }

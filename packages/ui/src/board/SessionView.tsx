@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MAX_CARD_TITLE, type BackgroundAiStatus, type BoardClientMessage, type CardView, type ClientMessage, type MapSnapshot, type ModelInfo, type PlanNote,
 } from '@ide/protocol';
@@ -138,7 +138,13 @@ export function SessionView({
   card, hub, visible, send, onBack, permissionLabel, tab, error, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, backgroundAi,
   onOpenSettings, onNotice, scheme, onScheme, schemeRequest,
 }: SessionViewProps) {
-  const element = useRef<HTMLDivElement>(null);
+  const element = useRef<HTMLDivElement | null>(null);
+  // The host as state too: the terminal's size is watched from the moment it is there.
+  const [screenHost, setScreenHost] = useState<HTMLDivElement | null>(null);
+  const hostRef = useCallback((node: HTMLDivElement | null) => {
+    element.current = node;
+    setScreenHost(node);
+  }, []);
   const action = useRef<HTMLButtonElement>(null);
   const titleButton = useRef<HTMLButtonElement>(null);
   // The resume or restart waiting for the core, and why the last one failed.
@@ -196,7 +202,11 @@ export function SessionView({
     dragging.current = true;
   };
   const dragEnd = (px: number | null) => {
-    if (px !== null) writeSize(sizeKey(stacked ? 'height' : 'width'), px);
+    if (px === null) {
+      dragging.current = false;
+      return;
+    }
+    writeSize(sizeKey(stacked ? 'height' : 'width'), px);
     hub.fit(id);
     // The resize the last move caused reaches the terminal's observer a frame later: the fit above has already taken it.
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
@@ -220,6 +230,15 @@ export function SessionView({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Each change of the card's status is said once; a plan or review that comes with it says so instead, below.
+  const spokenStatus = useRef(card.status);
+  useEffect(() => {
+    if (card.status === spokenStatus.current) return;
+    spokenStatus.current = card.status;
+    if (card.status === 'unread') return;
+    setAnnounced((previous) => ({ text: statusChip(card).text, count: previous.count + 1 }));
+  }, [card.status]);
 
   // A plan or review that arrives opens the pane on it and says so, without taking the focus; what the owner closed stays closed until the next one.
   useEffect(() => {
@@ -328,14 +347,13 @@ export function SessionView({
   }, [visible, stopped, tab, id, hub]);
 
   useEffect(() => {
-    const host = element.current;
-    if (!host) return;
+    if (!screenHost) return;
     const observer = new ResizeObserver(() => {
       if (!dragging.current) hub.fit(id);
     });
-    observer.observe(host);
+    observer.observe(screenHost);
     return () => observer.disconnect();
-  }, [id, hub]);
+  }, [screenHost, id, hub]);
 
   // The stopped bar takes rows from the terminal and gives them back on resume.
   useEffect(() => {
@@ -501,7 +519,7 @@ export function SessionView({
       <div ref={setBody} className={open && agent && stacked ? 'bsess-body is-stacked' : 'bsess-body'}>
         <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
           <div className="bsess-screen">
-            <div key={id} ref={element} className="bsess-host" onMouseDown={() => hub.focus(id)} />
+            <div key={id} ref={hostRef} className="bsess-host" onMouseDown={() => hub.focus(id)} />
           </div>
           {stopped && (
             <div className="bsess-stopped">
@@ -545,6 +563,7 @@ export function SessionView({
             onDragStart={dragStart}
             onDragEnd={dragEnd}
             onEscape={focusWork}
+            onResume={relaunch('board.session.resume')}
           />
         )}
       </div>
