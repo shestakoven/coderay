@@ -58,26 +58,27 @@ describe('review scheme model', () => {
     expect(reviewCountLine(reviewOf([], { gitless: true }), null)).toBe('No git here: CodeRay cannot count changes');
   });
 
-  it('worthALook lists the four kinds in order', () => {
-    const plain = file('packages/core/src/a.ts', 'as-planned');
+  it('worthALook lists the four kinds in the core order', () => {
+    // The core sends off-plan, unreported, as-planned, no-plan, reported-unchanged, not-changed; the list keeps that order.
     const offA = file('packages/protocol/src/settings.ts', 'off-plan');
     const offB = file('packages/core/src/b.ts', 'off-plan');
-    const skipped = file('packages/ui/src/onboarding/Onboarding.tsx', 'not-changed', { added: 0 });
     const unreported = file('packages/core/src/new.ts', 'unreported', { op: '+' });
-    const idle = file('packages/core/src/idle.ts', 'reported-unchanged', { added: 0 });
+    const plain = file('packages/core/src/a.ts', 'as-planned');
     const free = file('packages/core/src/free.ts', 'no-plan');
+    const idle = file('packages/core/src/idle.ts', 'reported-unchanged', { added: 0 });
+    const skipped = file('packages/ui/src/onboarding/Onboarding.tsx', 'not-changed', { added: 0 });
 
-    expect(worthALook(reviewOf([plain, offA, offB, skipped, unreported, idle, free]))).toEqual([
+    expect(worthALook(reviewOf([offA, offB, unreported, plain, free, idle, skipped]))).toEqual([
       { file: offA, text: ' changed, but the plan did not list it.' },
       { file: offB, text: ' changed, but the plan did not list it.' },
-      { file: skipped, text: ' was in the plan and did not change.' },
       { file: unreported, text: ' changed but was not in your review.' },
       { file: idle, text: ' was reported as changed and did not change.' },
+      { file: skipped, text: ' was in the plan and did not change.' },
     ]);
     expect(worthALook(reviewOf([plain, free]))).toEqual([]);
   });
 
-  it('drawn puts flagged files first, groups plain tests and overflows into more', () => {
+  it('drawn keeps the core order, groups plain tests and overflows into more', () => {
     const plain = file('packages/core/src/a.ts', 'as-planned');
     // A name or a folder that only contains "test" is no test file.
     const latest = file('packages/core/src/contest/latest.ts', 'no-plan');
@@ -90,12 +91,10 @@ describe('review scheme model', () => {
     const unreported = file('packages/core/src/new.ts', 'unreported', { op: '+' });
     const idle = file('packages/core/src/idle.ts', 'reported-unchanged', { added: 0 });
 
-    const all = [plain, inTestDir, latest, inTestsDir, spec, off, offTest, skipped, unreported, idle];
-    const result = drawn(all);
-    expect(new Set(result.parts.slice(0, 5))).toEqual(new Set([off, offTest, skipped, unreported, idle]));
-    expect(result.parts.slice(5)).toEqual([plain, latest]);
-    expect(result.tests).toEqual([inTestDir, inTestsDir, spec]);
-    expect(result.more).toEqual([]);
+    // The files come as the core orders them and stay so: nothing is moved up for being flagged, the plain tests leave for their group, a test
+    // file that is off the plan stays a part of its own.
+    const all = [off, offTest, unreported, plain, inTestDir, latest, inTestsDir, spec, idle, skipped];
+    expect(drawn(all)).toEqual({ parts: [off, offTest, unreported, plain, latest, idle, skipped], tests: [inTestDir, inTestsDir, spec], more: [] });
 
     // The other ways a file is a test file; two of them are not yet a group.
     const e2e = file('packages/ui/e2e/board.ts', 'as-planned');
@@ -103,16 +102,29 @@ describe('review scheme model', () => {
     const named = file('packages/y/src/b.test.tsx', 'as-planned');
     expect(drawn([e2e, testsDir, named])).toEqual({ parts: [], tests: [e2e, testsDir, named], more: [] });
     expect(drawn([plain, e2e, testsDir])).toEqual({ parts: [plain, e2e, testsDir], tests: [], more: [] });
+  });
 
-    // Past the limit the flagged file still comes first, and the overflow is one part.
-    const many = Array.from({ length: 599 }, (_, index) => file(`packages/core/src/f${index}.ts`, 'as-planned'));
+  it('drawn keeps to 40 boxes in all, the tests group and the more part among them', () => {
+    const plainFiles = (count: number) => Array.from({ length: count }, (_, index) => file(`packages/core/src/f${index}.ts`, 'as-planned'));
+    const threeTests = ['a', 'b', 'c'].map((name) => file(`packages/core/test/${name}.ts`, 'as-planned'));
+
+    // Forty fit; with one more the 40th box is the more part, holding that file and the one before it.
+    expect(drawn(plainFiles(MAX_DRAWN_PARTS))).toEqual({ parts: plainFiles(MAX_DRAWN_PARTS), tests: [], more: [] });
+    const forty1 = plainFiles(MAX_DRAWN_PARTS + 1);
+    expect(drawn(forty1)).toEqual({ parts: forty1.slice(0, MAX_DRAWN_PARTS - 1), tests: [], more: forty1.slice(MAX_DRAWN_PARTS - 1) });
+
+    // The tests group takes a box: 39 files and the group fit, 40 files and the group do not.
+    expect(drawn([...plainFiles(MAX_DRAWN_PARTS - 1), ...threeTests])).toEqual({ parts: plainFiles(MAX_DRAWN_PARTS - 1), tests: threeTests, more: [] });
+    const over = plainFiles(MAX_DRAWN_PARTS);
+    expect(drawn([...over, ...threeTests])).toEqual({ parts: over.slice(0, MAX_DRAWN_PARTS - 2), tests: threeTests, more: over.slice(MAX_DRAWN_PARTS - 2) });
+
+    // Six hundred files in the core's order: the flagged file that comes first is drawn, the overflow is cut from the end.
     const late = file('packages/core/src/late.ts', 'off-plan');
-    const overflow = drawn([...many, late]);
-    expect(overflow.parts).toHaveLength(MAX_DRAWN_PARTS);
-    expect(overflow.parts[0]).toEqual(late);
-    expect(overflow.parts.slice(1)).toEqual(many.slice(0, MAX_DRAWN_PARTS - 1));
-    expect(overflow.more).toEqual(many.slice(MAX_DRAWN_PARTS - 1));
-    expect(overflow.more).toHaveLength(560);
+    const many = plainFiles(599);
+    const overflow = drawn([late, ...many]);
+    expect(overflow.parts).toEqual([late, ...many.slice(0, MAX_DRAWN_PARTS - 2)]);
+    expect(overflow.more).toEqual(many.slice(MAX_DRAWN_PARTS - 2));
+    expect(overflow.more).toHaveLength(561);
     expect(overflow.tests).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EMPTY_CONTROL, MAX_REVIEW_FILES } from '@ide/protocol';
+import { EMPTY_CONTROL, MAX_DRAWN_PARTS, MAX_REVIEW_FILES } from '@ide/protocol';
 import type { BackgroundAiStatus, CardReviewView, CardStatus, ClientMessage, FileDiff, PlanLinkView, ReviewFileKind, ReviewFileView } from '@ide/protocol';
 import { SchemePane, type SchemeResult } from '../src/scheme/SchemePane';
 import type { LaidOut } from '../src/scheme/scheme-layout';
@@ -18,8 +18,8 @@ import { descendants, mountTree, textOf, type Host } from './fake-tree';
 // worker is needed).
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
-const layout = vi.hoisted(() => ({ layoutScheme: vi.fn() }));
-vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme, PART_SIZE: { width: 232, height: 72 } }));
+const layout = vi.hoisted(() => ({ layoutScheme: vi.fn(), layoutReview: vi.fn() }));
+vi.mock('../src/scheme/scheme-layout', () => ({ layoutScheme: layout.layoutScheme, layoutReview: layout.layoutReview, PART_SIZE: { width: 232, height: 72 } }));
 
 const diffView = vi.hoisted(() => ({ calls: [] as { path: string; diff: unknown }[] }));
 vi.mock('../src/history/DiffView', () => ({
@@ -58,7 +58,8 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   diffView.calls.length = 0;
   layout.layoutScheme.mockReset();
-  layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links)));
+  layout.layoutReview.mockReset();
+  laidBy((paths, links) => Promise.resolve(grid(paths, links)));
 });
 
 afterEach(() => {
@@ -83,6 +84,17 @@ function grid(paths: string[], links: { from: string; to: string }[], partWidth 
   };
 }
 
+type Link = { from: string; to: string };
+
+/**
+ * Both layout entry points give what `make` makes. The review's own layout answers at once, with a plain grid, when nothing is linked, as the real
+ * one does, so only a review with links waits for it.
+ */
+function laidBy(make: (paths: string[], links: Link[], fit?: number) => Promise<LaidOut>) {
+  layout.layoutScheme.mockImplementation(make);
+  layout.layoutReview.mockImplementation((paths: string[], links: Link[], fit?: number) => (links.length === 0 ? grid(paths, links) : make(paths, links, fit)));
+}
+
 const CORE = 'packages/core/src/accounts';
 const CLAUDE_LOGIN = `${CORE}/claude-login.ts`;
 const ACCOUNT_LOGIN = `${CORE}/account-login.ts`;
@@ -96,11 +108,12 @@ const file = (path: string, kind: ReviewFileKind, added: number, removed = 0, ex
 });
 const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source });
 
-// The files of mockup A3: five changed as planned or off the plan, four tests, one planned file that did not change.
+// The files of mockup A3 in the order the core sends them (off-plan, unreported, as-planned, no-plan, reported-unchanged, not-changed): one off the
+// plan, three as planned, four tests, one planned file that did not change.
 const FILES: ReviewFileView[] = [
+  file(SETTINGS, 'off-plan', 1),
   file(CLAUDE_LOGIN, 'as-planned', 13, 3),
   file(ACCOUNT_LOGIN, 'as-planned', 4, 2),
-  file(SETTINGS, 'off-plan', 1),
   file(SECTION, 'as-planned', 3),
   ...TESTS.map((path, index) => file(path, 'as-planned', [20, 10, 8, 10][index]!)),
   file(ONBOARDING, 'not-changed', 0),
@@ -109,6 +122,7 @@ const FILES: ReviewFileView[] = [
 const SUMMARY = 'Sign-in errors now reach the settings page\nThe login helpers report the real error and the accounts section shows it.';
 const BEFORE = new Date('2026-11-06T09:41:00Z').getTime();
 const AFTER = new Date('2026-11-06T10:05:00Z').getTime();
+const EARLIER_DAY = BEFORE - 24 * 3_600_000;
 
 const reviewOf = (overrides: Partial<CardReviewView> = {}): CardReviewView => ({
   id: 'review-1', source: 'agent', summary: SUMMARY, files: FILES, links: [link(CLAUDE_LOGIN, ACCOUNT_LOGIN), link(ACCOUNT_LOGIN, SETTINGS)], planId: 'plan-1',
@@ -232,20 +246,26 @@ describe('review scheme', () => {
     expect(text).not.toContain('not in your review');
     expect(descendants(view.legend()!).filter((host) => host.tag === 'li').map((host) => textOf(host).trim())).toEqual(['as planned', 'not in the plan', 'planned, not changed']);
 
-    // Flagged files first, then the rest in the review's order, and the tests as one part.
+    // The parts keep the core's order, a planned file that did not change last with the rest; the tests are one part.
     const order = [SETTINGS, ONBOARDING, CLAUDE_LOGIN, ACCOUNT_LOGIN, SECTION];
-    const labels = view.buttons().map(labelOf).filter((label) => order.some((path) => label.startsWith(`${path}, `)) || label.startsWith('4 test files, '));
+    const labels = view.buttons().map(labelOf).filter((label) => order.some((path) => label.startsWith(`${path}, `)));
     expect(labels).toEqual([
       `${SETTINGS}, +1 · not in the plan`,
-      `${ONBOARDING}, planned · not changed`,
       `${CLAUDE_LOGIN}, +13 −3 · as planned`,
       `${ACCOUNT_LOGIN}, +4 −2 · as planned`,
       `${SECTION}, +3 · as planned`,
-      '4 test files, +48 · 4 test files',
+      `${ONBOARDING}, planned · not changed`,
     ]);
-    const tests = view.buttons().find((host) => labelOf(host).startsWith('4 test files, '))!;
-    expect(textOf(descendants(tests).find((host) => classesOf(host).includes('spart-dir'))!)).toBe('packages/core/test, packages/ui/test');
-    expect(textOf(tests)).toContain('4 test files');
+    const tests = view.buttons().filter((host) => labelOf(host).startsWith('4 test files, '));
+    expect(tests.map(labelOf)).toEqual(['4 test files, +48 · 4 test files']);
+    // Its directory line reads like the other parts' (a folder ends with a slash), each folder once.
+    const dirs = textOf(descendants(tests[0]!).find((host) => classesOf(host).includes('spart-dir'))!);
+    expect(dirs).toMatch(/\/$/);
+    expect(dirs).toContain('packages/core/test');
+    expect(dirs).toContain('packages/ui/test');
+    expect(dirs.split('packages/core/test')).toHaveLength(2);
+    expect(dirs.split('packages/ui/test')).toHaveLength(2);
+    expect(textOf(tests[0]!)).toContain('4 test files');
     expect(textOf(view.partButton(SETTINGS)!)).toContain('packages/protocol/src/');
     expect(textOf(view.partButton(SETTINGS)!)).toContain('settings.ts');
     for (const host of view.buttons().filter((entry) => labelOf(entry).includes(', '))) {
@@ -307,11 +327,12 @@ describe('review scheme', () => {
 
   it('shows the real diff loading while the layout is pending', async () => {
     let release: () => void = noop;
-    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => new Promise<LaidOut>((resolve) => {
+    laidBy((paths, links) => new Promise<LaidOut>((resolve) => {
       release = () => resolve(grid(paths, links));
     }));
     const files = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => file(`packages/core/src/${name}.ts`, 'as-planned', 1));
-    const view = await open(reviewOf({ files, links: [] }));
+    // Only a review with links waits for its layout.
+    const view = await open(reviewOf({ files, links: [link(files[0]!.path, files[1]!.path)] }));
 
     expect(view.paneText()).toContain('Reading the real diff · 6 files');
     expect(view.partButton('packages/core/src/a.ts')).toBeUndefined();
@@ -572,7 +593,7 @@ describe('review scheme', () => {
   it('an empty on-demand review says no changes since the span start', async () => {
     const empty = (spanFrom: number) => reviewOf({ source: 'owner', summary: null, planId: null, status: null, files: [], links: [], spanFrom });
     const lines = new Map<number, string>();
-    for (const spanFrom of [BEFORE, AFTER]) {
+    for (const spanFrom of [BEFORE, AFTER, EARLIER_DAY]) {
       const view = await open(empty(spanFrom), { status: 'working' });
       const text = view.paneText();
       const at = text.indexOf('No changes since ');
@@ -586,8 +607,9 @@ describe('review scheme', () => {
       view.screen.unmount();
     }
 
-    // The time is the span's own start, not when the review was counted.
+    // The time is the span's own start, not when the review was counted; a span that began on an earlier day says which day.
     expect(lines.get(BEFORE)).not.toBe(lines.get(AFTER));
+    expect(lines.get(EARLIER_DAY)).not.toBe(lines.get(BEFORE));
   });
 
   it('a gitless review shows the no-git line', async () => {
@@ -639,17 +661,23 @@ describe('review scheme', () => {
   });
 
   it('files past the limit are drawn as one part that opens a list of them', async () => {
-    const many = Array.from({ length: 45 }, (_, index) => file(`packages/core/src/f${index}.ts`, 'as-planned', 1));
+    const plain = Array.from({ length: 45 }, (_, index) => file(`packages/core/src/f${index}.ts`, 'as-planned', 1));
+    const tests = ['a', 'b', 'c'].map((name) => file(`packages/core/test/${name}.ts`, 'as-planned', 1));
+    const many = [...plain, ...tests];
     const view = await open(reviewOf({ files: many, links: [] }));
 
     const shown = view.buttons().filter((host) => labelOf(host).startsWith('packages/core/src/f'));
     const more = view.buttons().find((host) => /\d+ more files/.test(textOf(host)))!;
     const hidden = Number(/(\d+) more files/.exec(textOf(more))![1]);
     expect(shown.length + hidden).toBe(45);
-    expect(shown.length).toBeLessThanOrEqual(40);
     expect(classesOf(more)).toContain('more');
+    // At most 40 boxes in all: the tests group and the more part count among them.
+    const boxes = view.screen.all((host) => classesOf(host).includes('spart'));
+    expect(boxes).toHaveLength(MAX_DRAWN_PARTS);
+    expect(boxes).toHaveLength(shown.length + 2);
+    expect(view.buttons().filter((host) => labelOf(host).startsWith('3 test files, '))).toHaveLength(1);
 
-    const left = many.filter((entry) => !shown.some((host) => labelOf(host).startsWith(`${entry.path}, `))).map((entry) => entry.path.slice(entry.path.lastIndexOf('/') + 1));
+    const left = plain.filter((entry) => !shown.some((host) => labelOf(host).startsWith(`${entry.path}, `))).map((entry) => entry.path.slice(entry.path.lastIndexOf('/') + 1));
     expect(left).toHaveLength(hidden);
     for (const name of left) expect(view.paneText()).not.toContain(name);
 
@@ -658,8 +686,11 @@ describe('review scheme', () => {
   });
 
   it('draws the parts at the width the layout gives them', async () => {
-    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string }[]) => Promise.resolve(grid(paths, links, 217)));
+    laidBy((paths, links) => Promise.resolve(grid(paths, links, 217)));
     const view = await open(reviewOf());
+    // The review has its own layout, given the room the pane has.
+    expect(layout.layoutReview).toHaveBeenCalled();
+    expect(layout.layoutScheme).not.toHaveBeenCalled();
     // The width reaches the canvas as a style (a width or a custom property) on the part or an element around it, not from a fixed CSS size.
     const styled = (host: Host): boolean => {
       for (let node: Host | null = host; node; node = node.parent) {
@@ -902,12 +933,43 @@ describe('review scheme', () => {
   });
 
   it('a layout that cannot be worked out still shows the parts and the bar', async () => {
-    layout.layoutScheme.mockImplementation(() => Promise.reject(new Error('no layout')));
+    laidBy(() => Promise.reject(new Error('no layout')));
     const view = await open(reviewOf());
 
     expect(view.paneText()).toContain('The links could not be laid out.');
     expect(view.partButton(SETTINGS)).toBeDefined();
     expect(view.partButton(ONBOARDING)).toBeDefined();
     expect(view.button('Accept changes')).toBeDefined();
+  });
+
+  it('a refusal, a silent core and an open note do not carry into the next review', async () => {
+    const refusal = 'The agent is still working. Wait for it to finish, or answer in the terminal.';
+    const silent = 'The CodeRay core did not answer.';
+
+    const refused = await open(reviewOf());
+    refused.click(refused.button('Accept changes'), 'the Accept changes button');
+    refused.result(refused.idOf(refused.answers()[0]), { error: refusal });
+    expect(refused.paneText()).toContain(refusal);
+    refused.decide({ id: 'review-2' });
+    expect(refused.paneText()).not.toContain(refusal);
+    expect(isDisabled(refused.button('Accept changes')!)).toBe(false);
+    refused.screen.unmount();
+
+    const quiet = await open(reviewOf());
+    quiet.click(quiet.button('Accept changes'), 'the Accept changes button');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(quiet.paneText()).toContain(silent);
+    quiet.decide({ id: 'review-2' });
+    expect(quiet.paneText()).not.toContain(silent);
+    expect(isBusy(quiet.button('Accept changes')!)).toBe(false);
+    quiet.screen.unmount();
+
+    const noted = await open(reviewOf());
+    noted.click(noted.button('Send back'), 'the Send back button');
+    noted.type(noted.sendBackField(), 'Add a test for the error.', 'the note field');
+    expect(isDisabled(noted.button('Accept changes')!)).toBe(true);
+    noted.decide({ id: 'review-2' });
+    expect(noted.sendBackField()).toBeUndefined();
+    expect(isDisabled(noted.button('Accept changes')!)).toBe(false);
   });
 });

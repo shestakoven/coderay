@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardView, CardView, ClientMessage, HubProject } from '@ide/protocol';
+import { EMPTY_CONTROL } from '@ide/protocol';
+import type { BoardView, CardPlanView, CardReviewView, CardView, ClientMessage, HubProject } from '@ide/protocol';
 import { ProjectBoard } from '../src/shell/ProjectBoard';
 import { card } from './board-fixtures';
 import { mountTree, textOf } from './fake-tree';
@@ -168,5 +169,45 @@ describe('ProjectBoard and the scheme pane', () => {
     expect([board.press({ key: 'Escape' }, '.scheme').defaultPrevented, board.session() !== undefined]).toEqual([false, true]);
     // The key does leave from the rest of the session view.
     expect([board.press({ key: 'Escape' }).defaultPrevented, board.session()]).toEqual([true, undefined]);
+  });
+
+  it('keeps what the pane asked about in a review through a tab switch and a closed pane', () => {
+    const plan: CardPlanView = {
+      id: 'plan-1', revision: 1, title: 'Add retries', summary: 'Retry failed sends', parts: [], links: [], status: 'approved', editedBeforeAnswer: [], worktreeOutside: false,
+      indexReady: true, gitless: false, proposedAt: 100, decidedAt: 150,
+    };
+    const review: CardReviewView = {
+      id: 'review-1', source: 'agent', summary: 'Retries added', links: [], planId: 'plan-1', status: 'pending', spanFrom: 0, computedAt: 200, decidedAt: null, worktreeOutside: false, gitless: false,
+      files: [{ path: 'packages/protocol/src/settings.ts', op: '~', added: 1, removed: 0, binary: false, tooLarge: false, kind: 'off-plan', alsoChangedBy: null }],
+    };
+    const board = mountBoard(card('p1', 'needs-you', { control: { ...EMPTY_CONTROL, plan, review } }));
+    board.open('p1');
+    const tab = (name: string) => board.screen.all((host) => host.props.role === 'tab').find((host) => textOf(host).trim() === name);
+    const click = (host: ReturnType<typeof tab>) => {
+      board.screen.fire(host!, 'onClick');
+      void board.screen.tree;
+    };
+    const asks = () => board.screen.all((host) => host.tag === 'button' && /^Ask(ed| why)$/.test(textOf(host).trim()));
+
+    click(tab('Review'));
+    expect(asks().map((host) => textOf(host).trim())).toEqual(['Ask why']);
+    click(asks()[0]);
+    const requestId = (board.sent().find((message) => message.type === 'board.review.answer') as { requestId: string }).requestId;
+    link.onMessage!({ type: 'board.control.result', requestId, error: null });
+    expect(asks().map((host) => textOf(host).trim())).toEqual(['Asked']);
+
+    // To the plan and back: the question was asked, and is not offered again.
+    click(tab('Plan'));
+    click(tab('Review'));
+    expect(asks().map((host) => textOf(host).trim())).toEqual(['Asked']);
+    expect(String(asks()[0]!.props['aria-disabled'])).toBe('true');
+
+    // The pane closed and opened again.
+    expect(board.press(cmdBackslash).defaultPrevented).toBe(true);
+    expect(board.pane()).toBeUndefined();
+    board.press(cmdBackslash);
+    expect(board.pane()).toBeDefined();
+    click(tab('Review'));
+    expect(asks().map((host) => textOf(host).trim())).toEqual(['Asked']);
   });
 });

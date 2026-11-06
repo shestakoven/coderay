@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutScheme } from '../src/scheme/scheme-layout';
+import { layoutReview, layoutScheme, type LaidOut } from '../src/scheme/scheme-layout';
 
 const WIDTH = 232;
 const HEIGHT = 72;
@@ -130,5 +130,61 @@ describe('scheme layout', () => {
     expect(await check(507)).toBe(2);
     // 420 px: two columns would be under 200 px each; nothing may reach past the room all the same.
     await check(420);
+  });
+});
+
+// Contract of the review's own layout: parts nothing links to are a grid, row by row in the order they come (the core's), 16 px apart, as wide
+// as the room allows by the same rule as layoutScheme (232 px, down to 200); only the linked parts go through ELK, above the grid, and both
+// share one part width and one canvas width. A review with no links is the grid alone and is there at once, not as a promise.
+describe('review layout', () => {
+  const GRID_GAP = 16;
+  const keys = Array.from({ length: 6 }, (_, index) => `packages/core/src/f${index}.ts`);
+
+  it('lays parts nothing links to out as a grid in the order they come, two columns at 531 px', () => {
+    const laid = layoutReview(keys, [], 531) as LaidOut;
+    expect(laid).not.toBeInstanceOf(Promise);
+
+    expect(laid.parts.map((entry) => entry.path)).toEqual(keys);
+    expect(laid.links).toEqual([]);
+    const columns = [...new Set(laid.parts.map((entry) => entry.x))].sort((a, b) => a - b);
+    const rows = [...new Set(laid.parts.map((entry) => entry.y))].sort((a, b) => a - b);
+    expect([columns.length, rows.length]).toEqual([2, 3]);
+    // Row by row: the second part is beside the first, the third under it.
+    expect(laid.parts.map((entry) => [columns.indexOf(entry.x), rows.indexOf(entry.y)])).toEqual([[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2]]);
+
+    // 16 px between parts, the parts as wide as the room lets them be, nothing reaching past the canvas or the room.
+    expect(laid.partWidth).toBeGreaterThanOrEqual(200);
+    expect(laid.partWidth).toBeLessThanOrEqual(WIDTH);
+    expect(columns[1]! - columns[0]! - laid.partWidth).toBe(GRID_GAP);
+    expect(rows[1]! - rows[0]! - HEIGHT).toBe(GRID_GAP);
+    expect(rows[2]! - rows[1]! - HEIGHT).toBe(GRID_GAP);
+    expect(laid.width).toBeLessThanOrEqual(531);
+    expect(laid.width).toBeGreaterThanOrEqual(columns[1]! + laid.partWidth);
+    // Three rows and the gaps between them, with no more than 16 px of padding around.
+    expect(laid.height).toBeGreaterThanOrEqual(rows[2]! + HEIGHT);
+    expect(laid.height).toBeLessThanOrEqual(3 * HEIGHT + 2 * GRID_GAP + 2 * 16);
+  });
+
+  it('puts the linked parts through the layout and the rest in the grid, under one part width', async () => {
+    const [a, b, c, d, e, f] = keys as [string, string, string, string, string, string];
+    const links = [{ from: a, to: b }, { from: b, to: c }];
+    const pending = layoutReview(keys, links, 900);
+    expect(pending).toBeInstanceOf(Promise);
+    const laid = await pending;
+
+    expect(laid.parts.map((entry) => entry.path).sort()).toEqual([...keys].sort());
+    expect(laid.links.map((link) => `${link.from}>${link.to}`).sort()).toEqual([`${a}>${b}`, `${b}>${c}`]);
+    expect(laid.width).toBeLessThanOrEqual(900);
+    for (const [index, one] of laid.parts.entries()) {
+      expect(one.x + laid.partWidth, `${one.path} reaches past the canvas`).toBeLessThanOrEqual(laid.width);
+      expect(one.y + HEIGHT, `${one.path} reaches past the canvas`).toBeLessThanOrEqual(laid.height);
+      for (const other of laid.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= laid.partWidth || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
+    }
+    // The parts nothing links to read row by row in the order they come.
+    const at = (path: string) => laid.parts.find((entry) => entry.path === path)!;
+    const grid = [d, e, f].map(at);
+    expect([...grid].sort((one, other) => one.y - other.y || one.x - other.x).map((entry) => entry.path)).toEqual([d, e, f]);
+    // The linked parts are as wide as the grid's: a link runs from the edge of one to the edge of the next.
+    expect(Math.abs(laid.links[0]!.points[0]!.x - (at(a).x + laid.partWidth))).toBeLessThanOrEqual(4);
   });
 });
