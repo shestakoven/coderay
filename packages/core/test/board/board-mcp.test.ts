@@ -36,7 +36,13 @@ async function setup() {
     onTestFinished(() => client.close());
     return client;
   };
-  return { cards, connected, connect };
+  const post = async (headers: Record<string, string>): Promise<number> => {
+    const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw', version: '0.0.0' } } };
+    const response = await fetch(`http://127.0.0.1:${server.port}/board-mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify(initialize) });
+    await response.text();
+    return response.status;
+  };
+  return { cards, connected, connect, post };
 }
 
 describe('boardMcpRoute', () => {
@@ -57,8 +63,9 @@ describe('boardMcpRoute', () => {
   });
 
   it('routes a call to the card of its token', async () => {
-    const { cards, connected, connect } = await setup();
+    const { cards, connected, connect, post } = await setup();
     await expect(connect('nope')).rejects.toMatchObject({ code: 401 });
+    expect([await post({}), await post({ authorization: 'Bearer ' }), await post({ authorization: 'Digest tok-a' })]).toEqual([401, 401, 401]);
     const a = await connect('tok-a');
     const b = await connect('tok-b');
     expect(connected).toEqual([CARD_A, CARD_B]);

@@ -1,14 +1,16 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { WebSocket } from 'ws';
 import { DEFAULT_COLUMNS, type BoardView, type CardStatus, type LaunchSettingsView, type ServerMessage } from '@ide/protocol';
 import { isAlive } from '../src/os-process';
 import { FAKE_OPENCODE } from './fake-opencode/fake';
-import { FAKE_CLAUDE, readRecords } from './fake-claude/fake';
+import { argValue, FAKE_CLAUDE, readRecords } from './fake-claude/fake';
 import { fixture, pinBackgroundAi, tempDir, waitFor } from './helpers';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -321,6 +323,49 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     const deleted = await waitBoard(main.client, (b) => b.cards[cardId] === undefined, 'the card deleted');
     expect(deleted.columns.flatMap((column) => column.cardIds)).toEqual([]);
     expect(errorsOf(main.client)).toEqual([]);
+  });
+
+  it("gives a card's claude the coderay server: its title tool yields to the owner's name, and each launch has its own token", async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    const argv = await waitFor(() => readRecords(main.record).find((entry) => argValue(entry.argv, '--mcp-config') !== undefined)?.argv, 'the claude of the card started with --mcp-config', 30_000);
+    const coderay = () => (JSON.parse(readFileSync(argValue(argv, '--mcp-config')!, 'utf8')) as { mcpServers: { coderay: { url: string; headers: { Authorization: string } } } }).mcpServers.coderay;
+    const { url } = coderay();
+    const connect = async (authorization: string): Promise<McpClient> => {
+      const client = new McpClient({ name: 'test', version: '0.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: authorization } } }));
+      onTestFinished(() => client.close());
+      return client;
+    };
+    const first = coderay().headers.Authorization;
+    const agent = await connect(first);
+    const retitle = async (title: string) => ((await agent.callTool({ name: 'set_chat_title', arguments: { title } })).content as { text: string }[])[0]!.text;
+    const owner = async (title: string) => {
+      main.client.send({ type: 'board.card.rename', cardId, title });
+      await waitBoard(main.client, (b) => b.cards[cardId]?.title === title, `the card renamed to ${title}`);
+    };
+
+    expect(await retitle('Login work')).toBe('{"ok":true}');
+    await waitBoard(main.client, (b) => b.cards[cardId]?.title === 'Login work', 'the card named by its agent');
+    await owner('Mine');
+    expect(await retitle('Agent title')).toBe('{"ok":false}');
+    await owner('Mine again');
+    expect(main.client.messages.some((message) => message.type === 'board.snapshot' && message.board.cards[cardId]?.title === 'Agent title')).toBe(false);
+
+    const oldSession = agent.transport?.sessionId;
+    main.client.send({ type: 'board.session.stop', cardId });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'stopped', 'the card stopped');
+    await expect(connect(first)).rejects.toMatchObject({ code: 401 });
+
+    main.client.send({ type: 'board.session.resume', requestId: 'resume-1', cardId, cols: 100, rows: 30 });
+    await waitFor(() => main.client.messages.find((message) => message.type === 'board.session.started' && message.requestId === 'resume-1'), 'the resume answered', 30_000);
+    const second = coderay().headers.Authorization;
+    const ping = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: second, 'mcp-session-id': oldSession!, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    expect([second === first, ping.status, (await (await connect(second)).listTools()).tools.length]).toEqual([false, 404, 3]);
   });
 
   it('saves the launch settings and sends the new view to every client', async () => {

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CardRecord, EngineId, PermissionChoice } from '@ide/protocol';
@@ -182,6 +182,16 @@ describe('cardLaunch', () => {
     expect(JSON.parse(readFileSync(mcp.claudeConfigPath, 'utf8'))).toEqual({
       mcpServers: { coderay: { type: 'http', url: MCP_URL, headers: { Authorization: `Bearer ${MCP_TOKEN}` } } },
     });
+  });
+
+  it('claude refuses to write its mcp file through a symlink', () => {
+    const mcp = cardMcp();
+    const target = join(tempDir('ide-card-mcp-target-'), 'precious.txt');
+    writeFileSync(target, 'precious');
+    symlinkSync(target, mcp.claudeConfigPath);
+
+    expect(() => launch({ engine: 'claude', engineSessionId: SESSION }, { mcp })).toThrow(/symbolic link/);
+    expect(readFileSync(target, 'utf8')).toBe('precious');
   });
 
   it('codex gets the coderay server, approval mode and the token env', () => {

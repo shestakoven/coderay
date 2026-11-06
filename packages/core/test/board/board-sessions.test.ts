@@ -976,6 +976,7 @@ describe('BoardSessions', () => {
     await vi.advanceTimersByTimeAsync(200);
 
     expect(heard).toEqual([[silent, 'turn-end', false], [joined, 'turn-end', true], [quiet, 'turn-end', false]]);
+    expect([silent, joined, quiet].map((id) => cardOf(h, id).control.mcpConnected)).toEqual([false, true, false]);
     h.ptys[1]!.exit(0);
     h.sessions.exited(joined, 0);
     expect(h.sessions.mcpConnected(joined)).toBeNull();
@@ -1014,11 +1015,15 @@ describe('BoardSessions', () => {
     const failed = await startCard(h, 'codex');
     h.sessions.output(failed, 'error: boom\r\n');
     h.sessions.exited(failed, 2);
+    const stopped = await startCard(h, 'claude');
+    await h.sessions.stop(stopped);
 
-    expect(heard).toEqual([[finished, 'start'], [finished, 'prompt'], [finished, 'permission'], [finished, 'exit'], [failed, 'start'], [failed, 'fail']]);
+    expect(heard).toEqual([
+      [finished, 'start'], [finished, 'prompt'], [finished, 'permission'], [finished, 'exit'], [failed, 'start'], [failed, 'fail'], [stopped, 'start'], [stopped, 'exit'],
+    ]);
     unsubscribe();
     await startCard(h, 'claude');
-    expect(heard).toHaveLength(6);
+    expect(heard).toHaveLength(8);
   });
 
   it('lets a card in by its own token, and drops the token when the process goes', async () => {
@@ -1042,7 +1047,8 @@ describe('BoardSessions', () => {
     expect(opencodeConfig.mcp.coderay.url).toBe(MCP_URL);
     expect(h.ptys[3]!.options.env.CODERAY_MCP_TOKEN).toBeUndefined();
     expect(tokens.map((token) => h.sessions.cardOfToken(token))).toEqual([claude, codex, opencode]);
-    expect(['', 'nope', tokens[0]!.slice(0, -1), `${tokens[0]}x`].map((token) => h.sessions.cardOfToken(token))).toEqual([null, null, null, null]);
+    const flipped = `${tokens[0]!.slice(0, -1)}${tokens[0]!.endsWith('A') ? 'B' : 'A'}`;
+    expect(['', 'nope', tokens[0]!.slice(0, -1), `${tokens[0]}x`, flipped].map((token) => h.sessions.cardOfToken(token))).toEqual([null, null, null, null, null]);
 
     await h.sessions.stop(claude);
     expect(h.sessions.cardOfToken(tokens[0]!)).toBeNull();
