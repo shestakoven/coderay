@@ -21,7 +21,8 @@ interface Sent {
 const SAVE_WAIT_MS = 15_000;
 const LEVEL_NAMES: Record<Level, string> = { ide: 'the CodeRay setting', project: "this project's setting" };
 
-const PERMISSIONS: { value: PermissionChoice; label: string }[] = [
+/** The permission choices in the Settings wording, which the session header uses too. */
+export const PERMISSIONS: { value: PermissionChoice; label: string }[] = [
   { value: 'cli', label: "Use the CLI's own settings" },
   { value: 'edits', label: 'Allow edits, ask before commands' },
   { value: 'all', label: 'Allow everything' },

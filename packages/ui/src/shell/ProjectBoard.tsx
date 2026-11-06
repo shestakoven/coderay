@@ -1,8 +1,8 @@
 import { ReactFlowProvider } from '@xyflow/react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
-  BackgroundAiChoice, BoardClientMessage, BoardView, CardView, ClientMessage, EngineStatus, GitStatus, HubProject, LaunchSettingsView, LimitWindow,
-  MapSnapshot, McpServerState, ModelInfo, PermissionChoice, SettingsView,
+  BackgroundAiChoice, BackgroundAiStatus, BoardClientMessage, BoardView, CardView, ClientMessage, EngineStatus, GitStatus, HubProject, LaunchSettingsView,
+  LimitWindow, MapSnapshot, McpServerState, ModelInfo, PermissionChoice, PlanNote, SettingsView,
 } from '@ide/protocol';
 import { BoardScreen } from '../board/BoardScreen';
 import { loadLastPick, NewSessionDialog, saveLastPick, type SessionPick } from '../board/NewSessionDialog';
@@ -13,8 +13,11 @@ import { connect, fitsFrame, type Connection, type ConnectionStatus } from '../n
 import { Onboarding } from '../onboarding/Onboarding';
 import { OverviewPending, OverviewView } from '../overview/OverviewView';
 import { IDLE, type ProjectStatus } from '../project/project-status';
+import { isMac } from '../project/shortcuts';
+import { freshMemory, showsToggle, type SchemeMemory, type SchemeResult } from '../scheme/SchemePane';
 import type { ProviderList } from '../settings/accounts';
 import type { CategoryId } from '../settings/categories';
+import { PERMISSIONS } from '../settings/SessionsBlock';
 import { SettingsPanel, type SettingsResult } from '../settings/SettingsPanel';
 import { TerminalHub, type TerminalTab } from '../terminal/terminal-hub';
 import './shell.css';
@@ -40,12 +43,29 @@ type ProjectViewMode = 'board' | 'overview' | 'c4';
 type BoardError = { requestId: string | null; message: string };
 
 const VIEW_LABELS: Record<ProjectViewMode, string> = { board: 'Board', overview: 'Overview', c4: 'C4' };
-const PERMISSION_LABELS: Record<PermissionChoice, string> = { cli: 'Permissions: CLI settings', edits: 'Permissions: accept edits', all: 'Permissions: skip all' };
+const permissionLabel = (choice: PermissionChoice): string => PERMISSIONS.find((option) => option.value === choice)?.label ?? choice;
 // Until a terminal has been fitted, a new session starts at about the size of a board session on a laptop screen.
 const START_SIZE = { cols: 120, rows: 32 };
 const NOTICE_MS = 10_000;
 const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
 const NO_LIMITS: LimitWindow[] = [];
+const NO_NOTES: PlanNote[] = [];
+const CHECKING: BackgroundAiStatus = { state: 'checking' };
+// The answers the scheme pane waits on are looked up by request id; older ones are dropped past this many.
+const MAX_RESULTS = 100;
+
+const sameMemory = (a: SchemeMemory | undefined, b: SchemeMemory): boolean =>
+  a !== undefined && a.open === b.open && a.tab === b.tab && a.plan === b.plan && a.review === b.review;
+
+function withResult(results: ReadonlyMap<string, SchemeResult>, requestId: string, result: SchemeResult): ReadonlyMap<string, SchemeResult> {
+  const next = new Map(results);
+  next.set(requestId, result);
+  for (const key of next.keys()) {
+    if (next.size <= MAX_RESULTS) break;
+    next.delete(key);
+  }
+  return next;
+}
 
 const sameLimits = (a: LimitWindow[], b: LimitWindow[]): boolean => a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 
@@ -91,6 +111,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const [newIn, setNewIn] = useState<string | null>(null);
   const [error, setError] = useState<BoardError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The scheme pane's state that outlives an open card: answers by request id, note drafts per plan revision, and each card's pane.
+  const [results, setResults] = useState<ReadonlyMap<string, SchemeResult>>(() => new Map());
+  const [drafts, setDrafts] = useState<Record<string, PlanNote[]>>({});
+  const [schemes, setSchemes] = useState<Record<string, SchemeMemory>>({});
+  const [schemeRequest, setSchemeRequest] = useState(0);
   const link = useRef<Connection | null>(null);
   const sendRef = useRef<(message: ClientMessage) => boolean>(() => false);
   const hub = useMemo(() => new TerminalHub((message) => sendRef.current(message), setTabs), []);
@@ -139,6 +164,12 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           break;
         case 'board.error':
           showError({ requestId: message.requestId, message: message.message });
+          break;
+        case 'board.control.result':
+          setResults((previous) => withResult(previous, message.requestId, { error: message.error }));
+          break;
+        case 'board.review.result':
+          setResults((previous) => withResult(previous, message.requestId, message.diff ? { error: message.error, diff: message.diff } : { error: message.error }));
           break;
         case 'error':
           setNotice(message.message);
@@ -353,7 +384,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     if (!active || !openCard || settingsOpen || newIn !== null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if ((event.target as HTMLElement | null)?.closest?.('.xterm, [role="dialog"], [role="menu"]')) return;
+      if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, [role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       back();
     };
@@ -371,6 +402,20 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // Cmd+\ opens or closes the open session's scheme pane, from the terminal too; the code keeps it on any keyboard layout.
+  const schemeShown = useRef(false);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.key !== '\\' && event.code !== 'Backslash') || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      if (!(isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
+      if (!live.current.active || !schemeShown.current || live.current.settingsOpen || live.current.dialogOpen) return;
+      if ((event.target as HTMLElement | null)?.closest?.('[role="dialog"], [role="menu"]')) return;
+      event.preventDefault();
+      setSchemeRequest((count) => count + 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Views.
   const c4 = snapshot?.c4 && snapshot.c4.containers.length > 0 ? snapshot.c4 : null;
@@ -379,6 +424,9 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const branch = gitStatus?.repo ? (gitStatus.branch ?? (gitStatus.sha ? gitStatus.sha.slice(0, 7) : null)) : null;
   const name = snapshot?.projectName ?? project.name;
   const sessionShown = openCard !== null && shownView === 'board';
+  schemeShown.current = sessionShown && showsToggle(openCard, snapshot);
+  const plan = openCard?.control.plan ?? null;
+  const draftKey = openCard && plan ? `${openCard.id}:${plan.id}:${plan.revision}` : null;
   const tabbed = views.length > 1;
   const tabId = (entry: ProjectViewMode) => `${ids}-tab-${entry}`;
   const paneId = (entry: ProjectViewMode) => `${ids}-pane-${entry}`;
@@ -457,10 +505,28 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 visible={active}
                 send={sendBoard}
                 onBack={back}
-                permissionLabel={PERMISSION_LABELS[openCard.permission]}
+                permissionLabel={permissionLabel(openCard.permission)}
                 tab={tabs.find((entry) => entry.id === openCard.id) ?? null}
                 error={error}
                 models={models}
+                snapshot={snapshot}
+                sendAny={send}
+                projectName={name}
+                root={project.root}
+                results={results}
+                drafts={draftKey ? (drafts[draftKey] ?? NO_NOTES) : NO_NOTES}
+                onDrafts={(notes) => {
+                  if (draftKey) setDrafts((previous) => ({ ...previous, [draftKey]: notes }));
+                }}
+                backgroundAi={snapshot?.status.backgroundAi ?? CHECKING}
+                onOpenSettings={() => openSettings('background')}
+                onNotice={setNotice}
+                scheme={schemes[openCard.id] ?? freshMemory(openCard.control)}
+                onScheme={(memory) => {
+                  const cardId = openCard.id;
+                  setSchemes((previous) => (sameMemory(previous[cardId], memory) ? previous : { ...previous, [cardId]: memory }));
+                }}
+                schemeRequest={schemeRequest}
               />
             </div>
           )}

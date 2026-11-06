@@ -2,6 +2,7 @@
 //   FAKE_CLAUDE_TUI_TOOL    {"name","input"}: every turn runs this tool between the prompt and the answer.
 //   FAKE_CLAUDE_TUI_SLOW_MS every turn waits this long for Esc before it answers; Esc interrupts it.
 //   FAKE_CLAUDE_TUI_HOOK_SESSION the session id the turn hooks report, as another claude's would.
+//   FAKE_CLAUDE_NO_MCP=1    never connects to coderay, as a claude whose MCP is blocked by a managed setting
 // With --mcp-config it connects to the coderay server at start, as claude does. Typed commands:
 //   /plan <json>    calls propose_plan with the JSON      /review <json>  calls show_review with the JSON
 //   /ask            asks "Allow Bash? (y/n)" (Notification hook, permission_prompt); the turn waits for a typed y or n
@@ -71,7 +72,7 @@ async function fire(event, fields = {}, target) {
 
 const connectCoderay = async () => {
   const server = mcpConfig?.mcpServers?.coderay;
-  if (!server) return null;
+  if (!server || process.env.FAKE_CLAUDE_NO_MCP === '1') return null;
   try {
     const client = new Client({ name: 'fake-claude', version: '0.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers ?? {} } }));

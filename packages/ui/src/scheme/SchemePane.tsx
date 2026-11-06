@@ -1,0 +1,181 @@
+import { useId, type KeyboardEvent } from 'react';
+import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
+import { isMac } from '../project/shortcuts';
+import type { TerminalHub } from '../terminal/terminal-hub';
+import { Splitter } from './Splitter';
+import './scheme.css';
+
+export type SchemeTab = 'plan' | 'review' | 'overview' | 'c4';
+
+export type SchemeResult = { error: string | null; diff?: FileDiff };
+
+export const TAB_LABELS: Record<SchemeTab, string> = { plan: 'Plan', review: 'Review', overview: 'Overview', c4: 'C4' };
+
+/** The pane's size along the split: its width beside the terminal, its height under it. */
+export const PANE_WIDTH = { min: 420, max: 760, share: 0.44 };
+export const PANE_HEIGHT = { min: 200, share: 0.45 };
+/** The terminal keeps at least this much beside or above the pane. */
+export const TERMINAL_MIN = { width: 520, height: 200 };
+/** The pane stacks under the terminal when the session body is narrower than a pane and a terminal side by side, or the window is narrow. */
+export const STACK_BELOW = PANE_WIDTH.min + TERMINAL_MIN.width;
+export const STACK_WINDOW_BELOW = 900;
+
+export function availableTabs(control: CardControl, snapshot: MapSnapshot | null): SchemeTab[] {
+  return [
+    ...(control.plan ? ['plan' as const] : []),
+    'review',
+    ...(snapshot?.overview ? ['overview' as const] : []),
+    ...(snapshot?.c4 && snapshot.c4.containers.length > 0 ? ['c4' as const] : []),
+  ];
+}
+
+/** Every agent card has a scheme: Review is always there to ask for. */
+export const showsToggle = (card: CardView, _snapshot: MapSnapshot | null): boolean => card.engine !== 'shell';
+
+/** The tab the pane opens on: the last one while it is there, else Plan when the card has a plan, else Review. */
+export const openingTab = (control: CardControl, tabs: SchemeTab[], last: SchemeTab | null): SchemeTab =>
+  last !== null && tabs.includes(last) ? last : control.plan ? 'plan' : 'review';
+
+/** What the board keeps of a card's pane while the card is closed: whether it was open, its last tab, and the plan and review it has shown. */
+export interface SchemeMemory {
+  open: boolean;
+  tab: SchemeTab | null;
+  plan: number | null;
+  review: number | null;
+}
+
+/** A card this window has not shown yet: a plan or review waiting for an answer counts as not shown, so the pane opens on it. */
+export const freshMemory = (control: CardControl): SchemeMemory => ({
+  open: false,
+  tab: null,
+  plan: control.plan && control.plan.status !== 'pending' ? control.plan.proposedAt : null,
+  review: control.review && control.review.status !== 'pending' ? control.review.computedAt : null,
+});
+
+export interface SchemePaneProps {
+  card: CardView;
+  tab: SchemeTab;
+  onTab: (tab: SchemeTab) => void;
+  onClose: () => void;
+  /** The size along the split (a height when stacked). */
+  width: number;
+  onWidth: (px: number) => void;
+  /** The splitter's range; the pane's own limits when absent. */
+  min?: number;
+  max?: number;
+  stacked: boolean;
+  snapshot: MapSnapshot | null;
+  send: (message: ClientMessage) => boolean;
+  results: ReadonlyMap<string, SchemeResult>;
+  drafts: PlanNote[];
+  onDrafts: (notes: PlanNote[]) => void;
+  hub: TerminalHub;
+  backgroundAi: BackgroundAiStatus;
+  onOpenSettings: () => void;
+  /** The review the session view asked for while Review has none: its request id (null when it could not be sent) and how to ask again. */
+  reviewAsk?: ReviewAsk;
+}
+
+export interface ReviewAsk {
+  requestId: string | null;
+  /** The core has not answered it in time. */
+  unanswered: boolean;
+  retry: () => void;
+}
+
+const CloseIcon = () => (
+  <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+);
+
+const GHOSTS = [0, 1, 2, 3, 4, 5];
+
+export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
+
+export function SchemePane({ card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, results, hub, reviewAsk }: SchemePaneProps) {
+  const ids = useId();
+  const tabs = availableTabs(card.control, snapshot);
+  const shown = tabs.includes(tab) ? tab : tabs[0]!;
+  const tabId = (entry: SchemeTab) => `${ids}-tab-${entry}`;
+  const panelId = `${ids}-panel`;
+  const limits = stacked ? { min: min ?? PANE_HEIGHT.min, max: max ?? 600 } : { min: min ?? PANE_WIDTH.min, max: max ?? PANE_WIDTH.max };
+
+  const wantsReview = shown === 'review' && card.control.review === null;
+  const reviewError = reviewAsk === undefined ? null
+    : reviewAsk.requestId === null ? 'Not connected to the CodeRay core.'
+      : (results.get(reviewAsk.requestId)?.error ?? (reviewAsk.unanswered ? 'The CodeRay core did not answer.' : null));
+
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, entry: SchemeTab) => {
+    const at = tabs.indexOf(entry);
+    const last = tabs.length - 1;
+    const index = event.key === 'ArrowRight' ? (at === last ? 0 : at + 1)
+      : event.key === 'ArrowLeft' ? (at === 0 ? last : at - 1)
+        : event.key === 'Home' ? 0
+          : event.key === 'End' ? last
+            : null;
+    if (index === null) return;
+    event.preventDefault();
+    onTab(tabs[index]!);
+    (event.currentTarget.parentElement?.children[index] as HTMLElement | undefined)?.focus();
+  };
+
+  // The first Esc anywhere in the pane hands the keyboard back to the terminal; fields inside stop their own Esc first.
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    hub.focus(card.id);
+  };
+
+  return (
+    <aside className={stacked ? 'scheme is-stacked' : 'scheme'} style={stacked ? { height: width } : { width }} aria-label="Scheme" onKeyDown={onKeyDown}>
+      <Splitter
+        orientation={stacked ? 'horizontal' : 'vertical'}
+        value={width}
+        min={limits.min}
+        max={limits.max}
+        onChange={onWidth}
+        label={stacked ? 'Scheme height' : 'Scheme width'}
+        pane="after"
+      />
+      <div className="scheme-head">
+        <h2 className="scheme-title">{TAB_LABELS[shown]}</h2>
+        <div className="scheme-tabs" role="tablist" aria-label="Scheme view">
+          {tabs.map((entry) => (
+            <button
+              key={entry}
+              id={tabId(entry)}
+              type="button"
+              role="tab"
+              className="scheme-tab"
+              aria-selected={entry === shown}
+              aria-controls={panelId}
+              tabIndex={entry === shown ? 0 : -1}
+              onClick={() => onTab(entry)}
+              onKeyDown={(event) => onTabKey(event, entry)}
+            >
+              {TAB_LABELS[entry]}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="scheme-close" aria-label="Close scheme" title={`Close scheme (${shortcutLabel()})`} onClick={onClose}>
+          <CloseIcon />
+        </button>
+      </div>
+      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className="scheme-body">
+        {wantsReview && (reviewError !== null ? (
+          <div className="scheme-error">
+            <p className="scheme-error-line" role="alert">{reviewError}</p>
+            <button type="button" className="bsess-secondary" onClick={reviewAsk?.retry}>Try again</button>
+          </div>
+        ) : (
+          <div className="scheme-wait" aria-busy="true">
+            <p className="scheme-wait-line">Reading the real diff</p>
+            <div className="scheme-ghosts" aria-hidden="true">
+              {GHOSTS.map((ghost) => <span key={ghost} className="scheme-ghost" />)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </aside>
+  );
+}

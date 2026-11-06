@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { MAX_CARD_TITLE, type BoardClientMessage, type CardView, type ModelInfo } from '@ide/protocol';
+import {
+  MAX_CARD_TITLE, type BackgroundAiStatus, type BoardClientMessage, type CardView, type ClientMessage, type MapSnapshot, type ModelInfo, type PlanNote,
+} from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
+import { storage } from '../layout/dom';
+import {
+  availableTabs, openingTab, PANE_HEIGHT, PANE_WIDTH, SchemePane, shortcutLabel, showsToggle, STACK_BELOW, STACK_WINDOW_BELOW, TERMINAL_MIN,
+  type SchemeMemory, type SchemeResult, type SchemeTab,
+} from '../scheme/SchemePane';
 import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { NameInput, type Via } from './ColumnHeader';
 import { ConfirmDialog } from './ConfirmDialog';
-import { deleteQuestion, ENGINE_NAMES, isLive, statusChip } from './board-model';
+import { deleteQuestion, ENGINE_NAMES, isLive, statusChip, type ChipTone } from './board-model';
 import './board.css';
 
 export interface SessionViewProps {
@@ -14,7 +21,7 @@ export interface SessionViewProps {
   visible: boolean;
   send: (message: BoardClientMessage) => void;
   onBack: () => void;
-  /** How the session's permissions are set, such as "Permissions: CLI settings". */
+  /** How the session's permissions are set, in the Settings wording ("Use the CLI's own settings"); shown for agent cards. */
   permissionLabel: string;
   /** The hub's tab for the card's terminal (its id is the card id); a new tab, as after a resume or a reconnect, is attached again. */
   tab?: TerminalTab | null;
@@ -22,6 +29,27 @@ export interface SessionViewProps {
   error?: { requestId: string | null; message: string } | null;
   /** The model catalog, so the header names the model; without it the model shows as its id. */
   models?: ModelInfo[];
+  /** The project's code map: the scheme pane's Overview and C4 tabs come from it. */
+  snapshot?: MapSnapshot | null;
+  /** Sends any message, such as the scheme pane's review requests and the keys Connect types. */
+  sendAny?: (message: ClientMessage) => boolean;
+  projectName?: string;
+  /** The project root: the pane's size is kept per project. */
+  root?: string;
+  /** The answers to the pane's requests, by request id. */
+  results?: ReadonlyMap<string, SchemeResult>;
+  /** The notes drafted on the card's current plan, kept by the board while the card is closed. */
+  drafts?: PlanNote[];
+  onDrafts?: (notes: PlanNote[]) => void;
+  backgroundAi?: BackgroundAiStatus;
+  onOpenSettings?: () => void;
+  /** Shows a line in the board's toast. */
+  onNotice?: (text: string) => void;
+  /** What the board kept of this card's pane; without it nothing on the card counts as new when it opens. */
+  scheme?: SchemeMemory;
+  onScheme?: (memory: SchemeMemory) => void;
+  /** Bumped by the board's Cmd+\: each change opens or closes the pane. */
+  schemeRequest?: number;
 }
 
 // About one cell of the hub's xterm (12.5px mono, 1.25 line height): the size a resumed session starts at, until its first fit.
@@ -29,8 +57,44 @@ const CELL_WIDTH = 7.6;
 const CELL_HEIGHT = 16;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
+const REVIEW_WAIT_MS = 15_000;
 
 type Relaunch = 'board.session.resume' | 'board.session.restart';
+
+const NO_RESULTS: ReadonlyMap<string, SchemeResult> = new Map();
+const NO_DRAFTS: PlanNote[] = [];
+const CHECKING: BackgroundAiStatus = { state: 'checking' };
+const noop = () => undefined;
+const notSent = () => false;
+const NOT_CONNECTED = 'CodeRay tools are not connected to this agent. Plans will not show.';
+
+const clamp = (value: number, min: number, max: number): number => Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
+
+function readSize(key: string): number | null {
+  try {
+    const value = Number(storage()?.getItem(key) ?? '');
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSize(key: string, px: number): void {
+  try {
+    storage()?.setItem(key, String(px));
+  } catch {
+    // A store the browser blocks keeps the size for this view only.
+  }
+}
+
+/** The header pill: a plan or review waiting for an answer names itself while the session runs. */
+function headerChip(card: CardView): { text: string; tone: ChipTone } {
+  const plan = card.control.plan?.status === 'pending' ? card.control.plan : null;
+  const review = card.control.review?.status === 'pending' ? card.control.review : null;
+  if (isLive(card) && plan && (!review || plan.proposedAt >= review.computedAt)) return { text: 'Needs you · plan ready', tone: 'needs-you' };
+  if (isLive(card) && review) return { text: 'Needs you · review', tone: 'needs-you' };
+  return statusChip(card);
+}
 
 function sizeOf(host: HTMLElement | null): { cols: number; rows: number } {
   const width = host?.clientWidth ?? 0;
@@ -54,13 +118,24 @@ const ChevronIcon = () => (
   <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5" /></svg>
 );
 
+const PaneIcon = () => (
+  <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M9.5 3v10" /></svg>
+);
+
+const WarnIcon = () => (
+  <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 5v3.5M8 11h.01" /></svg>
+);
+
 const BranchIcon = () => (
   <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true">
     <circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4" />
   </svg>
 );
 
-export function SessionView({ card, hub, visible, send, onBack, permissionLabel, tab, error, models }: SessionViewProps) {
+export function SessionView({
+  card, hub, visible, send, onBack, permissionLabel, tab, error, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, backgroundAi,
+  onOpenSettings, onNotice, scheme, onScheme, schemeRequest,
+}: SessionViewProps) {
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLButtonElement>(null);
   const titleButton = useRef<HTMLButtonElement>(null);
@@ -80,6 +155,145 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
   // focus once its new terminal is attached and the card runs, whichever comes first.
   const attaches = useRef(0);
   const focusAfter = useRef<number | null>(null);
+
+  // The scheme pane: open or not, its last tab, and the plan and review it has already shown.
+  const { control } = card;
+  const agent = showsToggle(card, snapshot);
+  const tabs = availableTabs(control, snapshot);
+  const [open, setOpen] = useState(scheme?.open ?? false);
+  const [lastTab, setLastTab] = useState<SchemeTab | null>(scheme?.tab ?? null);
+  const shownTab = openingTab(control, tabs, lastTab);
+  const planAt = control.plan?.proposedAt ?? null;
+  const reviewAt = control.review?.computedAt ?? null;
+  const seen = useRef(scheme ? { plan: scheme.plan, review: scheme.review } : { plan: planAt, review: reviewAt });
+  const [announced, setAnnounced] = useState({ text: '', count: 0 });
+  // The pane takes the focus only when the owner opened it from the keyboard.
+  const focusPane = useRef(false);
+
+  // The body's size decides the split: side by side, or the pane under the terminal.
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const [bodySize, setBodySize] = useState<{ width: number; height: number } | null>(null);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const stacked = (bodySize !== null && bodySize.width < STACK_BELOW) || windowWidth < STACK_WINDOW_BELOW;
+  const sizeKey = (axis: 'width' | 'height') => `coderay.scheme.${axis}.${root ?? projectName ?? ''}`;
+  const [paneWidth, setPaneWidth] = useState(() => readSize(sizeKey('width')));
+  const [paneHeight, setPaneHeight] = useState(() => readSize(sizeKey('height')));
+  const limits = stacked
+    ? { min: PANE_HEIGHT.min, max: Math.max(PANE_HEIGHT.min, (bodySize?.height ?? 800) - TERMINAL_MIN.height) }
+    : { min: PANE_WIDTH.min, max: Math.max(PANE_WIDTH.min, Math.min(PANE_WIDTH.max, (bodySize?.width ?? 1280) - TERMINAL_MIN.width)) };
+  const preferred = stacked ? (paneHeight ?? (bodySize?.height ?? 720) * PANE_HEIGHT.share) : (paneWidth ?? (bodySize?.width ?? 1280) * PANE_WIDTH.share);
+  const paneSize = clamp(preferred, limits.min, limits.max);
+  const resizePane = (px: number) => {
+    if (stacked) setPaneHeight(px);
+    else setPaneWidth(px);
+    writeSize(sizeKey(stacked ? 'height' : 'width'), px);
+  };
+
+  useEffect(() => {
+    if (!body) return;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[entries.length - 1]?.contentRect;
+      if (!box) return;
+      setBodySize((previous) => (previous?.width === box.width && previous.height === box.height ? previous : { width: box.width, height: box.height }));
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [body]);
+
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // A plan or review that arrives opens the pane on it and says so, without taking the focus; what the owner closed stays closed until the next one.
+  useEffect(() => {
+    const newPlan = planAt !== null && planAt !== seen.current.plan;
+    const newReview = reviewAt !== null && reviewAt !== seen.current.review;
+    seen.current = { plan: planAt, review: reviewAt };
+    if (!agent || (!newPlan && !newReview)) return;
+    const review = newReview && (!newPlan || reviewAt >= planAt);
+    setLastTab(review ? 'review' : 'plan');
+    setOpen(true);
+    setAnnounced((previous) => ({ text: review ? 'Review ready' : 'Plan ready', count: previous.count + 1 }));
+  }, [planAt, reviewAt, agent]);
+
+  const reportScheme = useRef(onScheme);
+  reportScheme.current = onScheme;
+  useEffect(() => {
+    reportScheme.current?.({ open, tab: lastTab, plan: planAt, review: reviewAt });
+  }, [open, lastTab, planAt, reviewAt]);
+
+  const focusWork = () => {
+    if (live.current.stopped) action.current?.focus();
+    else hub.focus(id);
+  };
+  const closePane = () => {
+    setOpen(false);
+    focusWork();
+  };
+  const togglePane = (fromKeyboard: boolean) => {
+    if (open) {
+      closePane();
+      return;
+    }
+    focusPane.current = fromKeyboard;
+    setOpen(true);
+  };
+  const toggleRef = useRef(togglePane);
+  toggleRef.current = togglePane;
+  const lastRequest = useRef(schemeRequest);
+  useEffect(() => {
+    if (schemeRequest === lastRequest.current) return;
+    lastRequest.current = schemeRequest;
+    if (agent) toggleRef.current(true);
+  }, [schemeRequest, agent]);
+
+  useEffect(() => {
+    if (!open || !focusPane.current || !body) return;
+    focusPane.current = false;
+    const frame = window.requestAnimationFrame(() => body.querySelector<HTMLElement>('.scheme [role="tab"][aria-selected="true"]')?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, body]);
+
+  // Review is always offered: shown without a review, the pane asks the core for one each time it is shown that way.
+  const wantsReview = open && agent && shownTab === 'review' && control.review === null;
+  const [reviewRequest, setReviewRequest] = useState<string | null>(null);
+  const askedReview = useRef(false);
+  const askReview = () => {
+    const requestId = crypto.randomUUID();
+    setReviewRequest((sendAny ?? notSent)({ type: 'board.review.refresh', requestId, cardId: id }) ? requestId : null);
+  };
+  const askReviewRef = useRef(askReview);
+  askReviewRef.current = askReview;
+  // A question the core never answers ends the wait with an error, so the pane is never left loading for good.
+  const [unanswered, setUnanswered] = useState<string | null>(null);
+  const answered = reviewRequest !== null && (results ?? NO_RESULTS).has(reviewRequest);
+  useEffect(() => {
+    if (reviewRequest === null || answered) return;
+    const timer = setTimeout(() => setUnanswered(reviewRequest), REVIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [reviewRequest, answered]);
+  useEffect(() => {
+    if (!wantsReview) {
+      askedReview.current = false;
+      return;
+    }
+    // StrictMode runs the effect twice on mount: one question is enough.
+    if (askedReview.current) return;
+    askedReview.current = true;
+    askReviewRef.current();
+  }, [wantsReview]);
+
+  // Connect asks the CLI to show its MCP servers: claude takes /mcp at its prompt (the owner presses Enter); the others are set up in their own config.
+  const connect = () => {
+    if (card.engine === 'claude') {
+      (sendAny ?? notSent)({ type: 'terminal.input', id, data: '/mcp' });
+      hub.focus(id);
+    } else {
+      onNotice?.(`Check the MCP settings in ${ENGINE_NAMES[card.engine]}`);
+    }
+  };
 
   useEffect(() => {
     const host = element.current;
@@ -187,9 +401,10 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
     );
   };
 
-  const chip = statusChip(card);
+  const chip = headerChip(card);
   const branch = card.workdir?.branch ?? null;
   const engine = ENGINE_NAMES[card.engine];
+  const keys = shortcutLabel();
 
   return (
     <div className="bsess">
@@ -199,6 +414,12 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
           Board
         </button>
         <span className="bsess-slash" aria-hidden="true">/</span>
+        {projectName && (
+          <>
+            <span className="bsess-project" title={root}>{projectName}</span>
+            <span className="bsess-slash" aria-hidden="true">/</span>
+          </>
+        )}
         {renaming ? (
           <NameInput initial={card.title} label="Session title" maxLength={MAX_CARD_TITLE} className="bsess-input" onSave={renamed} onCancel={(via) => renamed(null, via)} />
         ) : (
@@ -226,40 +447,91 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
           <span className={`bdot ${chip.tone}`} aria-hidden="true" />
           {chip.text}
         </span>
-        <div className="bsess-meta">
-          <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
-          <span>{permissionLabel}</span>
-          {branch && (
-            <span className="bsess-branch" title={branch}>
-              <BranchIcon />
-              <span className="bmono">{branch}</span>
+        <div className="bsess-right">
+          <div className="bsess-meta">
+            <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
+            {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
+            <span className="bsess-branch" title={branch ?? undefined}>
+              {branch && (
+                <>
+                  <BranchIcon />
+                  <span className="bmono">{branch}</span>
+                </>
+              )}
             </span>
+          </div>
+          {agent && (
+            <button
+              type="button"
+              className="bsess-toggle"
+              aria-pressed={open}
+              aria-keyshortcuts={keys.startsWith('⌘') ? 'Meta+Backslash' : 'Control+Backslash'}
+              title={`${open ? 'Hide' : 'Show'} the scheme (${keys})`}
+              onClick={(event) => togglePane(event.detail === 0)}
+            >
+              <PaneIcon />
+              Scheme
+            </button>
           )}
         </div>
       </header>
-      <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
-        <div className="bsess-screen">
-          <div key={id} ref={element} className="bsess-host" onMouseDown={() => hub.focus(id)} />
+      {control.mcpConnected === false && !stopped && (
+        <div className="bsess-mcp" role="status">
+          <WarnIcon />
+          <span className="bsess-mcp-text">{NOT_CONNECTED}</span>
+          <button type="button" className="bsess-small" onClick={connect}>Connect</button>
         </div>
-        {stopped && (
-          <div className="bsess-stopped">
-            <div className="bsess-stopped-text">
-              <span className="bsess-stopped-title">{card.status === 'failed' ? 'Failed to start' : 'Stopped'}</span>
-              {failure ? (
-                <span className="bsess-stopped-why is-error" role="alert">{failure}</span>
-              ) : (
-                <span className={card.status === 'failed' ? 'bsess-stopped-why is-error' : 'bsess-stopped-why'} title={card.failure ?? undefined}>
-                  {stoppedReason(card, resumable)}
-                </span>
-              )}
-            </div>
-            <div className="bsess-actions">
-              {resumable && card.status === 'failed' && relaunchButton('board.session.restart', 'Start again', false)}
-              {resumable ? relaunchButton('board.session.resume', 'Resume', true) : relaunchButton('board.session.restart', 'Start again', true)}
-            </div>
+      )}
+      <div ref={setBody} className={open && agent && stacked ? 'bsess-body is-stacked' : 'bsess-body'}>
+        <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
+          <div className="bsess-screen">
+            <div key={id} ref={element} className="bsess-host" onMouseDown={() => hub.focus(id)} />
           </div>
+          {stopped && (
+            <div className="bsess-stopped">
+              <div className="bsess-stopped-text">
+                <span className="bsess-stopped-title">{card.status === 'failed' ? 'Failed to start' : 'Stopped'}</span>
+                {failure ? (
+                  <span className="bsess-stopped-why is-error" role="alert">{failure}</span>
+                ) : (
+                  <span className={card.status === 'failed' ? 'bsess-stopped-why is-error' : 'bsess-stopped-why'} title={card.failure ?? undefined}>
+                    {stoppedReason(card, resumable)}
+                  </span>
+                )}
+              </div>
+              <div className="bsess-actions">
+                {resumable && card.status === 'failed' && relaunchButton('board.session.restart', 'Start again', false)}
+                {resumable ? relaunchButton('board.session.resume', 'Resume', true) : relaunchButton('board.session.restart', 'Start again', true)}
+              </div>
+            </div>
+          )}
+        </section>
+        {open && agent && (
+          <SchemePane
+            card={card}
+            tab={shownTab}
+            onTab={setLastTab}
+            onClose={closePane}
+            width={paneSize}
+            onWidth={resizePane}
+            min={limits.min}
+            max={limits.max}
+            stacked={stacked}
+            snapshot={snapshot}
+            send={sendAny ?? notSent}
+            results={results ?? NO_RESULTS}
+            drafts={drafts ?? NO_DRAFTS}
+            onDrafts={onDrafts ?? noop}
+            hub={hub}
+            backgroundAi={backgroundAi ?? CHECKING}
+            onOpenSettings={onOpenSettings ?? noop}
+            reviewAsk={wantsReview && askedReview.current ? { requestId: reviewRequest, unanswered: unanswered !== null && unanswered === reviewRequest, retry: askReview } : undefined}
+          />
         )}
-      </section>
+      </div>
+      <div className="bsess-live" aria-live="polite">
+        <span key={announced.count}>{announced.text}</span>
+      </div>
       {menu && (
         <CardMenu
           card={card}

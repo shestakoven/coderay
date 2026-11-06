@@ -666,6 +666,7 @@
 
 /* Session view: slim header over the card's terminal */
 .bsess {
+  container: bsess / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -696,7 +697,6 @@
 .bsess-head {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
   min-height: 52px;
@@ -723,6 +723,7 @@
 
 .bsess-title {
   display: flex;
+  flex: 0 10 auto;
   min-width: 0;
   max-width: 48ch;
   margin: 0;
@@ -783,12 +784,25 @@
   box-shadow: none;
 }
 
+/* Only the title gives way; where even a short title leaves no room, the right group moves to a second line as one piece. */
+.bsess-right {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+@container bsess (max-width: 1100px) {
+  .bsess-head { flex-wrap: wrap; }
+  .bsess-title { flex-shrink: 1; }
+}
+
 .bsess-meta {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
-  margin-left: auto;
   font-size: var(--fs-small);
   color: var(--muted);
   white-space: nowrap;
@@ -798,8 +812,89 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-width: 0;
+  min-width: 140px;
   max-width: 28ch;
+}
+
+.bsess-permission {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bsess-project {
+  flex: none;
+  max-width: 24ch;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bsess .bsess-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .bsess-toggle:hover { background: var(--raised); border-color: var(--border-strong); color: var(--fg); }
+.bsess .bsess-toggle:active { background: var(--surface); }
+.bsess .bsess-toggle[aria-pressed='true'] { background: var(--raised); color: var(--fg); }
+
+/* The error line of the card's MCP link: under the header, over both the terminal and the pane. */
+.bsess-mcp {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  margin-top: -1px;
+  padding: 2px var(--space-2) 2px var(--space-4);
+  background: var(--sidebar);
+  border-top: 1px solid var(--missing);
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+}
+
+.bsess-mcp .bico { color: var(--missing); }
+
+.bsess-mcp-text {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bsess .bsess-small {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .bsess-small:hover { background: var(--border-strong); border-color: var(--border-strong); color: var(--fg); }
+.bsess .bsess-small:active { background: var(--surface); }
+
+.bsess-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
 }
 
 .bsess-branch .bmono {
@@ -931,6 +1026,7 @@
   .bdialog { animation-name: bfade-in; }
   .bsess-stopped { animation-name: bfade-in; }
   .bengine-mark::after { transform: none; }
-  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-secondary, .bsess .bsess-title-btn { transition-property: opacity; }
+  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-secondary, .bsess .bsess-title-btn, .bsess .bsess-toggle,
+  .bsess .bsess-small { transition-property: opacity; }
   .bspin { animation: none; border-color: var(--primary-fg); opacity: 0.6; }
 }

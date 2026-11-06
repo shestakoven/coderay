@@ -1,0 +1,184 @@
+/* The session body: the terminal and, at a decision, the scheme pane beside it or under it. */
+.bsess-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bsess-body.is-stacked { flex-direction: column; }
+.bsess-body > .bsess-term { min-width: 0; }
+
+/* Only transform and opacity animate: a width change would resize the PTY on every frame. */
+.scheme {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  animation: scheme-in var(--dur-pane) var(--ease-out);
+}
+
+.scheme.is-stacked {
+  border-top: 1px solid var(--border);
+  border-left: 0;
+  animation-name: scheme-rise;
+}
+
+.scheme-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 12px 12px 10px var(--space-5);
+}
+
+.scheme-title {
+  min-width: 0;
+  margin: 0 auto 0 0;
+  overflow: hidden;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.scheme-tabs {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.bsess .scheme-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 4px;
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .scheme-tab:hover { color: var(--fg); }
+.bsess .scheme-tab[aria-selected='true'] { background: var(--raised); color: var(--fg); }
+.bsess .scheme .scheme-tab:focus-visible { outline-offset: 0; }
+
+.bsess .scheme-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .scheme-close:hover { background: var(--raised); color: var(--fg); }
+.bsess .scheme-close:active { background: var(--surface); }
+
+.scheme-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px var(--space-5) var(--space-5);
+}
+
+/* Loading: grey part outlines and one line, never a spinner alone. */
+.scheme-wait-line {
+  margin: 0 0 var(--space-4);
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.scheme-ghosts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 232px));
+  gap: var(--space-6) var(--space-8);
+}
+
+.scheme-ghost {
+  position: relative;
+  height: 72px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.scheme-ghost::before,
+.scheme-ghost::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.scheme-ghost::before { top: 14px; width: 42%; }
+.scheme-ghost::after { top: 30px; width: 62%; }
+
+.scheme-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.scheme-error-line {
+  min-width: 0;
+  margin: 0 auto 0 0;
+  font-size: var(--fs-small);
+  color: var(--missing-text);
+}
+
+/* The splitter: an 8px grip over the pane's edge, a 2px line when hovered, dragged or focused. */
+.ssplit {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+
+.ssplit.vertical { top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; }
+.ssplit.horizontal { top: -4px; right: 0; left: 0; height: 8px; cursor: row-resize; }
+
+.ssplit::after {
+  content: '';
+  position: absolute;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.ssplit.vertical::after { top: 0; bottom: 0; left: 3px; width: 2px; }
+.ssplit.horizontal::after { top: 3px; right: 0; left: 0; height: 2px; }
+.ssplit:hover::after { background: var(--border-strong); transition-delay: 150ms; }
+.ssplit.is-dragging::after { background: var(--muted); transition-delay: 0s; }
+.bsess .scheme .ssplit:focus-visible { outline: none; }
+.ssplit:focus-visible::after { background: var(--needs-you); transition-delay: 0s; }
+
+/* While dragging, the whole window keeps the resize cursor and the terminal under the pointer gets no hover or selection. */
+.ssplit.is-dragging::before { content: ''; position: fixed; inset: 0; }
+
+@keyframes scheme-in {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scheme-rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scheme-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scheme, .scheme.is-stacked { animation-name: scheme-fade; }
+  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after { transition-property: opacity; }
+}
