@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import type { BoardView, CardEngine, CardRecord, CardStatus, EngineId } from '@ide/protocol';
@@ -30,6 +30,8 @@ class FakePty implements PtyProcess {
   writes: string[] = [];
   kills: string[] = [];
   onKill: (() => void) | undefined;
+  // A process that takes its time: kill() is recorded but it stays alive until exit().
+  holdKill = false;
   private dead = false;
   constructor(
     readonly file: string,
@@ -50,7 +52,10 @@ class FakePty implements PtyProcess {
   kill(signal: NodeJS.Signals) {
     this.kills.push(signal);
     this.onKill?.();
-    this.exit(0);
+    if (!this.holdKill) this.exit(0);
+  }
+  get exited(): boolean {
+    return this.dead;
   }
   exit(code: number) {
     if (this.dead) return;
@@ -132,6 +137,8 @@ function addAccount(h: Harness, engine: EngineId): string {
   h.accounts[engine].add({ id, email: `${engine}@example.test`, createdAt: 1 });
   return id;
 }
+
+const runFiles = (h: Harness): string[] => (existsSync(h.runDir) ? readdirSync(h.runDir).sort() : []);
 
 const links = () => vi.mocked(linkSharedConfig).mock.calls.map(([engine, dir]) => [engine, dir]);
 
@@ -223,6 +230,8 @@ describe('BoardSessions', () => {
 
     await send(h, id, 'prompt', { prompt: 'Fix the login bug' });
     expect(statusOf(h, id)).toBe('working');
+    await send(h, id, 'start');
+    expect(statusOf(h, id)).toBe('working');
     await send(h, id, 'permission');
     expect(statusOf(h, id)).toBe('needs-you');
     await send(h, id, 'tool-done', { cwd: '/work/tree' });
@@ -236,6 +245,8 @@ describe('BoardSessions', () => {
     await send(h, id, 'turn-end');
     expect(statusOf(h, id)).toBe('unread');
     h.sessions.seen(id);
+    expect(statusOf(h, id)).toBe('idle');
+    await send(h, id, 'exit');
     expect(statusOf(h, id)).toBe('idle');
     h.sessions.exited(id);
     expect(statusOf(h, id)).toBe('stopped');
@@ -451,7 +462,7 @@ describe('BoardSessions', () => {
     expect(cardOf(h, third).engineSessionId).toBe('thread-9');
   });
 
-  it('starts a Terminal card without an engine session, account or model', async () => {
+  it('starts a Terminal card without an engine session, account or model, and stops it with SIGHUP', async () => {
     const h = setup();
 
     const id = await h.sessions.start(h.columnId, { engine: 'shell', accountId: addAccount(h, 'claude'), model: 'opus' }, 80, 24);
@@ -459,6 +470,9 @@ describe('BoardSessions', () => {
     expect(cardOf(h, id)).toMatchObject({ engine: 'shell', title: 'Terminal', accountId: null, model: null, engineSessionId: null, status: 'idle' });
     expect(h.ptys[0]).toMatchObject({ file: '/bin/sh', args: ['-l'] });
     expect(links()).toEqual([]);
+
+    await h.sessions.stop(id);
+    expect(h.ptys[0]!.kills).toEqual(['SIGHUP']);
   });
 
   it('waits four seconds of silence by default', async () => {
@@ -484,6 +498,7 @@ describe('BoardSessions', () => {
 
     await send(h, stored, 'prompt', { prompt: 'Late', cwd: '/work/tree' });
     await send(h, exited, 'prompt', { prompt: 'Late' });
+    await send(h, exited, 'start');
     await send(h, 'f'.repeat(16), 'prompt', { prompt: 'Nobody' });
 
     expect(cardOf(h, stored)).toMatchObject({ status: 'stopped', title: 'Older', workdir: null });
@@ -503,5 +518,67 @@ describe('BoardSessions', () => {
     unsubscribe();
     await send(h, id, 'permission');
     expect(heard).toHaveLength(1);
+  });
+
+  it('runs a Resume that follows a Stop only once the process is gone', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    const sessionId = cardOf(h, id).engineSessionId;
+    h.ptys[0]!.holdKill = true;
+
+    const stop = h.sessions.stop(id);
+    const resume = h.sessions.resume(id, 90, 20);
+    await settle();
+    expect(h.ptys).toHaveLength(1);
+
+    h.ptys[0]!.exit(0);
+    await Promise.all([stop, resume]);
+
+    expect(h.ptys).toHaveLength(2);
+    expect(h.ptys[1]!.args.slice(0, 2)).toEqual(['--resume', sessionId]);
+    expect(statusOf(h, id)).toBe('idle');
+    expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+  });
+
+  it('leaves no CLI running when a Resume races a Delete', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    h.ptys[0]!.exit(0);
+    h.sessions.exited(id);
+
+    const [, deleted] = await Promise.allSettled([h.sessions.resume(id, 90, 20), h.sessions.deleteCard(id)]);
+
+    expect(deleted.status).toBe('fulfilled');
+    expect(h.store.read().cards[id]).toBeUndefined();
+    expect(h.terminals.snapshot()).toEqual([]);
+    expect(h.ptys.every((pty) => pty.exited)).toBe(true);
+  });
+
+  it('writes hook files only for claude and codex cards, and removes them on delete and after a failed start', async () => {
+    const h = setup();
+    await startCard(h, 'opencode');
+    await startCard(h, 'shell');
+    expect(runFiles(h)).toEqual([]);
+
+    const claude = await startCard(h, 'claude');
+    const codex = await startCard(h, 'codex');
+    const filesOf = (id: string) => [`board-${id}.hook.json`, `board-${id}.settings.json`];
+    expect(runFiles(h)).toEqual([...filesOf(claude), ...filesOf(codex)].sort());
+
+    await h.sessions.deleteCard(claude);
+    expect(runFiles(h)).toEqual(filesOf(codex));
+
+    const failing = setup({ commands: { claude: COMMANDS.claude, shell: '/bin/sh' } });
+    await expect(startCard(failing, 'codex')).rejects.toThrow('codex is not installed.');
+    expect(runFiles(failing)).toEqual([]);
+  });
+
+  it('refuses to stop, resume or delete a card that does not exist', async () => {
+    const h = setup();
+    const missing = 'f'.repeat(16);
+
+    await expect(h.sessions.stop(missing)).rejects.toThrow(`no such card: ${missing}`);
+    await expect(h.sessions.resume(missing, 80, 24)).rejects.toThrow(`no such card: ${missing}`);
+    await expect(h.sessions.deleteCard(missing)).rejects.toThrow(`no such card: ${missing}`);
   });
 });
