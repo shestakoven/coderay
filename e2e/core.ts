@@ -2,6 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { test } from '@playwright/test';
 
 const REPO = resolve(import.meta.dirname, '..');
 const FAKE_CLAUDE = join(REPO, 'packages/core/test/fake-claude/fake-claude.mjs');
@@ -39,6 +40,14 @@ export interface Launcher {
   userHome: string;
   stop(): Promise<void>;
 }
+
+// The page address of a core: the classic projects open the screen before the session board.
+const pageUrl = (url: string): string => {
+  if (!test.info().project.name.startsWith('classic')) return url;
+  const page = new URL(url);
+  page.searchParams.set('classic', '1');
+  return page.href;
+};
 
 const userHomeOf = (base: string): string => join(base, 'user-home');
 
@@ -177,7 +186,7 @@ export async function startHub(names: string[]): Promise<Hub> {
   );
   const hubPid = hub.child.pid ?? -1;
   return {
-    url: hub.url,
+    url: pageUrl(hub.url),
     root: (name) => join(base, name),
     addProject: (name) => scratchProject(base, name),
     coresOf: (root) => processesMatching(root, [hubPid]),
@@ -220,7 +229,7 @@ export async function startCore(
     },
   );
   return {
-    url: core.url,
+    url: pageUrl(core.url),
     record,
     root,
     home,
@@ -244,7 +253,7 @@ export async function startLauncher(): Promise<Launcher> {
     { PATH: `${bin}:${process.env.PATH ?? ''}`, FAKE_CLAUDE_SCENARIO: stream('text-then-wait') },
   );
   return {
-    url: core.url,
+    url: pageUrl(core.url),
     home,
     userHome: userHomeOf(base),
     stop: async () => {

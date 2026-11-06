@@ -11,11 +11,12 @@ test.afterEach(async () => {
   }
 });
 
-const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Open projects' }).getByRole('tab', { name });
-const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open projects' }).getByRole('tab');
+const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Projects' });
+const tab = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true });
+const tabs = (page: Page) => sidebar(page).locator('.side-project');
 
 async function expectShown(page: Page, name: string): Promise<void> {
-  await expect(tab(page, name)).toHaveAttribute('aria-selected', 'true');
+  await expect(tab(page, name)).toHaveAttribute('aria-current', 'page');
   await expect(page).toHaveTitle(`${name} · CodeRay`);
 }
 
@@ -28,10 +29,10 @@ test('shows a tab per project of the hub and switches by click and by keyboard',
 
   await tab(page, 'alpha').click();
   await expectShown(page, 'alpha');
-  await expect(tab(page, 'beta')).toHaveAttribute('aria-selected', 'false');
+  await expect(tab(page, 'beta')).not.toHaveAttribute('aria-current', 'page');
   await tab(page, 'beta').click();
   await expectShown(page, 'beta');
-  await expect(tab(page, 'alpha')).toHaveAttribute('aria-selected', 'false');
+  await expect(tab(page, 'alpha')).not.toHaveAttribute('aria-current', 'page');
 
   await page.keyboard.press('ControlOrMeta+1');
   await expectShown(page, 'alpha');
@@ -71,7 +72,8 @@ test('closes an idle project with its tab button and ends its core', async ({ pa
   // A starting core counts as working, and closing a working project asks first.
   await expect(tab(page, 'beta')).toHaveClass(/\bs-idle\b/, { timeout: 60_000 });
 
-  await tab(page, 'beta').getByRole('button', { name: 'Close beta' }).click();
+  await tab(page, 'beta').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Close project/ }).click();
 
   await expect(page.getByRole('dialog', { name: 'Close beta' })).toHaveCount(0);
   await expect(tabs(page)).toHaveCount(1);

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { startLauncher, type Launcher } from './core';
 
 let launcher: Launcher | undefined;
@@ -40,6 +40,8 @@ async function chooseFolder(page: Page, path: string): Promise<void> {
   await expect(field).toHaveValue(path);
 }
 
+const projectRow = (page: Page, name: string): Locator => page.getByRole('complementary', { name: 'Projects' }).getByRole('button', { name, exact: true });
+
 async function create(page: Page, parent: string, name: string): Promise<void> {
   await page.getByRole('button', { name: /^Create A new folder/ }).click();
   await chooseFolder(page, parent);
@@ -48,7 +50,7 @@ async function create(page: Page, parent: string, name: string): Promise<void> {
 }
 
 async function closeProject(page: Page, name: string): Promise<void> {
-  await expect(page.getByRole('tab', { name, exact: true })).toBeVisible();
+  await expect(projectRow(page, name)).toBeVisible();
   await page.keyboard.press('ControlOrMeta+KeyP');
   await page.getByRole('option', { name: /Close this project/ }).click();
   await expect(startScreen(page)).toBeVisible({ timeout: 60_000 });
@@ -105,17 +107,17 @@ test('a closed project is listed in Recent, and Recent opens the row that was cl
   await page.goto(launcher.url);
 
   await create(page, dir, alpha);
-  await expect(page.getByRole('tab', { name: alpha, exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(projectRow(page, alpha)).toBeVisible({ timeout: 60_000 });
   await closeProject(page, alpha);
   await expect(recent(page).getByRole('button', { name: new RegExp(alpha) })).toBeVisible();
 
   await create(page, dir, beta);
-  await expect(page.getByRole('tab', { name: beta, exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(projectRow(page, beta)).toBeVisible({ timeout: 60_000 });
   await closeProject(page, beta);
   await expect(recent(page).getByRole('button', { name: new RegExp(beta) })).toBeVisible();
   await expect(recent(page).getByRole('button', { name: new RegExp(alpha) })).toBeVisible();
 
   await recent(page).getByRole('button', { name: new RegExp(alpha) }).click();
-  await expect(page.getByRole('tab', { name: alpha, exact: true })).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByRole('tab', { name: beta, exact: true })).toHaveCount(0);
+  await expect(projectRow(page, alpha)).toBeVisible({ timeout: 60_000 });
+  await expect(projectRow(page, beta)).toHaveCount(0);
 });

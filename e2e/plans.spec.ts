@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { startCore, type Core } from './core';
-import { openPlanTab, sendMessage } from './helpers';
+import { openPlanTab, sendMessage, showComponents } from './helpers';
 
 let core: Core | undefined;
 
@@ -26,6 +26,7 @@ test('a pre-execution prompt: an out-of-plan write waits at its node until Allow
   core = await startCore('gate-out-of-plan');
   await page.goto(core.url);
   await sendMessage(page, 'fix it');
+  await showComponents(page);
   const popover = page.getByTestId('gate-popover');
   await expect(popover).toContainText('Out of plan');
   await expect(popover).toContainText('src/other.ts has the same typo.');

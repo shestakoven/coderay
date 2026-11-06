@@ -65,3 +65,8 @@ export async function chooseModel(page: Page, query: string): Promise<void> {
 export async function openPlanTab(page: Page): Promise<void> {
   await page.getByRole('tab', { name: /^Plan( has a plan)?$/ }).click();
 }
+
+// The classic map opens on Overview, which is empty while the background AI is off; plan nodes live on Components.
+export async function showComponents(page: Page): Promise<void> {
+  await page.getByRole('tablist', { name: 'Map view' }).getByRole('tab', { name: 'Components' }).click();
+}

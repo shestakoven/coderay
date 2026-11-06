@@ -8,11 +8,17 @@ test.afterEach(async () => {
   core = undefined;
 });
 
+// The classic screen says the core is connected; the session board shows its first column.
+const connected = (page: Page): Locator => page.getByText('core connected').or(page.getByRole('group', { name: 'To do', exact: true }));
+
+// The classic map opens on Overview, which is empty while the background AI is off.
+const showComponents = (page: Page): Promise<void> => page.getByRole('tablist', { name: 'Map view' }).getByRole('tab', { name: 'Components' }).click();
+
 async function openApp(page: Page, width = 1400): Promise<void> {
   core = await startCore('text-then-wait');
   await page.setViewportSize({ width, height: 900 });
   await page.goto(core.url);
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
 }
 
 const settingsDialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Settings' });
@@ -70,7 +76,7 @@ const fontScale = (page: Page): Promise<number> =>
 test('opens from the gear and from the shortcut, and closes by Escape, the close button and the backdrop', async ({ page }) => {
   await openApp(page);
   const dialog = settingsDialog(page);
-  const gear = page.getByRole('button', { name: 'Settings (⌘,)' });
+  const gear = page.getByRole('button', { name: /^Settings/ });
 
   await gear.click();
   await expect(dialog).toBeVisible();
@@ -80,8 +86,8 @@ test('opens from the gear and from the shortcut, and closes by Escape, the close
   await expect(dialog).toBeHidden();
   await expect(gear).toBeFocused();
 
-  await page.getByPlaceholder(/Message the agent/).click();
-  await page.keyboard.type('half a thought');
+  await page.getByRole('heading', { name: 'To do' }).dblclick();
+  await page.getByRole('textbox', { name: 'Column name' }).fill('half a thought');
   await page.keyboard.press('Control+,');
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Close settings' }).click();
@@ -98,9 +104,11 @@ test('the category rail follows the arrow keys and the last category survives re
   await openApp(page);
   const dialog = await openSettings(page);
   const tabs = dialog.getByRole('tablist').getByRole('tab');
-  await expect(tabs).toHaveText([/Agent control/, /MCP servers/, /Paths/, /Accounts/, /Background AI/, /Appearance/]);
+  await expect(tabs).toHaveText([/Agent control/, /Sessions/, /MCP servers/, /Paths/, /Accounts/, /Background AI/, /Appearance/]);
 
   await dialog.getByRole('tab', { name: 'Agent control' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(dialog.getByRole('tab', { name: 'Sessions' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(dialog.getByRole('tab', { name: 'MCP servers' })).toBeFocused();
   await expect(dialog.getByRole('tab', { name: 'MCP servers' })).toHaveAttribute('aria-selected', 'true');
@@ -122,7 +130,7 @@ test('the category rail follows the arrow keys and the last category survives re
   await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Paths');
 
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Paths');
   await expect(dialog.getByRole('tab', { name: 'Paths' })).toHaveAttribute('aria-selected', 'true');
@@ -144,11 +152,11 @@ test('search finds settings across categories, counts them per category and clea
   await expect(modeSetting(dialog)).toHaveCount(0);
   await expect(dialog.getByRole('tab', { name: 'Paths' })).toContainText('2');
   await expect(dialog.getByRole('tab', { name: 'Paths' })).not.toHaveClass(/\bdim\b/);
-  for (const name of ['Agent control', 'MCP servers', 'Accounts', 'Background AI', 'Appearance']) await expect(dialog.getByRole('tab', { name })).toHaveClass(/\bdim\b/);
+  for (const name of ['Agent control', 'Sessions', 'MCP servers', 'Accounts', 'Background AI', 'Appearance']) await expect(dialog.getByRole('tab', { name })).toHaveClass(/\bdim\b/);
 
-  // "mode" is also in "model", a word of the background AI's engine block.
+  // "mode" is also in the sessions' permission mode and in "model", a word of the background AI's engine block.
   await search.fill('mode');
-  await expect(dialog.getByText('2 settings match “mode”.')).toBeVisible();
+  await expect(dialog.getByText('3 settings match “mode”.')).toBeVisible();
   await expect(modeSetting(dialog)).toBeVisible();
   await expect(dialog.getByRole('tab', { name: 'Agent control' })).not.toHaveClass(/\bdim\b/);
   await expect(dialog.getByRole('tab', { name: 'Paths' })).toHaveClass(/\bdim\b/);
@@ -219,7 +227,7 @@ test('a control mode edit is listed, saved, read back after a reload and can be 
   await expect(toast(page, 'Settings saved')).toBeHidden({ timeout: 15_000 });
 
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(mode(dialog, 'Block')).toHaveAttribute('aria-checked', 'true');
   await expect(modeSetting(dialog).getByText('Set for this project')).toBeVisible();
@@ -235,7 +243,7 @@ test('a control mode edit is listed, saved, read back after a reload and can be 
   await saveWithButton(page);
 
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(mode(dialog, 'Ask me')).toHaveAttribute('aria-checked', 'true');
   await expect(modeSetting(dialog).getByText('Inherited from all projects')).toBeVisible();
@@ -257,7 +265,7 @@ test('the mode cards work from the keyboard and Ctrl+S saves the choice', async 
   await expect(toast(page, 'Settings saved')).toBeVisible();
   await expect(saveBar(page)).toBeHidden();
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(mode(dialog, 'Block')).toHaveAttribute('aria-checked', 'true');
 });
@@ -281,7 +289,7 @@ test('the all-projects scope points at a project override, Show returns to it, a
   await saveWithButton(page);
 
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(scope(dialog, 'All projects')).toHaveAttribute('aria-checked', 'true');
   await expect(setting(dialog, 'Approve small plans automatically').getByRole('textbox', { name: 'Number of files' })).toHaveValue('5');
@@ -371,14 +379,14 @@ test('the auto-approve switch and stepper keep the number of files in range', as
   await expect(saveBar(page).getByRole('button', { name: /unsaved change/ })).toHaveText(/\b1 unsaved change\b(?!s)/);
   await saveWithButton(page);
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(setting(dialog, 'Approve small plans automatically').getByRole('textbox', { name: 'Number of files' })).toHaveValue('50');
 
   await setting(dialog, 'Approve small plans automatically').getByRole('switch', { name: 'Approve small plans automatically' }).click();
   await saveWithButton(page);
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(setting(dialog, 'Approve small plans automatically').getByRole('switch', { name: 'Approve small plans automatically' })).toHaveAttribute('aria-checked', 'false');
 });
@@ -444,7 +452,7 @@ test('guarded paths accept valid patterns, refuse invalid and duplicate ones, an
 
   await saveWithButton(page);
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   const reopened = await openSettings(page);
   const saved = setting(reopened, 'Guarded paths');
   await expect(chips(saved)).toHaveCount(defaults);
@@ -644,8 +652,9 @@ test('an http MCP server needs an http URL, masks secret headers and can be save
   await expect(row.getByText('Bearer topsecret')).toBeVisible();
 });
 
-test('appearance changes apply to the whole app at once and are restored after a reload', async ({ page }) => {
+test('appearance changes apply to the whole app at once and are restored after a reload @classic', async ({ page }) => {
   await openApp(page);
+  await showComponents(page);
   await expect(page.locator('.tree-row').first()).toBeVisible();
   await expect(page.locator('.react-flow__background')).toBeVisible();
   expect(await htmlAttribute(page, 'data-density')).toBe('comfortable');
@@ -676,7 +685,8 @@ test('appearance changes apply to the whole app at once and are restored after a
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduce');
   await expect(page.locator('html')).toHaveAttribute('data-canvas-dots', 'off');
   expect(await fontScale(page)).toBeCloseTo(14 / 13, 4);
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
+  await showComponents(page);
   await expect(page.locator('.tree-row').first()).toHaveCSS('min-height', '21px');
   await expect(page.locator('.react-flow__background')).toBeHidden();
 
@@ -1026,7 +1036,7 @@ test('the scope choice is remembered after a reload', async ({ page }) => {
   await scope(dialog, 'All projects').click();
   await expect(modeSetting(dialog).getByText('Applies to every project')).toBeVisible();
   await page.reload();
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(connected(page)).toBeVisible();
   await openSettings(page);
   await expect(scope(dialog, 'All projects')).toHaveAttribute('aria-checked', 'true');
   await expect(modeSetting(dialog).getByText('Applies to every project')).toBeVisible();

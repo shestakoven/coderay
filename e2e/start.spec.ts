@@ -66,7 +66,7 @@ test('creates a project and opens it', async ({ page }) => {
   await browseTo(page, parent);
   await expect(page.getByText(`Creates ${join(parent, 'fresh')}`)).toBeVisible();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(page.locator('.project')).toHaveText('fresh', { timeout: 60_000 });
+  await expect(page.locator('.side-project .side-name')).toHaveText('fresh', { timeout: 60_000 });
   expect(existsSync(join(parent, 'fresh', '.git'))).toBe(true);
 });
 
@@ -95,7 +95,7 @@ test('clones a repository and opens it', async ({ page }) => {
   await browseTo(page, parent);
   await expect(page.getByText(`Clones into ${join(parent, 'origin')}`)).toBeVisible();
   await page.getByRole('button', { name: 'Clone', exact: true }).click();
-  await expect(page.locator('.project')).toHaveText('origin', { timeout: 60_000 });
+  await expect(page.locator('.side-project .side-name')).toHaveText('origin', { timeout: 60_000 });
   expect(existsSync(join(parent, 'origin', 'hello.txt'))).toBe(true);
 });
 
@@ -121,8 +121,8 @@ test('opens a recent project', async ({ page }) => {
   await page.goto(launcher.url);
   await expect(page.getByText('1 h ago')).toBeVisible();
   await page.getByRole('button', { name: /recent-one/ }).click();
-  await expect(page.locator('.project')).toHaveText(/./, { timeout: 60_000 });
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(page.locator('.side-project .side-name')).toHaveText(/./, { timeout: 60_000 });
+  await expect(page.getByRole('group', { name: 'To do', exact: true })).toBeVisible();
 });
 
 test('an error from a recent project shows beside the list and collapses the open form', async ({ page }) => {
@@ -156,7 +156,7 @@ test('the folder list and the Create button work again after the Open dialog was
 test('closing the project returns to the start screen', async ({ page }) => {
   core = await startCore('text-then-wait');
   await page.goto(core.url);
-  await expect(page.getByText('core connected')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'To do', exact: true })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+KeyP');
   await page.getByRole('option', { name: /Close this project/ }).click();
   await expect(page.getByRole('heading', { name: 'CodeRay' })).toBeVisible({ timeout: 60_000 });

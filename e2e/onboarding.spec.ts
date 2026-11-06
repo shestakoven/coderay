@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { startCore, type Core } from './core';
 
 let core: Core | undefined;
+
+// With the background AI off the Overview says so, in place of the classic screen's chip.
+async function expectAiOff(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await expect(page.getByRole('heading', { name: 'No overview while the background AI is off' })).toBeVisible();
+}
 
 test.afterEach(async () => {
   await core?.stop();
@@ -41,7 +47,7 @@ test('the first project shows the engines found, keeps the focus inside, fits a 
   await dialog.getByRole('button', { name: 'Continue without AI' }).focus();
   await page.keyboard.press('Enter');
   await expect(dialog).toBeHidden();
-  await expect(page.locator('.chip', { hasText: /^AI off$/ })).toBeVisible();
+  await expectAiOff(page);
   await expect.poll(stored).toEqual({ choice: { mode: 'off' }, onboarded: true });
 
   // Settings can bring the screen back in the same window; Esc skips it, keeps the AI off and gives the focus back.
@@ -59,6 +65,6 @@ test('the first project shows the engines found, keeps the focus inside, fits a 
   await expect.poll(stored).toEqual({ choice: { mode: 'off' }, onboarded: true });
 
   await page.reload();
-  await expect(page.locator('.chip', { hasText: /^AI off$/ })).toBeVisible();
+  await expectAiOff(page);
   await expect(dialog).toBeHidden();
 });
