@@ -790,9 +790,12 @@ describe('BoardSessions', () => {
     expect(statusOf(h, login)).toBe('working');
   });
 
-  it('counts a quick non-zero exit after an ending key as a stop, not a failure', async () => {
+  it('counts a quick non-zero exit after the owner typed something as a stop, not a failure', async () => {
     const h = setup();
-    const keys = { Enter: '\r', Esc: '\x1b', 'Ctrl-C': '\x03', 'Ctrl-D': '\x04', 'a letter': 'y', 'a terminal reply': '\x1b[?1;2c', 'no key': null };
+    const keys = {
+      Enter: '\r', Esc: '\x1b', 'Ctrl-C': '\x03', 'Ctrl-D': '\x04', 'a letter': 'y', 'a digit': '1',
+      'a cursor report': '\x1b[?1;2c', 'a colour report': '\x1b]11;rgb:1e1e/1e1e/1e1e\x07', 'a version report': '\x1bP>|xterm.js(5.5.0)\x1b\\', 'no key': null,
+    };
     const statuses: Record<string, CardStatus> = {};
 
     for (const [name, data] of Object.entries(keys)) {
@@ -802,7 +805,10 @@ describe('BoardSessions', () => {
       statuses[name] = statusOf(h, id);
     }
 
-    expect(statuses).toEqual({ Enter: 'stopped', Esc: 'stopped', 'Ctrl-C': 'stopped', 'Ctrl-D': 'stopped', 'a letter': 'failed', 'a terminal reply': 'failed', 'no key': 'failed' });
+    expect(statuses).toEqual({
+      Enter: 'stopped', Esc: 'stopped', 'Ctrl-C': 'stopped', 'Ctrl-D': 'stopped', 'a letter': 'stopped', 'a digit': 'stopped',
+      'a cursor report': 'failed', 'a colour report': 'failed', 'a version report': 'failed', 'no key': 'failed',
+    });
   });
 
   it('explains a failed launch by its error line, not the hint printed after it', async () => {
@@ -846,5 +852,68 @@ describe('BoardSessions', () => {
     await send(h, id, 'fail');
 
     expect(cardOf(h, id)).toMatchObject({ status: 'working', failure: null });
+  });
+
+  it('goes back to idle when the owner picks a numbered choice on a startup question', async () => {
+    const h = setup();
+    const id = await startCard(h, 'codex');
+    h.sessions.output(id, '1. Run without daemon this time\r\n2. Restart the daemon');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statusOf(h, id)).toBe('needs-you');
+
+    await type(h, id, 'y');
+    expect(statusOf(h, id)).toBe('needs-you');
+    await type(h, id, '1');
+    expect(statusOf(h, id)).toBe('idle');
+
+    await type(h, id, '\r');
+    expect(statusOf(h, id)).toBe('working');
+  });
+
+  it('reads cursor moves as the spaces they draw when it looks for a startup question', async () => {
+    const h = setup();
+    const drawn = await startCard(h, 'codex');
+    const glued = await startCard(h, 'codex');
+
+    h.sessions.output(drawn, '\x1b[3;3HSign\x1b[3;8Hin');
+    h.sessions.output(glued, 'src/auth/LoginService.ts');
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect([statusOf(h, drawn), statusOf(h, glued)]).toEqual(['needs-you', 'idle']);
+  });
+
+  it('resumes a failed card', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    const sessionId = cardOf(h, id).engineSessionId;
+    h.sessions.output(id, "error: unknown option '--model'\r\n");
+    h.ptys[0]!.exit(2);
+    h.sessions.exited(id, 2);
+    expect(statusOf(h, id)).toBe('failed');
+
+    await h.sessions.resume(id, 90, 20);
+
+    expect(h.ptys).toHaveLength(2);
+    expect(h.ptys[1]!.args.slice(0, 2)).toEqual(['--resume', sessionId]);
+    expect(cardOf(h, id)).toMatchObject({ status: 'idle', failure: null, engineSessionId: sessionId });
+    expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+  });
+
+  it('keeps the conversation of a card whose restart cannot launch', async () => {
+    const commands: CardCommands = { ...COMMANDS };
+    const h = setup({ commands });
+    const id = await startCard(h, 'codex');
+    await send(h, id, 'turn-end', { sessionId: 'thread-1' });
+    await h.sessions.stop(id);
+    delete commands.codex;
+
+    await expect(h.sessions.restart(id, 90, 20)).rejects.toThrow('codex is not installed.');
+
+    expect(h.ptys).toHaveLength(1);
+    expect(h.store.read().cards[id]!.engineSessionId).toBe('thread-1');
+    expect(cardOf(h, id)).toMatchObject({ status: 'stopped', engineSessionId: 'thread-1', resumable: true });
+    commands.codex = COMMANDS.codex;
+    await h.sessions.resume(id, 90, 20);
+    expect(h.ptys[1]!.args.slice(0, 2)).toEqual(['resume', 'thread-1']);
   });
 });

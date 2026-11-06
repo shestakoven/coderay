@@ -19,22 +19,29 @@ describe('asksAtStartup', () => {
     expect(asksAtStartup('claude', 'Connect a provider')).toBe(false);
   });
 
-  it('matches a screen drawn without spaces, and the phrases the CLIs really show', () => {
-    expect(asksAtStartup('codex', 'Signin')).toBe(true);
-    expect(asksAtStartup('codex', 'Runwithoutdaemonthistime')).toBe(true);
-    expect(asksAtStartup('claude', 'Quicksafetycheck:Isthisaprojectyoucreatedoronetrust?Yes,Itrustthisfolder')).toBe(true);
-    expect(asksAtStartup('claude', 'Yes, I accept')).toBe(true);
-    expect(asksAtStartup('claude', 'Notloggedin·Run/login')).toBe(true);
-    expect(asksAtStartup('opencode', 'Connectaprovider')).toBe(true);
+  it('matches the phrases with their spaces, which cursor moves draw', () => {
+    const drawn = (data: string): string => {
+      const tail = new ScreenTail();
+      tail.push(data);
+      return tail.text;
+    };
 
-    expect(asksAtStartup('claude', 'Itrust')).toBe(false);
+    expect(asksAtStartup('codex', drawn('\x1b[3;3HSign\x1b[3;8Hin'))).toBe(true);
+    expect(asksAtStartup('claude', drawn('Not\x1b[5Glogged\x1b[12Gin'))).toBe(true);
+    expect(asksAtStartup('opencode', drawn('Connect\x1b[1Ca\x1b[1Cprovider'))).toBe(true);
+    expect(asksAtStartup('claude', 'Yes, I accept')).toBe(true);
+    expect(asksAtStartup('codex', '1. Run without daemon this time')).toBe(true);
+
+    expect(asksAtStartup('codex', 'Signin')).toBe(false);
+    expect(asksAtStartup('codex', 'LoginService')).toBe(false);
+    expect(drawn('\x1b[1mSign\x1b[0min')).toBe('Signin');
   });
 });
 
 describe('stripAnsi', () => {
   it('removes CSI, OSC and single-character escape sequences', () => {
     expect(stripAnsi('\x1b[1;32mgreen\x1b[0m')).toBe('green');
-    expect(stripAnsi('plain \x1b[2K\x1b[1Gtext')).toBe('plain text');
+    expect(stripAnsi('plain \x1b[2K\x1b[0mtext')).toBe('plain text');
     expect(stripAnsi('\x1b]0;claude\x07Do you trust')).toBe('Do you trust');
     expect(stripAnsi('\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\')).toBe('link');
     expect(stripAnsi('\x1b7saved\x1b8 and \x1b=keypad')).toBe('saved and keypad');
@@ -50,6 +57,6 @@ describe('ScreenTail', () => {
     tail.push('Sign\x1b[3;');
     tail.push('8Hin');
 
-    expect(tail.text).toBe('Signin');
+    expect(tail.text).toBe('Sign in');
   });
 });
