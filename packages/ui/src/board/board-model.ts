@@ -1,4 +1,7 @@
-import type { BoardView, CardView } from '@ide/protocol';
+import type { BoardView, CardEngine, CardView } from '@ide/protocol';
+
+/** Engine names as their CLIs spell them, on cards and in the session header. */
+export const ENGINE_NAMES: Record<CardEngine, string> = { claude: 'claude', codex: 'codex', opencode: 'opencode', shell: 'Terminal' };
 
 export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 

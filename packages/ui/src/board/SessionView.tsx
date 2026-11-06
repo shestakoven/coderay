@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BoardClientMessage, CardView, ModelInfo } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
-import type { TerminalHub } from '../terminal/terminal-hub';
-import { statusChip } from './board-model';
-import { ENGINE_NAMES } from './NewSessionDialog';
+import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
+import { ENGINE_NAMES, statusChip } from './board-model';
 import './board.css';
 
 export interface SessionViewProps {
@@ -14,8 +13,12 @@ export interface SessionViewProps {
   onBack: () => void;
   /** How the session's permissions are set, such as "Permissions: CLI settings". */
   permissionLabel: string;
-  /** Starts a new session in the card's column, for a stopped card that cannot be resumed. */
+  /** The hub's tab for the card's terminal (its id is the card id); a new tab, as after a resume or a reconnect, is attached again. */
+  tab?: TerminalTab | null;
+  /** Starts a new session in the card's column, for a stopped card that cannot be resumed; without it the button is disabled. */
   onStartAgain?: () => void;
+  /** The latest board.error; the one answering this view's resume ends its wait and shows in the stopped bar. */
+  error?: { requestId: string | null; message: string } | null;
   /** The model catalog, so the header names the model; without it the model shows as its id. */
   models?: ModelInfo[];
 }
@@ -33,10 +36,11 @@ function sizeOf(host: HTMLElement | null): { cols: number; rows: number } {
   return { cols: Math.max(20, Math.floor(width / CELL_WIDTH)), rows: Math.max(5, Math.floor(height / CELL_HEIGHT)) };
 }
 
-function stoppedReason(card: CardView): string {
+function stoppedReason(card: CardView, canStartAgain: boolean): string {
   if (card.engineSessionId) return 'Resume picks up the conversation where it stopped.';
-  if (card.engine === 'shell') return 'The shell has exited. Start again opens a new terminal in this column.';
-  return 'This session cannot be resumed. Start again opens a new one in this column.';
+  const again = canStartAgain ? ' Start again opens a new one in this column.' : '';
+  if (card.engine === 'shell') return `The shell has exited.${again}`;
+  return `This session cannot be resumed.${again}`;
 }
 
 const BackIcon = () => (
@@ -49,20 +53,21 @@ const BranchIcon = () => (
   </svg>
 );
 
-export function SessionView({ card, hub, visible, send, onBack, permissionLabel, onStartAgain, models }: SessionViewProps) {
+export function SessionView({ card, hub, visible, send, onBack, permissionLabel, tab, onStartAgain, error, models }: SessionViewProps) {
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLButtonElement>(null);
-  const [resuming, setResuming] = useState(false);
+  // The request id of the resume waiting for the core, and why the last one failed.
+  const [resuming, setResuming] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const { id } = card;
   const stopped = card.status === 'stopped';
   const live = useRef({ visible, stopped, send });
   live.current = { visible, stopped, send };
 
-  // The terminal comes back under the card's id after a resume or a reconnect, so every render offers it the host; attach is a no-op once it is there.
   useEffect(() => {
     const host = element.current;
     if (host && hub.attach(id, host) && live.current.visible && !live.current.stopped) hub.focus(id);
-  });
+  }, [id, tab, hub]);
 
   useEffect(() => {
     const host = element.current;
@@ -71,6 +76,11 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
     observer.observe(host);
     return () => observer.disconnect();
   }, [id, hub]);
+
+  // The stopped bar takes rows from the terminal and gives them back on resume.
+  useEffect(() => {
+    hub.fit(id);
+  }, [stopped, id, hub]);
 
   // On open the next step takes focus: the terminal, or the Resume / Start again button of a stopped card. A card that stops while shown keeps
   // the focus where it is, so typing that runs past the exit cannot press the button.
@@ -89,19 +99,28 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
   }, [visible, id, card.status]);
 
   useEffect(() => {
-    setResuming(false);
-  }, [card.status]);
+    setResuming(null);
+    setFailure(null);
+  }, [card.status, id]);
 
   useEffect(() => {
-    if (!resuming) return;
-    const timer = setTimeout(() => setResuming(false), RESUME_WAIT_MS);
+    if (resuming === null || !error || error.requestId !== resuming) return;
+    setResuming(null);
+    setFailure(error.message);
+  }, [error, resuming]);
+
+  useEffect(() => {
+    if (resuming === null) return;
+    const timer = setTimeout(() => setResuming(null), RESUME_WAIT_MS);
     return () => clearTimeout(timer);
   }, [resuming]);
 
   const resume = () => {
-    if (resuming) return;
-    setResuming(true);
-    send({ type: 'board.session.resume', requestId: crypto.randomUUID(), cardId: id, ...sizeOf(element.current) });
+    if (resuming !== null) return;
+    const requestId = crypto.randomUUID();
+    setResuming(requestId);
+    setFailure(null);
+    send({ type: 'board.session.resume', requestId, cardId: id, ...sizeOf(element.current) });
   };
 
   const chip = statusChip(card);
@@ -133,20 +152,33 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
         </div>
       </header>
       <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
-        <div ref={element} className="bsess-host" onMouseDown={() => hub.focus(id)} />
+        <div className="bsess-screen">
+          <div key={id} ref={element} className="bsess-host" onMouseDown={() => hub.focus(id)} />
+        </div>
         {stopped && (
-          <div className="bsess-stopped" role="status">
+          <div className="bsess-stopped">
             <div className="bsess-stopped-text">
               <span className="bsess-stopped-title">Stopped</span>
-              <span className="bsess-stopped-why">{stoppedReason(card)}</span>
+              {failure ? (
+                <span className="bsess-stopped-why is-error" role="alert">{failure}</span>
+              ) : (
+                <span className="bsess-stopped-why">{stoppedReason(card, onStartAgain !== undefined)}</span>
+              )}
             </div>
             {card.engineSessionId ? (
-              <button ref={action} type="button" className={resuming ? 'bsess-primary is-loading' : 'bsess-primary'} aria-busy={resuming} onClick={resume}>
+              <button
+                ref={action}
+                type="button"
+                className={resuming ? 'bsess-primary is-loading' : 'bsess-primary'}
+                aria-label="Resume"
+                aria-busy={resuming !== null}
+                onClick={resume}
+              >
                 <span className="bsess-label">Resume</span>
                 {resuming && <span className="bspin" aria-hidden="true" />}
               </button>
             ) : (
-              <button ref={action} type="button" className="bsess-primary" onClick={() => onStartAgain?.()}>
+              <button ref={action} type="button" className="bsess-primary" disabled={!onStartAgain} onClick={() => onStartAgain?.()}>
                 <span className="bsess-label">Start again</span>
               </button>
             )}

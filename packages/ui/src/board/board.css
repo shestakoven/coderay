@@ -536,7 +536,6 @@
 
 .bfield select:hover:not(:disabled) { border-color: var(--muted); }
 .bfield select:disabled { color: var(--muted); border-color: var(--border); cursor: default; }
-.bdialog .bfield select:focus-visible { outline-offset: 1px; }
 
 .bdialog-foot {
   display: flex;
@@ -582,7 +581,7 @@
 .bdialog .bdbtn:hover:not(:disabled) { background: var(--raised); border-color: var(--border-strong); }
 .bdialog .bdbtn:active:not(:disabled) { background: var(--bg); }
 .bdialog .bdbtn.primary { font-weight: 600; color: var(--primary-fg); background: var(--primary); border-color: transparent; }
-.bdialog .bdbtn.primary:hover:not(:disabled) { background: color-mix(in oklch, var(--primary), white 55%); border-color: transparent; }
+.bdialog .bdbtn.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: transparent; }
 .bdialog .bdbtn.primary:active:not(:disabled) { background: var(--fg-2); }
 .bdialog .bdbtn:disabled { opacity: 1; color: var(--muted); background: none; border-color: var(--border); cursor: default; }
 
@@ -695,11 +694,19 @@
 }
 
 .bsess-term {
-  position: relative;
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   overflow: hidden;
   background: var(--terminal);
+}
+
+/* The terminal's box: it shrinks above the stopped bar, so the bar never covers the last rows. */
+.bsess-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 .bsess-host {
@@ -713,15 +720,14 @@
 .bsess-term.is-stopped .bsess-host { opacity: 0.55; }
 
 .bsess-stopped {
-  position: absolute;
-  right: var(--space-4);
-  bottom: var(--space-4);
-  left: var(--space-4);
   display: flex;
+  flex: none;
+  align-self: center;
   align-items: center;
   gap: var(--space-4);
+  width: calc(100% - 2 * var(--space-4));
   max-width: 680px;
-  margin-inline: auto;
+  margin: var(--space-2) 0 var(--space-4);
   padding: 10px 10px 10px var(--space-4);
   background: var(--raised);
   border-radius: var(--radius-card);
@@ -743,6 +749,8 @@
   color: var(--muted);
 }
 
+.bsess-stopped-why.is-error { color: var(--missing-text); }
+
 .bsess .bsess-primary {
   position: relative;
   display: inline-flex;
@@ -758,8 +766,9 @@
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 
-.bsess .bsess-primary:hover { background: color-mix(in oklch, var(--primary), white 55%); }
-.bsess .bsess-primary:active { background: var(--fg-2); }
+.bsess .bsess-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.bsess .bsess-primary:active:not(:disabled) { background: var(--fg-2); }
+.bsess .bsess-primary:disabled { opacity: 1; color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
 .bsess .bsess-primary.is-loading { cursor: progress; }
 .bsess-primary.is-loading .bsess-label { visibility: hidden; }
 

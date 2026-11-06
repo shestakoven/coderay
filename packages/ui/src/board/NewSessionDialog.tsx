@@ -26,10 +26,11 @@ export interface NewSessionDialogProps {
   onCancel: () => void;
 }
 
-export const ENGINE_NAMES: Record<CardEngine, string> = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', shell: 'Terminal' };
+// The dialog names the products; cards and the session header use the CLI names (ENGINE_NAMES).
+const PRODUCT_NAMES: Record<CardEngine, string> = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', shell: 'Terminal' };
 
 const AGENT_ENGINES: readonly EngineId[] = ['claude', 'codex', 'opencode'];
-const CARD_ENGINES = Object.keys(ENGINE_NAMES);
+const CARD_ENGINES = Object.keys(PRODUCT_NAMES);
 const LAST_PICK_KEY = 'ide.board.lastPick.';
 
 /** The engine and model the project's last new session ran with. */
@@ -79,6 +80,8 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
   const titleId = useId();
   const root = useRef<HTMLDivElement>(null);
   const checkedRadio = useRef<HTMLButtonElement>(null);
+  // Read while the first render runs, before the dialog's own focus moves it.
+  const opener = useRef(document.activeElement as HTMLElement | null);
   const [focusToken, setFocusToken] = useState(0);
 
   const listed: CardEngine[] = [...AGENT_ENGINES.filter((engine) => engines.some((status) => status.engine === engine)), 'shell'];
@@ -104,8 +107,8 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
   }, [focusToken]);
 
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    return () => opener?.focus?.();
+    const back = opener.current;
+    return () => back?.focus?.();
   }, []);
 
   const pick = (next: CardEngine) => {
@@ -128,12 +131,16 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
   };
 
   const onArrow = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
-    if (step === 0) return;
-    event.preventDefault();
     const enabled = listed.filter(ready);
-    const next = enabled[(enabled.indexOf(engine) + step + enabled.length) % enabled.length];
+    const at = enabled.indexOf(engine);
+    const step = (offset: number) => enabled[(at + offset + enabled.length) % enabled.length];
+    const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? step(1)
+      : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? step(-1)
+        : event.key === 'Home' ? enabled[0]
+          : event.key === 'End' ? enabled[enabled.length - 1]
+            : undefined;
     if (next === undefined) return;
+    event.preventDefault();
     pick(next);
     setFocusToken((token) => token + 1);
   };
@@ -186,11 +193,12 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
                   className="bengine"
                   aria-checked={checked}
                   disabled={!ready(id)}
+                  title={hint ?? undefined}
                   tabIndex={checked ? 0 : -1}
                   onClick={() => pick(id)}
                 >
                   <span className="bengine-mark" aria-hidden="true" />
-                  <span className="bengine-name">{ENGINE_NAMES[id]}</span>
+                  <span className="bengine-name">{PRODUCT_NAMES[id]}</span>
                   {hint && <span className="bengine-hint">{hint}</span>}
                 </button>
               );

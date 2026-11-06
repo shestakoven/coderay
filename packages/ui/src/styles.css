@@ -23,6 +23,7 @@
   --muted: oklch(0.670 0.011 68);
   --primary: var(--fg);
   --primary-fg: oklch(0.188 0.005 68);
+  --primary-hover: oklch(0.970 0.004 68);
 
   --needs-you: oklch(0.704 0.143 261);
   --needs-you-text: oklch(0.820 0.083 264);

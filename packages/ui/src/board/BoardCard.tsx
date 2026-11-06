@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { CardView } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
-import { statusChip } from './board-model';
+import { ENGINE_NAMES, statusChip } from './board-model';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
 export interface DragLook {
@@ -37,7 +37,7 @@ export function BoardCard({ card, account, held, drag, wantFocus, hintId, onKeyD
 
   const chip = statusChip(card);
   const branch = card.workdir?.branch ?? null;
-  const meta = [<span key="engine">{card.engine === 'shell' ? 'Terminal' : card.engine}</span>];
+  const meta = [<span key="engine">{ENGINE_NAMES[card.engine]}</span>];
   if (card.model) meta.push(<span key="model">{modelLabel(card.model)}</span>);
   if (account) meta.push(<span key="account" className="bcard-account" title={account}>{account}</span>);
   if (branch) meta.push(<span key="branch" className="bcard-branch" title={branch}><BranchIcon /><span className="bmono">{branch}</span></span>);
