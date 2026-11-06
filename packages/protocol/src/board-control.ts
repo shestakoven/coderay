@@ -1,0 +1,106 @@
+import type { FileDiff } from './history';
+
+export type PlanPartKind = 'read' | 'change' | 'new' | 'missing';
+
+export interface PlanPartView {
+  path: string;
+  role: string;
+  kind: PlanPartKind;
+  closest: string | null;
+  alreadyExists: boolean;
+}
+
+export interface PlanLinkView {
+  from: string;
+  to: string;
+  source: 'code' | 'agent';
+}
+
+export type CardPlanStatus = 'pending' | 'approved' | 'notes' | 'answered' | 'superseded';
+
+export interface CardPlanView {
+  id: string;
+  revision: number;
+  title: string;
+  summary: string;
+  parts: PlanPartView[];
+  links: PlanLinkView[];
+  status: CardPlanStatus;
+  editedBeforeAnswer: string[];
+  worktreeOutside: boolean;
+  indexReady: boolean;
+  gitless: boolean;
+  proposedAt: number;
+  decidedAt: number | null;
+}
+
+export type ReviewFileKind = 'as-planned' | 'off-plan' | 'not-changed' | 'reported-unchanged' | 'unreported' | 'no-plan';
+
+export interface ReviewFileView {
+  path: string;
+  op: '+' | '~' | '-';
+  added: number;
+  removed: number;
+  binary: boolean;
+  tooLarge: boolean;
+  kind: ReviewFileKind;
+  alsoChangedBy: string | null;
+}
+
+export interface CardReviewView {
+  id: string;
+  source: 'agent' | 'owner';
+  summary: string | null;
+  files: ReviewFileView[];
+  links: PlanLinkView[];
+  planId: string | null;
+  status: 'pending' | 'accepted' | 'sent-back' | 'answered' | null;
+  spanFrom: number;
+  computedAt: number;
+  decidedAt: number | null;
+  worktreeOutside: boolean;
+  gitless: boolean;
+}
+
+export interface CardControl {
+  plan: CardPlanView | null;
+  review: CardReviewView | null;
+  filesChanged: number | null;
+  context: { used: number; window: number } | null;
+  /** null = not known yet */
+  mcpConnected: boolean | null;
+}
+
+export interface PlanNote {
+  path: string | null;
+  text: string;
+}
+
+export type PlanAnswerInput = { kind: 'approve'; notes: PlanNote[] } | { kind: 'notes'; notes: PlanNote[] };
+
+export type ReviewAnswerInput = { kind: 'accept' } | { kind: 'send-back'; notes: string[] } | { kind: 'ask-why'; path: string };
+
+export const MAX_PLAN_PARTS = 40;
+export const MAX_PLAN_LINKS = 80;
+export const MAX_PLAN_ROLE = 120;
+export const MAX_PLAN_TITLE = 80;
+export const MAX_PLAN_SUMMARY = 2000;
+export const MAX_REVIEW_FILES = 500;
+export const MAX_DRAWN_PARTS = 40;
+export const MAX_NOTE = 500;
+export const MAX_NOTES = 40;
+export const MAX_TYPED = 8000;
+
+export type BoardControlClientMessage =
+  | { type: 'board.plan.answer'; requestId: string; cardId: string; planId: string; revision: number; answer: PlanAnswerInput }
+  | { type: 'board.review.answer'; requestId: string; cardId: string; reviewId: string; answer: ReviewAnswerInput }
+  | { type: 'board.review.refresh'; requestId: string; cardId: string }
+  | { type: 'board.review.diff'; requestId: string; cardId: string; path: string }
+  | { type: 'board.session.switch-account'; requestId: string; cardId: string; accountId: string | null; cols: number; rows: number };
+
+export type BoardControlServerMessage =
+  /** Answers plan.answer, review.answer and review.refresh. */
+  | { type: 'board.control.result'; requestId: string; error: string | null }
+  | { type: 'board.review.result'; requestId: string; error: string | null; diff?: FileDiff };
+
+export const EMPTY_CONTROL: CardControl = { plan: null, review: null, filesChanged: null, context: null, mcpConnected: null };

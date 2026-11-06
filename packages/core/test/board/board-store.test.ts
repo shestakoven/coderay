@@ -19,7 +19,7 @@ function seed(path: string, ids: string[]): void {
   writeFileSync(path, JSON.stringify({ version: 1, columns, cards: {} }));
 }
 
-const input = (title: string): Omit<CardRecord, 'id' | 'createdAt'> => ({
+const input = (title: string): Omit<CardRecord, 'id' | 'createdAt' | 'workTop'> => ({
   title, titleSource: 'default', engine: 'claude', accountId: null, model: null, permission: 'cli', engineSessionId: null,
 });
 

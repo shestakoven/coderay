@@ -6,6 +6,7 @@ import type { PlanClientMessage, PlanServerMessage } from './plans';
 import type { ProjectClientMessage, ProjectServerMessage } from './project';
 import type { TerminalClientMessage, TerminalServerMessage } from './terminal';
 import type { BoardClientMessage, BoardServerMessage } from './board';
+import type { BoardControlClientMessage, BoardControlServerMessage } from './board-control';
 import type { ChatClientMessage, SessionServerMessage } from './session';
 import type { SettingsClientMessage, SettingsServerMessage } from './settings';
 
@@ -21,6 +22,7 @@ export * from './project';
 export * from './project-name';
 export * from './terminal';
 export * from './board';
+export * from './board-control';
 
 export type Lang = 'typescript' | 'python' | 'c' | 'cpp' | 'csharp' | 'swift';
 
@@ -237,7 +239,8 @@ export type ServerMessage =
   | ProjectServerMessage
   | HubServerMessage
   | TerminalServerMessage
-  | BoardServerMessage;
+  | BoardServerMessage
+  | BoardControlServerMessage;
 
 export type ClientMessage =
   | ChatClientMessage
@@ -249,5 +252,6 @@ export type ClientMessage =
   | HubClientMessage
   | TerminalClientMessage
   | BoardClientMessage
+  | BoardControlClientMessage
   | { type: 'map.regroup' }
   | { type: 'map.overview' };

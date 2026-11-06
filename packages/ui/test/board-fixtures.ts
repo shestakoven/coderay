@@ -1,7 +1,8 @@
+import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BoardView, CardStatus, CardView } from '@ide/protocol';
 
 export const card = (id: string, status: CardStatus, overrides: Partial<CardView> = {}): CardView => ({
-  id, title: `Session ${id}`, titleSource: 'default', engine: 'claude', accountId: null, model: null, permission: 'cli', engineSessionId: null, createdAt: 1, status, workdir: null, failure: null, ...overrides,
+  id, title: `Session ${id}`, titleSource: 'default', engine: 'claude', accountId: null, model: null, permission: 'cli', engineSessionId: null, workTop: null, createdAt: 1, status, workdir: null, failure: null, control: EMPTY_CONTROL, ...overrides,
 });
 
 /** Four columns, every status on a card, one empty column in the middle and one card alone in its column. */

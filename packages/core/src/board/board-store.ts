@@ -18,7 +18,7 @@ interface Options {
   newId?: () => string;
 }
 
-type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId'>>;
+type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId' | 'workTop'>>;
 
 const FILE_VERSION = 1;
 const PRIVATE_FILE_MODE = 0o600;
@@ -32,7 +32,11 @@ function parseBoard(value: unknown): StoredBoard | null {
   const sound = columns.length > 0 && columns.every((c) =>
     isRecord(c) && typeof c.id === 'string' && typeof c.name === 'string' && Array.isArray(c.cardIds) && c.cardIds.every((id) => typeof id === 'string'));
   if (!sound || !Object.values(value.cards).every((c) => isRecord(c) && typeof c.id === 'string' && typeof c.title === 'string')) return null;
-  return { columns: columns as BoardColumn[], cards: value.cards as Record<string, CardRecord> };
+  const cards = Object.fromEntries(Object.entries(value.cards).map(([id, card]) => {
+    const stored = card as CardRecord;
+    return [id, { ...stored, workTop: typeof stored.workTop === 'string' ? stored.workTop : null }];
+  }));
+  return { columns: columns as BoardColumn[], cards };
 }
 
 function columnName(name: string): string {
@@ -125,8 +129,8 @@ export class BoardStore {
     });
   }
 
-  addCard(columnId: string, card: Omit<CardRecord, 'id' | 'createdAt'>): CardRecord {
-    const record: CardRecord = { ...card, title: cardTitle(card.title, card.titleSource), id: this.newId(), createdAt: this.now() };
+  addCard(columnId: string, card: Omit<CardRecord, 'id' | 'createdAt' | 'workTop'>): CardRecord {
+    const record: CardRecord = { ...card, workTop: null, title: cardTitle(card.title, card.titleSource), id: this.newId(), createdAt: this.now() };
     this.change((board) => {
       const column = columnOf(board, columnId);
       if (Object.keys(board.cards).length >= MAX_CARDS) throw new BoardError(`A board has at most ${MAX_CARDS} cards.`);
@@ -142,7 +146,8 @@ export class BoardStore {
       const titleSource = patch.titleSource ?? card.titleSource;
       const title = patch.title === undefined ? card.title : cardTitle(patch.title, titleSource);
       const engineSessionId = patch.engineSessionId === undefined ? card.engineSessionId : patch.engineSessionId;
-      const updated = { ...card, title, titleSource, engineSessionId };
+      const workTop = patch.workTop === undefined ? card.workTop : patch.workTop;
+      const updated = { ...card, title, titleSource, engineSessionId, workTop };
       board.cards[cardId] = updated;
       return updated;
     });

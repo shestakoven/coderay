@@ -1,3 +1,4 @@
+import type { CardControl } from './board-control';
 import type { EngineId } from './engines';
 
 export type CardEngine = EngineId | 'shell';
@@ -17,6 +18,8 @@ export interface CardRecord {
   model: string | null;
   permission: PermissionChoice;
   engineSessionId: string | null;
+  /** The repo top of the normalised workdir; null for a card that has none yet. */
+  workTop: string | null;
   createdAt: number;
 }
 
@@ -27,6 +30,7 @@ export interface CardView extends CardRecord {
   resumable?: boolean;
   /** The line the CLI died with right after its launch; null unless the card is failed. */
   failure: string | null;
+  control: CardControl;
 }
 
 export interface BoardColumn {

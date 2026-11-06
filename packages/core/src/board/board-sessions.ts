@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BoardView, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
 import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
@@ -95,7 +96,7 @@ export class BoardSessions {
     const views = Object.values(cards).map((card): [string, CardView] => {
       const live = this.live.get(card.id);
       return [card.id, {
-        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null,
+        ...card, status: live?.status ?? 'stopped', workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null, control: EMPTY_CONTROL,
       }];
     });
     return { columns, cards: Object.fromEntries(views) };

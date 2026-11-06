@@ -32,7 +32,7 @@ const STARTED_AT = Date.now();
 const COMMANDS = { claude: { command: '/fake/claude', args: [] }, codex: { command: '/fake/codex', args: [] }, shell: '/bin/sh' };
 
 const card = (engine: CardEngine, accountId: string | null): CardRecord => ({
-  id: 'c1', title: 'task', titleSource: 'default', engine, accountId, model: null, permission: 'cli', engineSessionId: null, createdAt: 1,
+  id: 'c1', title: 'task', titleSource: 'default', engine, accountId, model: null, permission: 'cli', engineSessionId: null, workTop: null, createdAt: 1,
 });
 
 // opencode 1.19's `session list --format json`: an array of these.

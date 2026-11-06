@@ -17,7 +17,7 @@ const commands: CardCommands = {
 };
 
 const card = (over: Partial<CardRecord>): CardRecord => ({
-  id: '0123456789abcdef', title: 'Fix login', titleSource: 'default', engine: 'claude', accountId: null, model: null, permission: 'cli', engineSessionId: null, createdAt: 1_000, ...over,
+  id: '0123456789abcdef', title: 'Fix login', titleSource: 'default', engine: 'claude', accountId: null, model: null, permission: 'cli', engineSessionId: null, workTop: null, createdAt: 1_000, ...over,
 });
 
 function launch(over: Partial<CardRecord>, extra: Partial<CardLaunchInput> = {}) {
