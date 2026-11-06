@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -34,25 +34,28 @@ interface Rig {
   sessions: BoardSessions;
   control: BoardControl;
   accounts: AccountStore;
+  opencodeAccounts: AccountStore;
   columnId: string;
   root: string;
   /** What the owner's own homes are for this test: System cards read here. */
-  system: { claude: string; codex: string; data: string };
+  system: { claude: string; codex: string; data: string; cache: string };
 }
 
 async function rig(): Promise<Rig> {
   const root = await makeRepo({ 'src/a.ts': 'export const a = 1;\n' });
   const home = tempDir('ide-ctx-home-');
-  const system = { claude: tempDir('ide-ctx-claude-'), codex: tempDir('ide-ctx-codex-'), data: tempDir('ide-ctx-data-') };
+  const system = { claude: tempDir('ide-ctx-claude-'), codex: tempDir('ide-ctx-codex-'), data: tempDir('ide-ctx-data-'), cache: tempDir('ide-ctx-cache-') };
   vi.stubEnv('CLAUDE_CONFIG_DIR', system.claude);
   vi.stubEnv('CODEX_HOME', system.codex);
   vi.stubEnv('XDG_DATA_HOME', system.data);
+  vi.stubEnv('XDG_CACHE_HOME', system.cache);
   const terminals = { open: vi.fn(), input: vi.fn(), close: vi.fn(async () => {}) } as unknown as TerminalService;
   const board = new BoardStore({ path: join(home, 'board.json') });
   const accounts = new AccountStore({ home, engine: 'claude', logout: async () => {} });
+  const opencodeAccounts = new AccountStore({ home, engine: 'opencode', logout: async () => {} });
   let control!: BoardControl;
   const sessions = new BoardSessions({
-    root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: { claude: accounts }, commands: COMMANDS, runDir: join(home, 'run'),
+    root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: { claude: accounts, opencode: opencodeAccounts }, commands: COMMANDS, runDir: join(home, 'run'),
     hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId: async () => null, branchOf: async () => 'main',
     mcpUrl: () => 'http://127.0.0.1:4321/board-mcp', control: (cardId) => control.control(cardId), pending: (cardId) => control.pending(cardId),
   });
@@ -60,7 +63,7 @@ async function rig(): Promise<Rig> {
     root, store: new CardControlStore({ path: join(home, 'board-control.json') }), sessions, indexed: () => new Set(['src/a.ts']), edges: () => [], indexReady: () => true,
     now: () => 1_000,
   });
-  return { sessions, control, accounts, columnId: board.read().columns[0]!.id, root, system };
+  return { sessions, control, accounts, opencodeAccounts, columnId: board.read().columns[0]!.id, root, system };
 }
 
 async function settle(): Promise<void> {
@@ -95,6 +98,20 @@ const request = (total: number) => ({
 function write(path: string, lines: unknown[], append = false): void {
   mkdirSync(dirname(path), { recursive: true });
   (append ? appendFileSync : writeFileSync)(path, lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+}
+
+function opencodeDb(path: string, session: string, total: number): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec('CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)');
+  db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run('m1', session, 1, 1, JSON.stringify({ role: 'assistant', providerID: 'p1', modelID: 'm1', tokens: { total } }));
+  db.close();
+}
+
+function modelsCache(cacheHome: string, context: number): void {
+  const path = join(cacheHome, 'opencode', 'models.json');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ p1: { models: { m1: { limit: { context } } } } }));
 }
 
 const claudeFile = (r: Rig, id: string, dir = r.system.claude): string => transcriptPath(dir, r.root, sessionOf(r, id));
@@ -178,6 +195,57 @@ describe('context use of a card', () => {
     await send(r, opencode, 'turn-end', { sessionId: 'oc-1' });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect([contextOf(r, signed), contextOf(r, codex), contextOf(r, opencode)]).toEqual([used(30_000), { used: 60_000, window: 258_400 }, used(20_000)]), { timeout: 5000 });
+  });
+  it("takes an opencode card's window from the models cache of its own home: System's or a signed account's", async () => {
+    const r = await rig();
+    const account = randomUUID();
+    r.opencodeAccounts.add({ id: account, email: 'oc@example.test', createdAt: 1 });
+    const home = r.opencodeAccounts.home(account);
+    const signed = await startCard(r, 'opencode', account);
+    const system = await startCard(r, 'opencode');
+    opencodeDb(join(home.env.XDG_DATA_HOME!, 'opencode', 'opencode.db'), 'oc-1', 150_000);
+    modelsCache(home.env.XDG_CACHE_HOME!, 1_000_000);
+    opencodeDb(join(r.system.data, 'opencode', 'opencode.db'), 'oc-2', 150_000);
+    modelsCache(r.system.cache, 500_000);
+
+    await send(r, signed, 'turn-end', { sessionId: 'oc-1' });
+    await send(r, system, 'turn-end', { sessionId: 'oc-2' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect([contextOf(r, signed), contextOf(r, system)]).toEqual([{ used: 150_000, window: 1_000_000 }, { used: 150_000, window: 500_000 }]), { timeout: 5000 });
+  });
+
+  it("finds a codex card's rollout once per session, and again when the file is gone", async () => {
+    const r = await rig();
+    const codex = await startCard(r, 'codex');
+    const count = (total: number) => ({ type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: total }, model_context_window: 258_400 }, rate_limits: null } });
+    const rollout = (day: string, session: string) => join(r.system.codex, 'sessions', '2026', '11', day, `rollout-2026-11-${day}T10-00-00-${session}.jsonl`);
+    const at = (path: string, time: string) => utimesSync(path, new Date(time), new Date(time));
+    const shown = (total: number) => vi.waitFor(() => expect(contextOf(r, codex)).toEqual({ used: total, window: 258_400 }), { timeout: 5000 });
+    const turnEnd = async (session: string) => {
+      await send(r, codex, 'turn-end', { sessionId: session });
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    const first = rollout('06', 'cx-1');
+    const later = rollout('07', 'cx-1');
+    write(first, [count(60_000)]);
+    await turnEnd('cx-1');
+    await shown(60_000);
+
+    // A walk of the sessions tree would now find the newer file; the card keeps reading the one it found.
+    write(first, [count(70_000)], true);
+    write(later, [count(90_000)]);
+    at(first, '2026-11-06T10:00:00Z');
+    at(later, '2026-11-07T10:00:00Z');
+    await turnEnd('cx-1');
+    await shown(70_000);
+
+    rmSync(first);
+    await turnEnd('cx-1');
+    await shown(90_000);
+
+    write(rollout('07', 'cx-2'), [count(33_000)]);
+    await turnEnd('cx-2');
+    await shown(33_000);
   });
 });
 

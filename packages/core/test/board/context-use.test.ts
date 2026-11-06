@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { claudeContext, claudeWindow, codexContext, opencodeContext, rolloutPath, transcriptPath } from '../../src/board/context-use';
@@ -105,8 +105,10 @@ describe('opencode context', () => {
   const user = { role: 'user' };
   const assistant = (tokens: object) => ({ role: 'assistant', modelID: 'nemotron', providerID: 'opencode', tokens });
 
-  it("from the session's last assistant message", () => {
-    const path = opencodeDb(join(tempDir('ctx-opencode-'), 'opencode.db'), [
+  it("from the session's last assistant message", async () => {
+    const dir = tempDir('ctx-opencode-');
+    const none = join(dir, 'models.json');
+    const path = opencodeDb(join(dir, 'opencode.db'), [
       ['s1', 'm1', 1, user],
       ['s1', 'm2', 2, assistant({ total: 10_000, input: 500, output: 100, reasoning: 0, cache: { read: 9_000, write: 400 } })],
       ['s1', 'm3', 3, user],
@@ -117,14 +119,15 @@ describe('opencode context', () => {
       ['s2', 'm6', 6, assistant({ input: 1_000, output: 400, reasoning: 0, cache: { read: 4_000, write: 250 } })],
       ['s3', 'm7', 7, assistant({ total: 190_000, input: 1, output: 1, reasoning: 0, cache: { read: 1, write: 1 } })],
     ]);
-    expect(opencodeContext(path, 's1')).toEqual({ used: 50_000, window: 200_000 });
-    expect(opencodeContext(path, 's2')).toEqual({ used: 5_000, window: 200_000 });
+    expect(await opencodeContext(path, 's1', none)).toEqual({ used: 50_000, window: 200_000 });
+    expect(await opencodeContext(path, 's2', none)).toEqual({ used: 5_000, window: 200_000 });
     // The window of a model with a larger one is not known: not shown rather than over 100%.
-    expect(opencodeContext(path, 's4')).toBeNull();
+    expect(await opencodeContext(path, 's4', none)).toBeNull();
   });
 
-  it('is not waited for when another process holds the db', () => {
-    const path = opencodeDb(join(tempDir('ctx-opencode-'), 'opencode.db'), [['s1', 'm1', 1, assistant({ total: 10_000 })]]);
+  it('is not waited for when another process holds the db', async () => {
+    const dir = tempDir('ctx-opencode-');
+    const path = opencodeDb(join(dir, 'opencode.db'), [['s1', 'm1', 1, assistant({ total: 10_000 })]]);
     const writer = new DatabaseSync(path);
     writer.exec('BEGIN EXCLUSIVE');
     onTestFinished(() => {
@@ -132,8 +135,87 @@ describe('opencode context', () => {
       writer.close();
     });
     const started = performance.now();
-    expect(opencodeContext(path, 's1')).toBeNull();
+    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toBeNull();
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe('opencode window', () => {
+  const reply = (total: number, modelID = 'm1', providerID = 'p1') => ({ role: 'assistant', providerID, modelID, tokens: { total } });
+  const cache = (dir: string, context: number): string => {
+    const path = join(dir, 'cache', 'opencode', 'models.json');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ p1: { models: { m1: { limit: { context, output: 32_000 } }, 'no-limit': {} } } }));
+    return path;
+  };
+  const touch = (path: string, at: string) => utimesSync(path, new Date(at), new Date(at));
+
+  it("is the context limit of the message's model in the models cache, 200k when it names none", async () => {
+    const dir = tempDir('ctx-opencode-');
+    const path = opencodeDb(join(dir, 'opencode.db'), [
+      ['s1', 'a', 1, reply(150_000)],
+      ['s2', 'b', 2, reply(250_000)],
+      ['s3', 'c', 3, reply(50_000, 'other-model')],
+      ['s4', 'd', 4, reply(50_000, 'm1', 'other-provider')],
+      ['s5', 'e', 5, reply(50_000, 'no-limit')],
+    ]);
+    const models = cache(dir, 1_000_000);
+    const garbage = join(dir, 'garbage.json');
+    writeFileSync(garbage, 'not json');
+
+    const pending = opencodeContext(path, 's1', models);
+    expect(pending).toBeInstanceOf(Promise);
+    expect(await pending).toEqual({ used: 150_000, window: 1_000_000 });
+    expect(await opencodeContext(path, 's2', models)).toEqual({ used: 250_000, window: 1_000_000 });
+    const fallback = { used: 50_000, window: 200_000 };
+    expect([
+      await opencodeContext(path, 's3', models), await opencodeContext(path, 's4', models), await opencodeContext(path, 's5', models),
+      await opencodeContext(path, 's3', join(dir, 'missing.json')), await opencodeContext(path, 's3', garbage),
+    ]).toEqual([fallback, fallback, fallback, fallback, fallback]);
+  });
+
+  it('parses the models cache once, and again when its modification time changes', async () => {
+    const dir = tempDir('ctx-opencode-');
+    const path = opencodeDb(join(dir, 'opencode.db'), [['s1', 'a', 1, reply(150_000)]]);
+    const models = cache(dir, 1_000_000);
+    touch(models, '2026-11-06T10:00:00Z');
+    expect(await opencodeContext(path, 's1', models)).toEqual({ used: 150_000, window: 1_000_000 });
+
+    cache(dir, 2_000_000);
+    touch(models, '2026-11-06T10:00:00Z');
+    expect(await opencodeContext(path, 's1', models)).toEqual({ used: 150_000, window: 1_000_000 });
+
+    touch(models, '2026-11-06T10:05:00Z');
+    expect(await opencodeContext(path, 's1', models)).toEqual({ used: 150_000, window: 2_000_000 });
+  });
+
+  it('reads a db that opencode left in WAL mode without creating a file next to it', async () => {
+    const dir = tempDir('ctx-opencode-');
+    const path = join(dir, 'opencode.db');
+    const db = new DatabaseSync(path);
+    db.exec('PRAGMA journal_mode=WAL');
+    db.exec(MESSAGE_TABLE);
+    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run('a', 's1', 1, 1, JSON.stringify(reply(30_000)));
+    db.close();
+    expect(readdirSync(dir)).toEqual(['opencode.db']);
+
+    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 30_000, window: 200_000 });
+    expect(readdirSync(dir)).toEqual(['opencode.db']);
+  });
+
+  it('sees what a running opencode has written but not yet checkpointed', async () => {
+    const dir = tempDir('ctx-opencode-');
+    const path = join(dir, 'opencode.db');
+    const writer = new DatabaseSync(path);
+    onTestFinished(() => writer.close());
+    writer.exec('PRAGMA journal_mode=WAL');
+    writer.exec(MESSAGE_TABLE);
+    const insert = writer.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)');
+    insert.run('a', 's1', 1, 1, JSON.stringify(reply(30_000)));
+    insert.run('b', 's1', 2, 2, JSON.stringify(reply(70_000)));
+    expect([existsSync(`${path}-wal`), existsSync(`${path}-shm`)]).toEqual([true, true]);
+
+    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 70_000, window: 200_000 });
   });
 });
 
@@ -151,7 +233,8 @@ describe('unknown context', () => {
     const garbage = join(dir, 'garbage.db');
     writeFileSync(garbage, 'not a database');
     const noAssistant = opencodeDb(join(dir, 'user-only.db'), [['s1', 'm1', 1, { role: 'user' }]]);
-    expect([opencodeContext(missingDb, 's1'), opencodeContext(garbage, 's1'), opencodeContext(noAssistant, 's1'), opencodeContext(noAssistant, 'nope')]).toEqual([null, null, null, null]);
+    const none = join(dir, 'models.json');
+    expect([await opencodeContext(missingDb, 's1', none), await opencodeContext(garbage, 's1', none), await opencodeContext(noAssistant, 's1', none), await opencodeContext(noAssistant, 'nope', none)]).toEqual([null, null, null, null]);
     expect(existsSync(missingDb)).toBe(false);
   });
 });
