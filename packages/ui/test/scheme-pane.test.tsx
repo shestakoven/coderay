@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
@@ -7,6 +7,7 @@ import { availableTabs, freshMemory, SchemePane, showsToggle, type SchemeMemory,
 import { Splitter } from '../src/scheme/Splitter';
 import type { TerminalHub } from '../src/terminal/terminal-hub';
 import { card } from './board-fixtures';
+import { mount } from './fake-hooks';
 import { mountTree, textOf, type Host } from './fake-tree';
 import { memoryStorage } from './memory-storage';
 import { demoSnapshot } from './snapshot';
@@ -113,6 +114,15 @@ const classesOf = (host: Host): string[] => String(host.props.className ?? '').s
 const selected = (host: Host): boolean => String(host.props['aria-selected']) === 'true';
 /** The element a ref holds: the test's stand-in DOM node, whose focus() is a spy. */
 const refOf = (host: Host) => (host.props.ref as { current: { focus: ReturnType<typeof vi.fn> } } | undefined)?.current;
+
+// The elements a component returned, before anything below it is rendered: what React hands to its children when only that component has rendered again.
+const elementsOf = (node: unknown): ReactElement<Record<string, unknown>>[] => {
+  if (Array.isArray(node)) return node.flatMap(elementsOf);
+  if (typeof node !== 'object' || node === null || !('props' in node)) return [];
+  const element = node as ReactElement<Record<string, unknown>>;
+  return [element, ...elementsOf(element.props.children)];
+};
+const wordsOf = (node: unknown): string => (Array.isArray(node) ? node.map(wordsOf).join('') : typeof node === 'string' ? node : '');
 
 const paneProps = (view: CardView, overrides: Partial<ComponentProps<typeof SchemePane>> = {}): ComponentProps<typeof SchemePane> => ({
   card: view, tab: 'plan', onTab: vi.fn(), onClose: vi.fn(), width: 560, onWidth: vi.fn(), stacked: false, snapshot: null, send: vi.fn(() => true), results: new Map(), drafts: [],
@@ -376,6 +386,92 @@ describe('scheme pane', () => {
     offline.send.mockReturnValue(false);
     offline.press(offline.toggle(), 'the Scheme toggle');
     expect([textOf(offline.screen.tree).includes('Not connected to the CodeRay core.'), offline.button('Try again') !== undefined]).toEqual([true, true]);
+  });
+
+  it('a splitter drag moves the pane as it goes but refits the terminal and keeps the size once, on release', () => {
+    const mounted = mountView(card('p1', 'working'), { root: '/work/drag' });
+    mounted.press(mounted.toggle(), 'the Scheme toggle');
+    resizeBodyTo(1200);
+    const size = () => Number(mounted.separator()!.props['aria-valuenow']);
+    expect(size()).toBe(528);
+    const writes = vi.spyOn(store, 'setItem');
+    mounted.hub.fit.mockClear();
+    const pointer = (name: string, clientX: number) => mounted.screen.fire(mounted.separator()!, name, { button: 0, pointerId: 1, clientX, clientY: 300 });
+
+    // Pulling the splitter toward the terminal grows the pane, every move shows, and the layout around settles after each.
+    pointer('onPointerDown', 700);
+    const sizes: number[] = [];
+    for (const x of [680, 660, 640, 620]) {
+      pointer('onPointerMove', x);
+      resizeBodyTo(1200);
+      sizes.push(size());
+    }
+    expect(sizes).toEqual([548, 568, 588, 608]);
+    expect([mounted.hub.fit.mock.calls, writes.mock.calls]).toEqual([[], []]);
+
+    pointer('onPointerUp', 620);
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect([mounted.hub.fit.mock.calls, writes.mock.calls]).toEqual([[['p1']], [['coderay.scheme.width./work/drag', '608']]]);
+
+    // A key step is its own gesture: kept at once.
+    writes.mockClear();
+    mounted.screen.fire(mounted.separator()!, 'onKeyDown', { key: 'ArrowLeft' });
+    expect([size(), writes.mock.calls]).toEqual([624, [['coderay.scheme.width./work/drag', '624']]]);
+  });
+
+  it('Esc in the pane on a stopped card puts the focus on Resume, as Close does', () => {
+    const stopped = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }));
+    stopped.press(stopped.toggle(), 'the Scheme toggle');
+    const resumeFocus = () => refOf(stopped.button('Resume')!)!.focus.mock.calls.length;
+    const before = resumeFocus();
+    stopped.hub.focus.mockClear();
+    stopped.screen.fire(stopped.tabs()[0]!, 'onKeyDown', { key: 'Escape' });
+    expect([stopped.hub.focus.mock.calls, resumeFocus() - before]).toEqual([[], 1]);
+  });
+
+  it('a review that cannot be asked for shows its error at once, without the parent rendering again', () => {
+    const send = vi.fn<(message: ClientMessage) => boolean>(() => false);
+    const props = {
+      card: card('p1', 'working'), hub: { attach: vi.fn(() => true), fit: vi.fn(), focus: vi.fn() } as unknown as TerminalHub, visible: true, send, sendAny: send, onBack: vi.fn(),
+      permissionLabel: "Use the CLI's own settings", snapshot: null, projectName: 'demo', root: '/work/demo', results: new Map(), drafts: [], onDrafts: vi.fn(), backgroundAi: ready,
+      onOpenSettings: vi.fn(),
+    };
+    // Only the session view renders, as when its own state changes: whatever it hands the pane after the click is all the pane gets.
+    const view = mount(() => SessionView(props));
+    const toggle = elementsOf(view.output).find((element) => element.type === 'button' && wordsOf(element.props.children) === 'Scheme')!;
+    (toggle.props.onClick as (event: { detail: number }) => void)({ detail: 1 });
+
+    const pane = elementsOf(view.output).find((element) => element.type === SchemePane)!;
+    const shown = mountTree(pane);
+    expect([send.mock.calls.length, textOf(shown.tree).includes('Not connected to the CodeRay core.'), shown.all((host) => host.tag === 'button' && textOf(host) === 'Try again').length]).toEqual([1, true, 1]);
+  });
+
+  it('shows no branch slot on a card without a branch', () => {
+    const slots = (view: CardView) => {
+      const mounted = mountView(view);
+      const result = mounted.screen.all((host) => classesOf(host).includes('bsess-branch')).map((host) => textOf(host).trim());
+      mounted.screen.unmount();
+      return result;
+    };
+    expect([
+      slots(card('p1', 'working')),
+      slots(card('p2', 'working', { workdir: { path: '/work/demo', branch: 'feature/login' } })),
+      slots(card('p3', 'working', { workdir: { path: '/work/demo', branch: null } })),
+      slots(card('s1', 'idle', { engine: 'shell' })),
+    ]).toEqual([[], ['feature/login'], [], []]);
+  });
+
+  it('announces a plan or review that arrives once, in the live region and not also in the pill', () => {
+    const mounted = mountView(card('p1', 'working'));
+    const spoken = () => mounted.screen.all((host) => host.props.role === 'status' || host.props.role === 'alert' || host.props['aria-live'] !== undefined).map(textOf).join('|');
+
+    mounted.update({ card: card('p1', 'needs-you', { control: controlOf({ plan: planView() }) }) });
+    expect(textOf(mounted.screen.tree).includes('Needs you · plan ready')).toBe(true);
+    expect([spoken().includes('Plan ready'), spoken().includes('Needs you')]).toEqual([true, false]);
+
+    mounted.update({ card: card('p1', 'needs-you', { control: controlOf({ plan: planView(), review: reviewView({ computedAt: 300 }) }) }) });
+    expect(textOf(mounted.screen.tree).includes('Needs you · review')).toBe(true);
+    expect([spoken().includes('Review ready'), spoken().includes('Needs you')]).toEqual([true, false]);
   });
 
   it('opening by itself keeps focus in the terminal', () => {

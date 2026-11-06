@@ -41,6 +41,8 @@ export interface FakeDom {
   scrollIntoView: Mock;
   setPointerCapture: Mock;
   releasePointerCapture: Mock;
+  hasPointerCapture: Mock;
+  querySelector: Mock;
   getBoundingClientRect: () => { x: number; y: number; left: number; top: number; right: number; bottom: number; width: number; height: number };
   getAttribute: (name: string) => string | null;
   closest: (selector: string) => FakeDom | null;
@@ -85,7 +87,7 @@ export function mountTree(root: ReactElement) {
         get dataset() {
           return Object.fromEntries(Object.entries(self.host.props).filter(([name]) => name.startsWith('data-')).map(([name, value]) => [camel(name.slice(5)), String(value)]));
         },
-        focus: vi.fn(), blur: vi.fn(), select: vi.fn(), scrollIntoView: vi.fn(), setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(),
+        focus: vi.fn(), blur: vi.fn(), select: vi.fn(), scrollIntoView: vi.fn(), setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: vi.fn(() => true), querySelector: vi.fn(() => null),
         getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
         getAttribute: (name) => (self.host.props[name] === undefined ? null : String(self.host.props[name])),
         closest(selector) {
