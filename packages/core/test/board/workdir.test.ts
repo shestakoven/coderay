@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { toRootRelative, workdirOf, worktreeOutside } from '../../src/board/workdir';
+import { createRun, GitError } from '../../src/git/git-run';
 import { isolateGit, makeRepo, sh } from '../git/fixture';
 import { tempDir } from '../helpers';
 
@@ -45,6 +46,17 @@ describe('workdir', () => {
     const root = tempDir('no-git-');
     mkdirSync(join(root, 'src'));
     expect(await workdirOf(root, join(root, 'src'))).toEqual({ top: root, relation: 'gitless' });
+  });
+
+  it('a git failure other than not a git repository gives null', async () => {
+    const root = await makeRepo({ 'a.ts': 'a' });
+    const sub = join(root, 'sub');
+    mkdirSync(sub);
+    const broken = () => Promise.reject(new GitError('fatal: detected dubious ownership in repository', 128));
+    const failAt = (where: string) => (dir: string) => (dir === where ? broken : createRun(dir));
+
+    expect(await workdirOf(root, sub, failAt(sub))).toBeNull();
+    expect(await workdirOf(root, sub, failAt(root))).toBeNull();
   });
 
   it('toRootRelative strips the project prefix', async () => {

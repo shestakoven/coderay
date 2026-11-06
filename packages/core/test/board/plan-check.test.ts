@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { FileEdge, PlanLinkView } from '@ide/protocol';
+import type { FileEdge } from '@ide/protocol';
 import { checkPlan, closestPath, normalizePlanPath, type PlanCheckInput } from '../../src/board/plan-check';
 import { workdirOf, type Workdir } from '../../src/board/workdir';
 import { isolateGit, makeRepo } from '../git/fixture';
@@ -11,7 +11,6 @@ isolateGit();
 
 const set = (...paths: string[]): Set<string> => new Set(paths);
 const edge = (from: string, to: string): FileEdge => ({ from, to, kind: 'import' });
-const byKey = (links: PlanLinkView[]): PlanLinkView[] => [...links].sort((a, b) => `${a.from}>${a.to}`.localeCompare(`${b.from}>${b.to}`));
 
 function input(root: string, over: Partial<PlanCheckInput> = {}): PlanCheckInput {
   return { parts: [], links: [], root, workdir: { top: root, relation: 'root' }, indexed: set(), tracked: set(), exists: () => false, edges: [], indexReady: true, ...over };
@@ -134,25 +133,66 @@ describe('plan-check', () => {
     expect(links).toEqual([{ from: 'src/a.ts', to: 'notes/todo.md', source: 'agent' }]);
   });
 
-  it('links come from the code, claims are marked', () => {
+  it('links come from the code, claims are marked, the claims come first and the code links after them in order', () => {
     const { links } = checkPlan(input(tempDir('plan-check-'), {
       indexed: set('src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/z.ts'),
-      edges: [edge('src/a.ts', 'src/b.ts'), edge('src/b.ts', 'src/c.ts'), edge('src/d.ts', 'src/a.ts'), edge('src/a.ts', 'src/z.ts')],
+      edges: [edge('src/d.ts', 'src/a.ts'), edge('src/b.ts', 'src/d.ts'), edge('src/a.ts', 'src/z.ts'), edge('src/a.ts', 'src/d.ts'), edge('src/b.ts', 'src/c.ts'), edge('src/a.ts', 'src/b.ts')],
       parts: ['a', 'b', 'c', 'd'].map((name) => ({ path: `src/${name}.ts`, role: name, kind: 'change' as const })),
       links: [
-        { from: 'src/a.ts', to: 'src/b.ts' },
-        { from: 'src/a.ts', to: 'src/c.ts' },
         { from: 'src/c.ts', to: 'src/b.ts' },
         { from: 'src/x.ts', to: 'src/a.ts' },
+        { from: 'src/a.ts', to: 'src/c.ts' },
+        { from: 'src/a.ts', to: 'src/b.ts' },
       ],
     }));
 
-    expect(byKey(links)).toEqual([
-      { from: 'src/a.ts', to: 'src/b.ts', source: 'code' },
-      { from: 'src/a.ts', to: 'src/c.ts', source: 'agent' },
-      { from: 'src/b.ts', to: 'src/c.ts', source: 'code' },
+    expect(links).toEqual([
       { from: 'src/c.ts', to: 'src/b.ts', source: 'agent' },
+      { from: 'src/a.ts', to: 'src/c.ts', source: 'agent' },
+      { from: 'src/a.ts', to: 'src/b.ts', source: 'code' },
+      { from: 'src/a.ts', to: 'src/d.ts', source: 'code' },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'code' },
+      { from: 'src/b.ts', to: 'src/d.ts', source: 'code' },
       { from: 'src/d.ts', to: 'src/a.ts', source: 'code' },
+    ]);
+  });
+
+  it('a repeated link keeps the first and a link to itself is dropped', () => {
+    const root = tempDir('plan-check-');
+    const { links } = checkPlan(input(root, {
+      indexed: set('src/a.ts', 'src/b.ts', 'src/c.ts'),
+      edges: [edge('src/a.ts', 'src/a.ts')],
+      parts: ['a', 'b', 'c'].map((name) => ({ path: `src/${name}.ts`, role: name, kind: 'change' as const })),
+      links: [
+        { from: 'src/a.ts', to: 'src/b.ts' },
+        { from: 'src/c.ts', to: 'src/b.ts' },
+        { from: join(root, 'src/a.ts'), to: 'src/b.ts' },
+        { from: 'src/a.ts', to: join(root, 'src/a.ts') },
+        { from: 'src/c.ts', to: 'src/c.ts' },
+      ],
+    }));
+
+    expect(links).toEqual([
+      { from: 'src/a.ts', to: 'src/b.ts', source: 'agent' },
+      { from: 'src/c.ts', to: 'src/b.ts', source: 'agent' },
+    ]);
+  });
+
+  it('a ../ path that escapes both the root and the worktree is missing without a closest', () => {
+    const root = tempDir('plan-check-');
+    const top = tempDir('plan-wt-');
+    const { parts } = checkPlan(input(root, {
+      workdir: { top, relation: 'worktree' },
+      tracked: set('src/a.ts'),
+      parts: [
+        { path: '../escape/src/a.ts', role: 'edit', kind: 'change' },
+        { path: `../${basename(top)}/src/a.ts`, role: 'edit', kind: 'change' },
+      ],
+    }));
+
+    expect(parts).toEqual([
+      { path: '../escape/src/a.ts', role: 'edit', kind: 'missing', closest: null, alreadyExists: false },
+      { path: 'src/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false },
     ]);
   });
 
@@ -244,6 +284,16 @@ describe('closestPath', () => {
     expect(closestPath('packages/core/src/gate/policy.ts', ['packages/core/src/gxxe/zzzzzz.ts'])).toBe('packages/core/src/gxxe/zzzzzz.ts');
     expect(closestPath('packages/core/src/gate/policy.ts', ['packages/core/src/gxxx/zzzzzz.ts'])).toBeNull();
     expect(closestPath('src/a.ts', [])).toBeNull();
+  });
+
+  it('closestPath breaks a tie by the smaller path', () => {
+    const named = ['b/x/util.ts', 'a/x/util.ts'];
+    expect(closestPath('z/x/util.ts', named)).toBe('a/x/util.ts');
+    expect(closestPath('z/x/util.ts', [...named].reverse())).toBe('a/x/util.ts');
+
+    const near = ['src/ad.ts', 'src/ac.ts'];
+    expect(closestPath('src/ab.ts', near)).toBe('src/ac.ts');
+    expect(closestPath('src/ab.ts', [...near].reverse())).toBe('src/ac.ts');
   });
 
   it('closestPath over 50k candidates finishes under 200 ms', () => {
