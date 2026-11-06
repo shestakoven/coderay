@@ -201,9 +201,12 @@ describe('plan scheme', () => {
     expect(textOf(parts[2]!)).toContain(`${GATE}/`);
     expect(textOf(parts[2]!)).toContain('hook-gate.ts');
     expect(textOf(parts[2]!)).toContain('change · asks the budget first');
+    // Parts come before the bar in tab order (one snapshot, so the positions compare).
     const order = view.buttons();
     const approve = view.button('Approve plan')!;
-    expect(order.indexOf(approve)).toBeGreaterThan(order.indexOf(parts[5]!));
+    const lastPart = order.findIndex((host) => labelOf(host).startsWith(`${POLICY}, `));
+    expect(lastPart).toBeGreaterThanOrEqual(0);
+    expect(order.findIndex((host) => textOf(host).trim() === 'Approve plan')).toBeGreaterThan(lastPart);
 
     // The bar has one primary button and offers no Send before there is a note.
     expect(approve).toBeDefined();
@@ -250,7 +253,10 @@ describe('plan scheme', () => {
 
     view.writeNote(HOOK_GATE, 'Ask before the edit, not after.');
     expect(view.button('Send 2 notes')).toBeDefined();
-    expect(descendants(view.partButton(HOOK_GATE)!).some((host) => labelOf(host) === 'Note 2')).toBe(true);
+    // Pins follow the plan's order, not the order the notes were written in: the gate (part 3) is 1, the budget (part 4) is 2.
+    expect(descendants(view.partButton(HOOK_GATE)!).some((host) => labelOf(host) === 'Note 1')).toBe(true);
+    expect(descendants(view.partButton(BUDGET)!).some((host) => labelOf(host) === 'Note 2')).toBe(true);
+    expect(descendants(view.partButton(BUDGET)!).some((host) => labelOf(host) === 'Note 1')).toBe(false);
   });
 
   it('a free note is saved with Enter and has no pin', async () => {
