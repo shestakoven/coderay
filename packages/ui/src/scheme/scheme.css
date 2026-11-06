@@ -238,7 +238,8 @@
   fill: none;
   stroke: var(--slink);
   stroke-width: 2;
-  stroke-dasharray: 4 3;
+  stroke-linecap: round;
+  stroke-dasharray: 4 4;
 }
 
 /* The canvas: a box as big as the scheme, scrolling on its own when the pane is narrower. */
@@ -282,11 +283,7 @@
   pointer-events: stroke;
 }
 
-.scanvas-part {
-  position: absolute;
-  width: 232px;
-  height: 72px;
-}
+.scanvas-part { position: absolute; height: 72px; }
 
 /* A scheme part: mono directory, file and one status line; the kind sets the border and the tint. */
 .bsess .spart {
@@ -339,6 +336,17 @@
 }
 
 .spart-line { color: var(--muted); }
+.spart-line.has-tail { display: flex; }
+.spart-head { flex: none; white-space: pre; }
+
+/* A path in the status line is cut at its start: the file name stays. */
+.spart-tail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
 
 .spart.read .spart-file { color: var(--fg-2); }
 .spart.change { --spart-border: color-mix(in oklch, var(--off-plan) 60%, transparent); }

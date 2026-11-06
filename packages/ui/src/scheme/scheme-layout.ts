@@ -2,6 +2,8 @@ import ELK, { type ELK as ElkEngine, type ElkNode } from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 
 export const PART_SIZE = { width: 232, height: 72 } as const;
+/** How narrow a part may get to fit the room before the scheme takes another shape. */
+export const MIN_PART_WIDTH = 200;
 const GAP = 48;
 /** Room around the parts for the pins that sit over their corners. */
 const PADDING = 12;
@@ -11,9 +13,11 @@ export interface LaidOut {
   links: { from: string; to: string; points: { x: number; y: number }[] }[];
   width: number;
   height: number;
+  /** The width every part is drawn at. */
+  partWidth: number;
 }
 
-const EMPTY: LaidOut = { parts: [], links: [], width: 0, height: 0 };
+const EMPTY: LaidOut = { parts: [], links: [], width: 0, height: 0, partWidth: PART_SIZE.width };
 
 let engine: Promise<ElkEngine> | null = null;
 
@@ -27,20 +31,73 @@ function elk(): Promise<ElkEngine> {
 
 interface Shape {
   direction: 'RIGHT' | 'DOWN';
-  wrap?: { strategy: 'SINGLE_EDGE' | 'MULTI_EDGE'; ratio: number };
+  wrap?: { ratio: number };
 }
 
-// Calmest first: rows cut where one link crosses, widest rows first; then the layers top to bottom; last, rows cut across several links,
-// which loop round the parts.
-const NARROWER: Shape[] = [
-  ...[1.6, 1, 0.6, 0.3].map((ratio) => ({ direction: 'RIGHT' as const, wrap: { strategy: 'SINGLE_EDGE' as const, ratio } })),
-  { direction: 'DOWN' },
-  ...[1.6, 1, 0.5].map((ratio) => ({ direction: 'RIGHT' as const, wrap: { strategy: 'MULTI_EDGE' as const, ratio } })),
-];
+const PLAIN: Shape = { direction: 'RIGHT' };
+
+// Calmest first: rows cut where one link crosses, widest rows first; then the layers top to bottom. A single column comes last.
+const NARROWER: Shape[] = [...[1.6, 1, 0.6, 0.3].map((ratio) => ({ direction: 'RIGHT' as const, wrap: { ratio } })), { direction: 'DOWN' }];
 
 type Link = { from: string; to: string };
 
-async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: Shape): Promise<LaidOut> {
+// In a single column the links that skip a part run in lanes at its right, this far from the parts and from each other.
+const LANE_OFFSET = 14;
+const LANE_GAP = 10;
+
+/** The parts in the order their links run (the plan's order where it leaves a choice), one under the other. */
+function columnOf(paths: string[], drawn: Link[], partWidth: number): LaidOut {
+  const order: string[] = [];
+  const placed = new Set<string>();
+  const incoming = new Map(paths.map((path) => [path, drawn.filter((link) => link.to === path).length]));
+  while (order.length < paths.length) {
+    // A cycle leaves no part without links in: the plan's first one left breaks it.
+    const next = paths.find((path) => !placed.has(path) && incoming.get(path) === 0) ?? paths.find((path) => !placed.has(path))!;
+    order.push(next);
+    placed.add(next);
+    for (const link of drawn) if (link.from === next) incoming.set(link.to, (incoming.get(link.to) ?? 1) - 1);
+  }
+  const row = new Map(order.map((path, index) => [path, index]));
+  const top = (path: string) => PADDING + row.get(path)! * (PART_SIZE.height + GAP);
+  const right = PADDING + partWidth;
+  const middle = PADDING + partWidth / 2;
+
+  // Links to the part right below drop straight down; the others take the first lane free over the rows they span.
+  const lanes: [number, number][][] = [];
+  const laneOf = new Map<Link, number>();
+  const skipping = drawn.filter((link) => row.get(link.to)! !== row.get(link.from)! + 1);
+  const span = (link: Link): [number, number] => [Math.min(row.get(link.from)!, row.get(link.to)!), Math.max(row.get(link.from)!, row.get(link.to)!)];
+  for (const link of [...skipping].sort((a, b) => (span(a)[1] - span(a)[0]) - (span(b)[1] - span(b)[0]))) {
+    const [from, to] = span(link);
+    let lane = lanes.findIndex((taken) => taken.every(([start, end]) => end < from || start > to));
+    if (lane === -1) lane = lanes.push([]) - 1;
+    lanes[lane]!.push([from, to]);
+    laneOf.set(link, lane);
+  }
+  // Each part spreads the lane links on its right edge along its height.
+  const ends = new Map<string, Link[]>();
+  for (const link of skipping) for (const path of [link.from, link.to]) ends.set(path, [...(ends.get(path) ?? []), link]);
+  const endY = (path: string, link: Link) => {
+    const at = ends.get(path)!;
+    return top(path) + (PART_SIZE.height * (at.indexOf(link) + 1)) / (at.length + 1);
+  };
+
+  return {
+    parts: paths.map((path) => ({ path, x: PADDING, y: top(path) })),
+    links: drawn.map((link) => {
+      if (!laneOf.has(link)) return { ...link, points: [{ x: middle, y: top(link.from) + PART_SIZE.height }, { x: middle, y: top(link.to) }] };
+      const x = right + LANE_OFFSET + laneOf.get(link)! * LANE_GAP;
+      const from = endY(link.from, link);
+      const to = endY(link.to, link);
+      return { ...link, points: [{ x: right, y: from }, { x, y: from }, { x, y: to }, { x: right, y: to }] };
+    }),
+    width: right + (lanes.length === 0 ? 0 : LANE_OFFSET + (lanes.length - 1) * LANE_GAP) + PADDING,
+    height: PADDING * 2 + paths.length * PART_SIZE.height + (paths.length - 1) * GAP,
+    partWidth,
+  };
+}
+
+async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: Shape, partWidth: number): Promise<LaidOut> {
   const result: ElkNode = await (await elk()).layout({
     id: 'root',
     layoutOptions: {
@@ -53,9 +110,9 @@ async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: S
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
       'elk.padding': `[top=${PADDING},left=${PADDING},bottom=${PADDING},right=${PADDING}]`,
-      ...(wrap === undefined ? {} : { 'elk.layered.wrapping.strategy': wrap.strategy, 'elk.aspectRatio': String(wrap.ratio) }),
+      ...(wrap === undefined ? {} : { 'elk.layered.wrapping.strategy': 'SINGLE_EDGE', 'elk.aspectRatio': String(wrap.ratio) }),
     },
-    children: paths.map((path) => ({ id: path, ...PART_SIZE })),
+    children: paths.map((path) => ({ id: path, width: partWidth, height: PART_SIZE.height })),
     edges: drawn.map((link, index) => ({ id: `link-${index}`, sources: [link.from], targets: [link.to] })),
   });
   const placed = new Map((result.children ?? []).map((child) => [child.id, { x: child.x ?? 0, y: child.y ?? 0 }]));
@@ -69,13 +126,15 @@ async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: S
     }),
     width: result.width ?? 0,
     height: result.height ?? 0,
+    partWidth,
   };
 }
 
 /**
  * Lays the parts out left to right along their links, 48 px apart, with orthogonal links from the edge of one part to the edge of the next.
- * Given the width there is room for, a scheme wider than that wraps into rows that each read left to right, as lines of text do, or
- * failing that runs top to bottom.
+ * Given the width there is room for, a wider scheme first narrows its parts, down to 200 px; then it wraps into rows that each read left to
+ * right, as lines of text do, runs top to bottom, or stands in one column. When nothing fits, the narrowest shape is kept and the canvas
+ * scrolls.
  */
 export async function layoutScheme(paths: string[], links: Link[], fit?: number): Promise<LaidOut> {
   if (paths.length === 0) return EMPTY;
@@ -87,13 +146,29 @@ export async function layoutScheme(paths: string[], links: Link[], fit?: number)
     seen.add(key);
     return true;
   });
-  let best = await layoutOnce(paths, drawn, { direction: 'RIGHT' });
-  if (fit === undefined || drawn.length === 0) return best;
-  for (const shape of NARROWER) {
-    if (best.width <= fit) break;
-    const wrapped = await layoutOnce(paths, drawn, shape);
+  const at = (shape: Shape, partWidth: number) => layoutOnce(paths, drawn, shape, partWidth);
+  const natural = await at(PLAIN, PART_SIZE.width);
+  if (fit === undefined || natural.width <= fit) return natural;
+  let best: LaidOut | null = null;
+  for (const shape of drawn.length === 0 ? [PLAIN] : [PLAIN, ...NARROWER]) {
+    const wide = shape === PLAIN ? natural : await at(shape, PART_SIZE.width);
+    if (wide.width <= fit) return wide;
+    const narrow = await at(shape, MIN_PART_WIDTH);
+    if (narrow.width <= fit) {
+      // Each column gives up the same width as its parts narrow: the widest parts that fit follow from the two layouts.
+      const columns = (wide.width - narrow.width) / (PART_SIZE.width - MIN_PART_WIDTH);
+      const partWidth = columns > 0 ? Math.floor(PART_SIZE.width - (wide.width - fit) / columns) : MIN_PART_WIDTH;
+      if (partWidth > MIN_PART_WIDTH) {
+        const between = await at(shape, partWidth);
+        if (between.width <= fit) return between;
+      }
+      return narrow;
+    }
     // Only a column fewer is worth more rows.
-    if (wrapped.width <= best.width - (PART_SIZE.width + GAP) / 2) best = wrapped;
+    if (best === null || narrow.width <= best.width - (MIN_PART_WIDTH + GAP) / 2) best = narrow;
   }
-  return best;
+  const column = columnOf(paths, drawn, PART_SIZE.width);
+  const partWidth = Math.min(PART_SIZE.width, Math.max(MIN_PART_WIDTH, PART_SIZE.width - (column.width - fit)));
+  const narrowest = partWidth === PART_SIZE.width ? column : columnOf(paths, drawn, partWidth);
+  return best !== null && best.width < narrowest.width ? best : narrowest;
 }

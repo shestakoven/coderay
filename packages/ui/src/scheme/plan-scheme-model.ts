@@ -20,26 +20,18 @@ export function statusLine(part: PlanPartView): string {
   }
 }
 
+/** The files the plan names that are in the code, then the ones that are not. */
 export function countLine(plan: CardPlanView): string {
-  const files = plural(plan.parts.length, 'file', 'files');
+  const missing = plan.parts.filter((part) => part.kind === 'missing').length;
+  const files = plural(plan.parts.length - missing, 'file', 'files');
   if (plan.worktreeOutside) return `${files} · Worktree outside the project: links not checked`;
   if (!plan.indexReady) return `${files} · Code index not ready: links not checked yet`;
-  const missing = plan.parts.filter((part) => part.kind === 'missing').length;
   return missing > 0 ? `${files} · ${missing} not in the code · drawn from the code index` : `${files} · drawn from the code index`;
 }
 
 export function splitPath(path: string): { dir: string; file: string } {
   const slash = path.lastIndexOf('/');
   return { dir: path.slice(0, slash + 1), file: path.slice(slash + 1) };
-}
-
-/** The closest real path as a missing part shows it: from where it parts from the part's own path, which its directory line already shows. */
-export function closestTail(path: string, closest: string): string {
-  const own = path.split('/');
-  const other = closest.split('/');
-  let shared = 0;
-  while (shared < own.length - 1 && shared < other.length - 1 && own[shared] === other[shared]) shared += 1;
-  return other.slice(shared).join('/');
 }
 
 export interface ListedNote {

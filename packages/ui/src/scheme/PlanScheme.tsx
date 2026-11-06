@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { MAX_NOTE, MAX_TYPED, type CardPlanView, type CardView, type ClientMessage, type PlanNote, type PlanPartView } from '@ide/protocol';
 import { isLive } from '../board/board-model';
-import { answerLimit, closestTail, COUNT_FROM, countLine, noteList, notesLength, splitPath, statusLine, type ListedNote } from './plan-scheme-model';
+import { answerLimit, COUNT_FROM, countLine, noteList, notesLength, splitPath, statusLine, type ListedNote } from './plan-scheme-model';
 import { SchemeCanvas, type LinkTone } from './SchemeCanvas';
 import { layoutScheme, PART_SIZE, type LaidOut } from './scheme-layout';
 import type { SchemeResult } from './SchemePane';
@@ -30,8 +30,9 @@ interface Answering {
   unanswered: boolean;
 }
 
-// An answer the core never confirms frees the bar again after this long.
+// An answer the core never confirms frees the bar again after this long; so does a resume that never brings the session back.
 const ANSWER_WAIT_MS = 15_000;
+const RESUME_WAIT_MS = 10_000;
 // The note field shows its count from here on.
 const NOTE_COUNT_FROM = 400;
 const LONG_LINE = 32;
@@ -62,6 +63,7 @@ function gridOf(paths: string[]): LaidOut {
     links: [],
     width: 24 + Math.min(paths.length, 2) * step.x - 48,
     height: 24 + rows * step.y - 48,
+    partWidth: PART_SIZE.width,
   };
 }
 
@@ -72,10 +74,6 @@ function withNote(notes: PlanNote[], path: string, text: string): PlanNote[] {
   if (trimmed === '') return at === -1 ? notes : notes.filter((_, index) => index !== at);
   if (at === -1) return [...notes, { path, text: trimmed }];
   return notes[at]!.text === trimmed ? notes : notes.map((note, index) => (index === at ? { path, text: trimmed } : note));
-}
-
-function shownLine(part: PlanPartView): string {
-  return part.kind === 'missing' && part.closest !== null ? `not in code → ${closestTail(part.path, part.closest)}` : statusLine(part);
 }
 
 const CheckIcon = () => (
@@ -166,12 +164,16 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
     return () => observer.disconnect();
   }, [expanded, plan.summary]);
 
-  // Notes: one per part, edited in a field under the scheme, plus notes on the whole plan.
-  const listed = noteList(drafts, plan.parts);
-  const pins = new Map(listed.filter((note) => note.path !== null).map((note) => [note.path!, note.pin]));
-  const notes: PlanNote[] = listed.map(({ path, text }) => ({ path, text }));
+  // Notes: one per part, edited in a field under the scheme, plus notes on the whole plan. Text typed and not saved yet goes with the
+  // answer as well, so the pins, the count and the limits are those of what would be typed.
   const [editing, setEditing] = useState<{ path: string; text: string } | null>(null);
   const [free, setFree] = useState('');
+  const typed = editing === null ? drafts : withNote(drafts, editing.path, editing.text);
+  const listed = noteList(free.trim() === '' ? typed : [...typed, { path: null, text: free.trim() }], plan.parts);
+  const pins = new Map(listed.filter((note) => note.path !== null).map((note) => [note.path!, note.pin]));
+  const notes: PlanNote[] = listed.map(({ path, text }) => ({ path, text }));
+  // The saved notes, under the scheme; the one being edited is in its field. Their pins are the ones the answer would number.
+  const saved = noteList(drafts, plan.parts).filter((note) => note.path === null || note.path !== editing?.path);
   const partButtons = useRef(new Map<string, HTMLButtonElement>());
   const freeField = useRef<HTMLTextAreaElement | null>(null);
   const editor = useRef<HTMLDivElement | null>(null);
@@ -270,8 +272,9 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
 
   const limits: Record<AnswerKind, string | null> = { approve: answerLimit({ kind: 'approve', notes }), notes: answerLimit({ kind: 'notes', notes }) };
   const reason = limits.approve ?? (notes.length > 0 ? limits.notes : null);
-  const typed = notesLength(notes);
+  const typedLength = notesLength(notes);
   const reasonId = `${ids}-reason`;
+  const noteId = `${ids}-note`;
 
   const answer = (kind: AnswerKind) => {
     if (busy || limits[kind] !== null) return;
@@ -280,7 +283,19 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
     setAnswering({ requestId: sent ? requestId : null, kind, unanswered: false });
   };
 
+  // Resume waits for the session to run again, or gives up after a while.
+  const [resuming, setResuming] = useState(false);
+  useEffect(() => {
+    setResuming(false);
+  }, [card.status]);
+  useEffect(() => {
+    if (!resuming) return;
+    const timer = setTimeout(() => setResuming(false), RESUME_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [resuming]);
   const resume = () => {
+    if (resuming) return;
+    setResuming(true);
     if (onResume) onResume();
     else send({ type: 'board.session.resume', requestId: crypto.randomUUID(), cardId: card.id, cols: 80, rows: 24 });
   };
@@ -294,8 +309,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
 
   const renderPart = (path: string) => {
     const part = parts.get(path)!;
-    const full = statusLine(part);
-    const line = shownLine(part);
+    const line = statusLine(part);
     return (
       <SchemePart
         ref={(node: HTMLButtonElement | null) => {
@@ -308,8 +322,9 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
         pin={pending ? pins.get(path) : undefined}
         selected={editing?.path === path}
         onSelect={pending ? () => select(path) : undefined}
-        ariaLabel={`${path}, ${full}`}
-        title={line !== full || full.length > LONG_LINE ? full : undefined}
+        controls={noteId}
+        ariaLabel={`${path}, ${line}`}
+        title={part.kind === 'missing' || line.length > LONG_LINE ? line : undefined}
       />
     );
   };
@@ -384,12 +399,13 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
           <div className="pscheme-notes">
             <p className="pscheme-hint">Your notes go to the agent with your answer. Click a part to add one.</p>
             {editing !== null && (
-              <div ref={editor} className="pscheme-editor">
+              <div key={editing.path} ref={editor} className="pscheme-editor">
                 <div className="pscheme-editor-head">
                   <Path path={editing.path} />
                   <span className="pscheme-keys">Enter saves · Shift+Enter for a new line · Esc cancels</span>
                 </div>
                 <textarea
+                  id={noteId}
                   className="pscheme-field"
                   placeholder="Note for the agent"
                   aria-label={`Note on ${editing.path}`}
@@ -403,11 +419,11 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
                 {editing.text.length > NOTE_COUNT_FROM && <span className="pscheme-count">{`${editing.text.length} of ${MAX_NOTE}`}</span>}
               </div>
             )}
-            {listed.length > 0 && (
+            {saved.length > 0 && (
               <ul className="pscheme-list" aria-label="Notes">
-                {listed.map((note) => (
+                {saved.map((note) => (
                   <li key={note.index} className="pscheme-note">
-                    {note.path === null ? <span className="pscheme-mark" aria-hidden="true" /> : <span className="spart-pin" aria-hidden="true">{note.pin}</span>}
+                    {note.path === null ? <span className="pscheme-mark" aria-hidden="true" /> : <span className="spart-pin" aria-hidden="true">{pins.get(note.path) ?? note.pin}</span>}
                     <div className="pscheme-note-body">
                       {note.path === null ? <span className="pscheme-note-whole">Whole plan</span> : <Path path={note.path} />}
                       <p className="pscheme-note-text">{note.text}</p>
@@ -416,7 +432,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
                     <button
                       type="button"
                       className="pscheme-remove"
-                      aria-label={note.path === null ? 'Remove the note on the whole plan' : `Remove note ${note.pin}`}
+                      aria-label={note.path === null ? 'Remove the note on the whole plan' : `Remove note ${pins.get(note.path) ?? note.pin}`}
                       onClick={() => remove(note)}
                     >
                       Remove
@@ -474,7 +490,10 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
           ) : !live ? (
             <div className="pscheme-actions">
               <p className="pscheme-state">Resume the session to answer</p>
-              <button type="button" className="bsess-secondary" onClick={resume}>Resume</button>
+              <button type="button" className={resuming ? 'bsess-secondary is-loading' : 'bsess-secondary'} aria-busy={resuming} onClick={resume}>
+                <span className="bsess-label">Resume</span>
+                {resuming && <span className="bspin" aria-hidden="true" />}
+              </button>
             </div>
           ) : (
             <>
@@ -483,7 +502,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
               <div className="pscheme-actions">
                 {actionButton('approve', 'Approve plan', true, notes.length > 0 ? 'Approves the plan and sends your notes with it' : 'Approves the plan as it is')}
                 {notes.length > 0 && actionButton('notes', `Send ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`, false, 'Sends your notes and asks the agent to revise the plan')}
-                {typed > COUNT_FROM && <span className={typed > MAX_TYPED ? 'pscheme-count is-over' : 'pscheme-count'}>{`${typed} of ${MAX_TYPED}`}</span>}
+                {typedLength > COUNT_FROM && <span className={typedLength > MAX_TYPED ? 'pscheme-count is-over' : 'pscheme-count'}>{`${typedLength} of ${MAX_TYPED}`}</span>}
                 <span className="pscheme-or">or answer in the terminal</span>
               </div>
             </>

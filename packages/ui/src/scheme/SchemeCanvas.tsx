@@ -59,7 +59,7 @@ export function SchemeCanvas({ laid, tone, label, renderPart }: SchemeCanvasProp
           })}
         </svg>
         {laid.parts.map((part) => (
-          <div key={part.path} className="scanvas-part" style={{ left: part.x, top: part.y }}>
+          <div key={part.path} className="scanvas-part" style={{ left: part.x, top: part.y, width: laid.partWidth }}>
             {renderPart(part.path)}
           </div>
         ))}

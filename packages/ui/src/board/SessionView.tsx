@@ -263,6 +263,11 @@ export function SessionView({
     else hub.focus(id);
   };
   const closePane = () => {
+    // A pane closed while its splitter is dragged keeps the size it was dragged to.
+    if (dragging.current) {
+      writeSize(sizeKey(stacked ? 'height' : 'width'), paneSize);
+      dragging.current = false;
+    }
     setOpen(false);
     focusWork();
   };
