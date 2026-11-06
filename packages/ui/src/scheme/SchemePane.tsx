@@ -74,6 +74,11 @@ export interface SchemePaneProps {
   onOpenSettings: () => void;
   /** The review the session view asked for while Review has none: its request id (null when it could not be sent) and how to ask again. */
   reviewAsk?: ReviewAsk;
+  /** A splitter drag starts and ends: the session view holds the terminal's size and the stored size until the end. */
+  onDragStart?: () => void;
+  onDragEnd?: (px: number | null) => void;
+  /** Where the first Esc in the pane hands the keyboard: the terminal, or Resume on a stopped card. Without it, the terminal. */
+  onEscape?: () => void;
 }
 
 export interface ReviewAsk {
@@ -91,7 +96,9 @@ const GHOSTS = [0, 1, 2, 3, 4, 5];
 
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
-export function SchemePane({ card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, results, hub, reviewAsk }: SchemePaneProps) {
+export function SchemePane({
+  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, results, hub, reviewAsk, onDragStart, onDragEnd, onEscape,
+}: SchemePaneProps) {
   const ids = useId();
   const tabs = availableTabs(card.control, snapshot);
   const shown = tabs.includes(tab) ? tab : tabs[0]!;
@@ -123,7 +130,8 @@ export function SchemePane({ card, tab, onTab, onClose, width, onWidth, min, max
     if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
     event.stopPropagation();
     event.preventDefault();
-    hub.focus(card.id);
+    if (onEscape) onEscape();
+    else hub.focus(card.id);
   };
 
   return (
@@ -136,6 +144,8 @@ export function SchemePane({ card, tab, onTab, onClose, width, onWidth, min, max
         onChange={onWidth}
         label={stacked ? 'Scheme height' : 'Scheme width'}
         pane="after"
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
       />
       <div className="scheme-head">
         <h2 className="scheme-title">{TAB_LABELS[shown]}</h2>

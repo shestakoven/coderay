@@ -58,6 +58,8 @@ const CELL_HEIGHT = 16;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
 const REVIEW_WAIT_MS = 15_000;
+// The title shrinks first in a narrow header, down to this many characters (fewer for a shorter title, so it leaves no gap).
+const TITLE_MIN_CH = 8;
 
 type Relaunch = 'board.session.resume' | 'board.session.restart';
 
@@ -183,10 +185,23 @@ export function SessionView({
     : { min: PANE_WIDTH.min, max: Math.max(PANE_WIDTH.min, Math.min(PANE_WIDTH.max, (bodySize?.width ?? 1280) - TERMINAL_MIN.width)) };
   const preferred = stacked ? (paneHeight ?? (bodySize?.height ?? 720) * PANE_HEIGHT.share) : (paneWidth ?? (bodySize?.width ?? 1280) * PANE_WIDTH.share);
   const paneSize = clamp(preferred, limits.min, limits.max);
+  // A pointer drag moves the pane as it goes; the terminal keeps its size and the size is stored once, when the drag ends.
+  const dragging = useRef(false);
   const resizePane = (px: number) => {
     if (stacked) setPaneHeight(px);
     else setPaneWidth(px);
-    writeSize(sizeKey(stacked ? 'height' : 'width'), px);
+    if (!dragging.current) writeSize(sizeKey(stacked ? 'height' : 'width'), px);
+  };
+  const dragStart = () => {
+    dragging.current = true;
+  };
+  const dragEnd = (px: number | null) => {
+    if (px !== null) writeSize(sizeKey(stacked ? 'height' : 'width'), px);
+    hub.fit(id);
+    // The resize the last move caused reaches the terminal's observer a frame later: the fit above has already taken it.
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      dragging.current = false;
+    }));
   };
 
   useEffect(() => {
@@ -258,32 +273,33 @@ export function SessionView({
 
   // Review is always offered: shown without a review, the pane asks the core for one each time it is shown that way.
   const wantsReview = open && agent && shownTab === 'review' && control.review === null;
-  const [reviewRequest, setReviewRequest] = useState<string | null>(null);
-  const askedReview = useRef(false);
+  const [reviewAsk, setReviewAsk] = useState<{ requestId: string | null; unanswered: boolean } | null>(null);
+  const asking = useRef(false);
   const askReview = () => {
     const requestId = crypto.randomUUID();
-    setReviewRequest((sendAny ?? notSent)({ type: 'board.review.refresh', requestId, cardId: id }) ? requestId : null);
+    const sent = (sendAny ?? notSent)({ type: 'board.review.refresh', requestId, cardId: id });
+    setReviewAsk({ requestId: sent ? requestId : null, unanswered: false });
   };
   const askReviewRef = useRef(askReview);
   askReviewRef.current = askReview;
-  // A question the core never answers ends the wait with an error, so the pane is never left loading for good.
-  const [unanswered, setUnanswered] = useState<string | null>(null);
-  const answered = reviewRequest !== null && (results ?? NO_RESULTS).has(reviewRequest);
-  useEffect(() => {
-    if (reviewRequest === null || answered) return;
-    const timer = setTimeout(() => setUnanswered(reviewRequest), REVIEW_WAIT_MS);
-    return () => clearTimeout(timer);
-  }, [reviewRequest, answered]);
   useEffect(() => {
     if (!wantsReview) {
-      askedReview.current = false;
+      asking.current = false;
+      setReviewAsk(null);
       return;
     }
     // StrictMode runs the effect twice on mount: one question is enough.
-    if (askedReview.current) return;
-    askedReview.current = true;
+    if (asking.current) return;
+    asking.current = true;
     askReviewRef.current();
   }, [wantsReview]);
+  // A question the core never answers ends the wait with an error, so the pane is never left loading for good.
+  const waitingFor = reviewAsk && !reviewAsk.unanswered && reviewAsk.requestId !== null && !(results ?? NO_RESULTS).has(reviewAsk.requestId) ? reviewAsk.requestId : null;
+  useEffect(() => {
+    if (waitingFor === null) return;
+    const timer = setTimeout(() => setReviewAsk((current) => (current?.requestId === waitingFor ? { ...current, unanswered: true } : current)), REVIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waitingFor]);
 
   // Connect asks the CLI to show its MCP servers: claude takes /mcp at its prompt (the owner presses Enter); the others are set up in their own config.
   const connect = () => {
@@ -314,7 +330,9 @@ export function SessionView({
   useEffect(() => {
     const host = element.current;
     if (!host) return;
-    const observer = new ResizeObserver(() => hub.fit(id));
+    const observer = new ResizeObserver(() => {
+      if (!dragging.current) hub.fit(id);
+    });
     observer.observe(host);
     return () => observer.disconnect();
   }, [id, hub]);
@@ -423,7 +441,7 @@ export function SessionView({
         {renaming ? (
           <NameInput initial={card.title} label="Session title" maxLength={MAX_CARD_TITLE} className="bsess-input" onSave={renamed} onCancel={(via) => renamed(null, via)} />
         ) : (
-          <h2 className="bsess-title">
+          <h2 className="bsess-title" style={{ minWidth: `${Math.min(card.title.length, TITLE_MIN_CH)}ch` }}>
             <button
               ref={titleButton}
               type="button"
@@ -443,7 +461,7 @@ export function SessionView({
             </button>
           </h2>
         )}
-        <span className={`bchip ${chip.tone} bsess-chip`} role="status">
+        <span className={`bchip ${chip.tone} bsess-chip`}>
           <span className={`bdot ${chip.tone}`} aria-hidden="true" />
           {chip.text}
         </span>
@@ -451,14 +469,12 @@ export function SessionView({
           <div className="bsess-meta">
             <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
             {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
-            <span className="bsess-branch" title={branch ?? undefined}>
-              {branch && (
-                <>
-                  <BranchIcon />
-                  <span className="bmono">{branch}</span>
-                </>
-              )}
-            </span>
+            {branch && (
+              <span className="bsess-branch" title={branch}>
+                <BranchIcon />
+                <span className="bmono">{branch}</span>
+              </span>
+            )}
           </div>
           {agent && (
             <button
@@ -525,7 +541,10 @@ export function SessionView({
             hub={hub}
             backgroundAi={backgroundAi ?? CHECKING}
             onOpenSettings={onOpenSettings ?? noop}
-            reviewAsk={wantsReview && askedReview.current ? { requestId: reviewRequest, unanswered: unanswered !== null && unanswered === reviewRequest, retry: askReview } : undefined}
+            reviewAsk={wantsReview && reviewAsk ? { ...reviewAsk, retry: askReview } : undefined}
+            onDragStart={dragStart}
+            onDragEnd={dragEnd}
+            onEscape={focusWork}
           />
         )}
       </div>

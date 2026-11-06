@@ -10,6 +10,10 @@ export interface SplitterProps {
   label: string;
   /** Which side of the splitter that pane is on: one after it (right of a vertical splitter, below a horizontal one) grows as the splitter moves left or up. */
   pane?: 'before' | 'after';
+  /** A pointer drag starts: the moves that follow go to onChange as they come. */
+  onDragStart?: () => void;
+  /** The drag ends, with the size it reached, or null when the pointer never moved. */
+  onDragEnd?: (px: number | null) => void;
 }
 
 const STEP = 16;
@@ -17,8 +21,8 @@ const BIG_STEP = 64;
 
 const clamp = (value: number, min: number, max: number): number => Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
 
-export function Splitter({ orientation, value, min, max, onChange, label, pane = 'before' }: SplitterProps) {
-  const drag = useRef<{ pointer: number; from: number; value: number } | null>(null);
+export function Splitter({ orientation, value, min, max, onChange, label, pane = 'before', onDragStart, onDragEnd }: SplitterProps) {
+  const drag = useRef<{ pointer: number; from: number; value: number; last: number | null } | null>(null);
   const [dragging, setDragging] = useState(false);
   const vertical = orientation === 'vertical';
   const sign = pane === 'after' ? -1 : 1;
@@ -44,21 +48,25 @@ export function Splitter({ orientation, value, min, max, onChange, label, pane =
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.focus({ preventScroll: true });
-    drag.current = { pointer: event.pointerId, from: at(event), value };
+    drag.current = { pointer: event.pointerId, from: at(event), value, last: null };
     setDragging(true);
+    onDragStart?.();
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (!current || current.pointer !== event.pointerId) return;
-    onChange(clamp(current.value + (at(event) - current.from) * sign, min, max));
+    current.last = clamp(current.value + (at(event) - current.from) * sign, min, max);
+    onChange(current.last);
   };
 
   const onPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
-    if (drag.current?.pointer !== event.pointerId) return;
+    const current = drag.current;
+    if (current?.pointer !== event.pointerId) return;
     drag.current = null;
     setDragging(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    onDragEnd?.(current.last);
   };
 
   return (
