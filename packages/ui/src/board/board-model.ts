@@ -1,7 +1,7 @@
-import type { BoardView, CardEngine, CardView } from '@ide/protocol';
+import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardEngine, type CardView } from '@ide/protocol';
 
 /** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
-export const ENGINE_NAMES: Record<CardEngine, string> = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', shell: 'Terminal' };
+export const ENGINE_NAMES: Record<CardEngine, string> = { ...PRODUCT_NAMES, shell: 'Terminal' };
 
 export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 

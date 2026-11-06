@@ -46,6 +46,9 @@ interface Entry {
   typed: string[] | null;
 }
 
+// The core keeps this much of each terminal's output (terminal-service scrollbackBytes); a replay waiting for its first fit keeps no more.
+const MAX_REPLAY = 256 * 1024;
+
 export const newTerminalId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 
 export class TerminalHub {
@@ -156,7 +159,7 @@ export class TerminalHub {
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
     const tab: TerminalTab = { id: info.id, kind: info.kind, title: info.title, exited: info.exited, generation: this.generation };
-    const entry: Entry = { tab, term, fit, host: null, replay: info.scrollback || null, typed: [] };
+    const entry: Entry = { tab, term, fit, host: null, replay: info.scrollback ? info.scrollback.slice(-MAX_REPLAY) : null, typed: [] };
     term.onData((data) => this.input(entry, data));
     // xterm sends a plain CR for Shift+Enter; claude reads Meta+Enter (ESC CR) as a new line. A board card's terminal is titled by its engine.
     if (info.kind === 'agent' || (info.kind === 'board' && info.title === 'claude')) {
@@ -171,7 +174,7 @@ export class TerminalHub {
 
   private write(entry: Entry, data: string): void {
     if (entry.replay === null) entry.term.write(data);
-    else entry.replay += data;
+    else entry.replay = (entry.replay + data).slice(-MAX_REPLAY);
   }
 
   private input(entry: Entry, data: string): void {

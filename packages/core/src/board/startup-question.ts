@@ -8,6 +8,8 @@ const CURSOR_MOVES = /\x1b\[[\d;]*[CGH]/g;
 const MAX_OPEN_ESCAPE = 1024;
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f]/g;
 const TAIL_CHARS = 400;
+// A crash prints its error above a stack trace, so the exit reads further back than a question does.
+const EXIT_CHARS = 4096;
 const MAX_FAILURE = 200;
 
 export function stripAnsi(data: string): string {
@@ -43,7 +45,13 @@ export class ScreenTail {
   // An escape sequence the last chunk ended in the middle of; the next chunk completes it.
   private open = '';
 
+  /** The screen a startup question is read from. */
   get text(): string {
+    return this.shown.slice(-TAIL_CHARS);
+  }
+
+  /** The longer stretch a launch that died is explained from. */
+  get exitText(): string {
     return this.shown;
   }
 
@@ -53,6 +61,6 @@ export class ScreenTail {
     const held = cut !== null && cut[0].length <= MAX_OPEN_ESCAPE ? cut : null;
     this.open = held === null ? '' : held[0];
     const done = held === null ? raw : raw.slice(0, held.index);
-    this.shown = (this.shown + stripAnsi(done.replace(CURSOR_MOVES, ' '))).slice(-TAIL_CHARS);
+    this.shown = (this.shown + stripAnsi(done.replace(CURSOR_MOVES, ' '))).slice(-EXIT_CHARS);
   }
 }

@@ -293,7 +293,7 @@
   transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.bcard:hover .bcard-more, .bcard:focus-within .bcard-more, .bcard.has-menu .bcard-more { opacity: 1; }
+.bcard:hover .bcard-more, .bcard:focus-visible .bcard-more, .bcard.has-menu .bcard-more { opacity: 1; }
 .board .bcard-more:hover, .bcard.has-menu .bcard-more { background: var(--raised); color: var(--fg); }
 
 .bcard-input {
@@ -883,8 +883,28 @@
 .bsess .bsess-primary:hover:not(:disabled) { background: var(--primary-hover); }
 .bsess .bsess-primary:active:not(:disabled) { background: var(--fg-2); }
 .bsess .bsess-primary:disabled { opacity: 1; color: var(--muted); background: none; box-shadow: inset 0 0 0 1px var(--border); cursor: default; }
-.bsess .bsess-primary.is-loading { cursor: progress; }
-.bsess-primary.is-loading .bsess-label { visibility: hidden; }
+.bsess-actions { display: flex; flex: none; gap: var(--space-2); }
+
+.bsess .bsess-secondary {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .bsess-secondary:hover { background: var(--border-strong); color: var(--fg); }
+.bsess .bsess-secondary:active { background: var(--surface); }
+.bsess-secondary .bspin { border-color: color-mix(in oklch, var(--fg) 30%, transparent); border-top-color: var(--fg); }
+
+.bsess .bsess-primary.is-loading, .bsess .bsess-secondary.is-loading { cursor: progress; }
+.is-loading .bsess-label { visibility: hidden; }
 
 .bspin {
   position: absolute;
@@ -911,6 +931,6 @@
   .bdialog { animation-name: bfade-in; }
   .bsess-stopped { animation-name: bfade-in; }
   .bengine-mark::after { transform: none; }
-  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-title-btn { transition-property: opacity; }
+  .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-secondary, .bsess .bsess-title-btn { transition-property: opacity; }
   .bspin { animation: none; border-color: var(--primary-fg); opacity: 0.6; }
 }

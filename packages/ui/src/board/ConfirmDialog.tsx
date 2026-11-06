@@ -34,7 +34,8 @@ export function ConfirmDialog({ title, body, confirm, danger = false, onConfirm,
       cancel();
     } else if (event.key === 'Tab') {
       const [first, last] = event.shiftKey ? [confirmButton.current, cancelButton.current] : [cancelButton.current, confirmButton.current];
-      if (document.activeElement !== last) return;
+      // From the dialog itself, which a click on its text focuses, Shift+Tab would leave it.
+      if (document.activeElement !== last && !(event.shiftKey && document.activeElement === event.currentTarget)) return;
       event.preventDefault();
       first?.focus();
     }
@@ -46,6 +47,7 @@ export function ConfirmDialog({ title, body, confirm, danger = false, onConfirm,
       <div
         className="bdialog bconfirm"
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={`${ids}-title`}
         aria-describedby={body ? `${ids}-body` : undefined}

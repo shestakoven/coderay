@@ -41,7 +41,7 @@ export interface BoardView {
 }
 
 /** What Settings says under "Allow edits, ask before commands": codex has no flag for exactly that mode. */
-export const CODEX_EDITS_NOTE = 'codex has no exact match: edits inside the workspace are allowed and codex asks for commands only when it decides to.';
+export const CODEX_EDITS_NOTE = 'Codex has no exact match: edits inside the workspace are allowed, and Codex asks for commands only when it decides to.';
 
 export interface LaunchSettings {
   permission?: PermissionChoice;

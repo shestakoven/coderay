@@ -30,6 +30,8 @@ const CELL_HEIGHT = 16;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
 
+type Relaunch = 'board.session.resume' | 'board.session.restart';
+
 function sizeOf(host: HTMLElement | null): { cols: number; rows: number } {
   const width = host?.clientWidth ?? 0;
   const height = host?.clientHeight ?? 0;
@@ -62,8 +64,8 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLButtonElement>(null);
   const titleButton = useRef<HTMLButtonElement>(null);
-  // The request id of the resume or restart waiting for the core, and why the last one failed.
-  const [resuming, setResuming] = useState<string | null>(null);
+  // The resume or restart waiting for the core, and why the last one failed.
+  const [pending, setPending] = useState<{ requestId: string; type: Relaunch } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; point: { x: number; y: number } } | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -125,26 +127,26 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
   }, [visible, id, card.status]);
 
   useEffect(() => {
-    setResuming(null);
+    setPending(null);
     setFailure(null);
   }, [card.status, id]);
 
   useEffect(() => {
-    if (resuming === null || !error || error.requestId !== resuming) return;
-    setResuming(null);
+    if (pending === null || !error || error.requestId !== pending.requestId) return;
+    setPending(null);
     setFailure(error.message);
-  }, [error, resuming]);
+  }, [error, pending]);
 
   useEffect(() => {
-    if (resuming === null) return;
-    const timer = setTimeout(() => setResuming(null), RESUME_WAIT_MS);
+    if (pending === null) return;
+    const timer = setTimeout(() => setPending(null), RESUME_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [resuming]);
+  }, [pending]);
 
-  const relaunch = (type: 'board.session.resume' | 'board.session.restart') => () => {
-    if (resuming !== null) return;
+  const relaunch = (type: Relaunch) => () => {
+    if (pending !== null) return;
     const requestId = crypto.randomUUID();
-    setResuming(requestId);
+    setPending({ requestId, type });
     setFailure(null);
     focusAfter.current = attaches.current;
     send({ type, requestId, cardId: id, ...sizeOf(element.current) });
@@ -165,6 +167,24 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
     if (title !== null && title !== card.title) send({ type: 'board.card.rename', cardId: id, title });
     refocusTitle.current = via === 'key';
     setRenaming(false);
+  };
+
+  // The bar's primary button takes the focus when a stopped card opens; a failed card that can resume also offers a fresh start.
+  const relaunchButton = (type: Relaunch, label: string, primary: boolean) => {
+    const busy = pending?.type === type;
+    return (
+      <button
+        ref={primary ? action : undefined}
+        type="button"
+        className={`${primary ? 'bsess-primary' : 'bsess-secondary'}${busy ? ' is-loading' : ''}`}
+        aria-label={label}
+        aria-busy={busy}
+        onClick={relaunch(type)}
+      >
+        <span className="bsess-label">{label}</span>
+        {busy && <span className="bspin" aria-hidden="true" />}
+      </button>
+    );
   };
 
   const chip = statusChip(card);
@@ -233,31 +253,10 @@ export function SessionView({ card, hub, visible, send, onBack, permissionLabel,
                 </span>
               )}
             </div>
-            {resumable ? (
-              <button
-                ref={action}
-                type="button"
-                className={resuming ? 'bsess-primary is-loading' : 'bsess-primary'}
-                aria-label="Resume"
-                aria-busy={resuming !== null}
-                onClick={relaunch('board.session.resume')}
-              >
-                <span className="bsess-label">Resume</span>
-                {resuming && <span className="bspin" aria-hidden="true" />}
-              </button>
-            ) : (
-              <button
-                ref={action}
-                type="button"
-                className={resuming ? 'bsess-primary is-loading' : 'bsess-primary'}
-                aria-label="Start again"
-                aria-busy={resuming !== null}
-                onClick={relaunch('board.session.restart')}
-              >
-                <span className="bsess-label">Start again</span>
-                {resuming && <span className="bspin" aria-hidden="true" />}
-              </button>
-            )}
+            <div className="bsess-actions">
+              {resumable && card.status === 'failed' && relaunchButton('board.session.restart', 'Start again', false)}
+              {resumable ? relaunchButton('board.session.resume', 'Resume', true) : relaunchButton('board.session.restart', 'Start again', true)}
+            </div>
           </div>
         )}
       </section>

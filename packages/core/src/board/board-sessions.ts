@@ -182,7 +182,7 @@ export class BoardSessions {
     if (live === undefined) return;
     const failed = code !== null && code !== 0 && !live.typed && Date.now() - live.startedAt < FAILED_LAUNCH_MS;
     if (!this.step(live, failed ? 'fail' : 'exit')) return;
-    if (failed) live.failure = failureLine(live.screen.text) ?? `Exited with code ${code} right after launch.`;
+    if (failed) live.failure = failureLine(live.screen.exitText) ?? `Exited with code ${code} right after launch.`;
     this.emit();
   }
 
