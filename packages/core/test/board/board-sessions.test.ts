@@ -821,4 +821,30 @@ describe('BoardSessions', () => {
     expect(cardOf(h, opencode).failure).toBe('Error: Session not found: ses_nope');
     expect(cardOf(h, silent).failure).toBe('Exited with code 3 right after launch.');
   });
+
+  it('does not read a screen as a startup question once the first prompt is in', async () => {
+    const h = setup();
+    const id = await startCard(h, 'claude');
+    await send(h, id, 'prompt', { prompt: 'Why does it say not logged in?' });
+    await send(h, id, 'turn-end');
+    h.sessions.seen(id);
+    expect(statusOf(h, id)).toBe('idle');
+    await vi.advanceTimersByTimeAsync(3000);
+
+    h.sessions.output(id, 'Not logged in · Run /login');
+
+    expect(statusOf(h, id)).toBe('idle');
+  });
+
+  it('ignores the signals only the core may send', async () => {
+    const h = setup();
+    const id = await startCard(h);
+
+    await send(h, id, 'question');
+    expect(statusOf(h, id)).toBe('idle');
+    await send(h, id, 'prompt');
+    await send(h, id, 'fail');
+
+    expect(cardOf(h, id)).toMatchObject({ status: 'working', failure: null });
+  });
 });

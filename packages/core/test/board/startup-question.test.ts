@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksAtStartup, stripAnsi } from '../../src/board/startup-question';
+import { asksAtStartup, ScreenTail, stripAnsi } from '../../src/board/startup-question';
 
 describe('asksAtStartup', () => {
   it('ignores terminal mode sequences and the shortcuts footer', () => {
@@ -38,6 +38,18 @@ describe('stripAnsi', () => {
     expect(stripAnsi('\x1b]0;claude\x07Do you trust')).toBe('Do you trust');
     expect(stripAnsi('\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\')).toBe('link');
     expect(stripAnsi('\x1b7saved\x1b8 and \x1b=keypad')).toBe('saved and keypad');
+    expect(stripAnsi('\x1bP+q4d73\x1b\\ready')).toBe('ready');
     expect(stripAnsi('no escapes\r\nat all')).toBe('no escapes\r\nat all');
+  });
+});
+
+describe('ScreenTail', () => {
+  it('completes an escape sequence that a chunk ended in the middle of', () => {
+    const tail = new ScreenTail();
+
+    tail.push('Sign\x1b[3;');
+    tail.push('8Hin');
+
+    expect(tail.text).toBe('Signin');
   });
 });
