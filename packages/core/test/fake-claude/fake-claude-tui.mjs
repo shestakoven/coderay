@@ -2,11 +2,16 @@
 //   FAKE_CLAUDE_TUI_TOOL    {"name","input"}: every turn runs this tool between the prompt and the answer.
 //   FAKE_CLAUDE_TUI_SLOW_MS every turn waits this long for Esc before it answers; Esc interrupts it.
 //   FAKE_CLAUDE_TUI_HOOK_SESSION the session id the turn hooks report, as another claude's would.
+// With --mcp-config it connects to the coderay server at start, as claude does. Typed commands:
+//   /plan <json>    calls propose_plan with the JSON      /review <json>  calls show_review with the JSON
+//   /ask            asks "Allow Bash? (y/n)" (Notification hook, permission_prompt); the turn waits for a typed y or n
 // The answer is printed after the Stop hook: a test that sees it on screen knows CodeRay has seen the turn end. "/exit" quits.
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -15,11 +20,12 @@ const flag = (name) => {
 };
 const sessionId = flag('--resume') ?? flag('--session-id') ?? 'fake-session';
 const settings = flag('--settings') ? JSON.parse(readFileSync(flag('--settings'), 'utf8')) : null;
+const mcpConfig = flag('--mcp-config') ? JSON.parse(readFileSync(flag('--mcp-config'), 'utf8')) : null;
 const tool = process.env.FAKE_CLAUDE_TUI_TOOL ? JSON.parse(process.env.FAKE_CLAUDE_TUI_TOOL) : null;
 const slowMs = Number(process.env.FAKE_CLAUDE_TUI_SLOW_MS ?? 0);
 const transcript = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', realpathSync(process.cwd()).replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}.jsonl`);
 
-const say = (text) => process.stdout.write(`${text}\r\n`);
+const say = (text) => process.stdout.write(`${text.replace(/\r?\n/g, '\r\n')}\r\n`);
 const record = (entry) => {
   if (process.env.FAKE_CLAUDE_RECORD) appendFileSync(process.env.FAKE_CLAUDE_RECORD, `${JSON.stringify(entry)}\n`);
 };
@@ -49,10 +55,10 @@ function runHook(hook, payload) {
   });
 }
 
-async function fire(event, fields = {}, toolName) {
+async function fire(event, fields = {}, target) {
   const reported = event === 'SessionStart' ? sessionId : (process.env.FAKE_CLAUDE_TUI_HOOK_SESSION ?? sessionId);
   const payload = JSON.stringify({ session_id: reported, transcript_path: transcript, cwd: process.cwd(), permission_mode: 'default', hook_event_name: event, ...fields });
-  const matches = (entry) => toolName === undefined || !entry.matcher || entry.matcher === '*' || new RegExp(`^(?:${entry.matcher})$`).test(toolName);
+  const matches = (entry) => target === undefined || !entry.matcher || entry.matcher === '*' || new RegExp(`^(?:${entry.matcher})$`).test(target);
   let verdict = { allowed: true, reason: '' };
   for (const entry of (settings?.hooks?.[event] ?? []).filter(matches)) {
     for (const hook of entry.hooks ?? []) {
@@ -63,20 +69,77 @@ async function fire(event, fields = {}, toolName) {
   return verdict;
 }
 
-async function useTool() {
-  const id = 'toolu_fake_tui';
-  const input = tool.input ?? {};
-  append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: tool.name, input }] } });
-  const verdict = await fire('PreToolUse', { tool_name: tool.name, tool_input: input, tool_use_id: id }, tool.name);
-  record({ hook: { id, tool: tool.name, ...verdict } });
-  if (!verdict.allowed) {
-    say(`✗ ${tool.name} denied: ${verdict.reason}`);
-    append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: verdict.reason }] } });
-    return;
+const connectCoderay = async () => {
+  const server = mcpConfig?.mcpServers?.coderay;
+  if (!server) return null;
+  try {
+    const client = new Client({ name: 'fake-claude', version: '0.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers ?? {} } }));
+    await client.listTools();
+    return client;
+  } catch (error) {
+    say(`✗ MCP server coderay failed to connect: ${error.message}`);
+    return null;
   }
-  say(`✓ ${tool.name} done`);
-  await fire('PostToolUse', { tool_name: tool.name, tool_input: input, tool_response: 'ok', tool_use_id: id }, tool.name);
-  append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+};
+const coderay = connectCoderay();
+
+async function callCoderay(name, input) {
+  const client = await coderay;
+  if (client === null) return { text: 'MCP server coderay is not connected', isError: true };
+  try {
+    const result = await client.callTool({ name, arguments: input });
+    return { text: (result.content ?? []).map((part) => part.text ?? '').join('\n'), isError: result.isError === true };
+  } catch (error) {
+    return { text: String(error?.message ?? error), isError: true };
+  }
+}
+
+let toolCalls = 0;
+async function useTool({ name, input = {} }, call = async () => ({ text: 'ok', isError: false })) {
+  const id = `toolu_fake_tui_${(toolCalls += 1)}`;
+  append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const verdict = await fire('PreToolUse', { tool_name: name, tool_input: input, tool_use_id: id }, name);
+  record({ hook: { id, tool: name, ...verdict } });
+  if (!verdict.allowed) {
+    say(`✗ ${name} denied: ${verdict.reason}`);
+    append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: verdict.reason }] } });
+    return { text: verdict.reason, isError: true };
+  }
+  const result = await call();
+  say(`${result.isError ? '✗' : '✓'} ${name} ${result.isError ? 'failed' : 'done'}`);
+  await fire('PostToolUse', { tool_name: name, tool_input: input, tool_response: result.text, tool_use_id: id }, name);
+  append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: result.text, ...(result.isError ? { is_error: true } : {}) }] } });
+  return result;
+}
+
+let question = null;
+async function askPermission() {
+  const answered = new Promise((resolve) => {
+    question = (text) => {
+      question = null;
+      resolve(text);
+    };
+  });
+  say('Allow Bash? (y/n)');
+  await fire('Notification', { message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }, 'permission_prompt');
+  const allowed = /^y(es)?$/i.test((await answered).trim());
+  return allowed ? { text: 'Bash allowed by the owner', isError: false } : { text: 'Bash denied by the owner', isError: true };
+}
+
+const MCP_COMMANDS = { plan: 'propose_plan', review: 'show_review' };
+async function runCommand(prompt) {
+  if (prompt === '/ask') return askPermission();
+  const match = /^\/(plan|review)\s+([\s\S]+)$/.exec(prompt);
+  if (match === null) return null;
+  const toolName = MCP_COMMANDS[match[1]];
+  let input;
+  try {
+    input = JSON.parse(match[2]);
+  } catch (error) {
+    return { text: `/${match[1]} takes a JSON argument: ${error.message}`, isError: true };
+  }
+  return useTool({ name: `mcp__coderay__${toolName}`, input }, () => callCoderay(toolName, input));
 }
 
 let escape = null;
@@ -96,7 +159,7 @@ async function turn(prompt) {
   append({ type: 'user', message: { role: 'user', content: prompt } });
   await fire('UserPromptSubmit', { prompt });
   say('● working');
-  if (tool) await useTool();
+  if (tool) await useTool(tool);
   if (slowMs > 0) {
     const interrupted = waitForEscape(slowMs);
     say('● thinking slowly, Esc interrupts');
@@ -106,20 +169,25 @@ async function turn(prompt) {
       return;
     }
   }
-  const answer = `fake answer to: ${prompt}`;
+  const { text: answer, isError } = (await runCommand(prompt)) ?? { text: `fake answer to: ${prompt}`, isError: false };
   append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } });
   await fire('Stop', { last_assistant_message: answer, stop_hook_active: false });
-  say(`● ${answer}`);
+  say(`${isError ? '✗' : '●'} ${answer}`);
 }
 
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
 let line = '';
 let busy = false;
+let pasting = false;
 const ask = () => process.stdout.write('> ');
+const listening = () => !busy || question !== null;
 
 function submit() {
   const prompt = line;
   line = '';
   say('');
+  if (question !== null) return prompt === '' ? undefined : question(prompt);
   if (prompt === '/exit') {
     say('bye');
     process.stdout.write('', () => process.exit(0));
@@ -133,9 +201,24 @@ function submit() {
   });
 }
 
+// The owner's message from the board arrives as a paste; its newlines stay in the message.
+function onPaste(chunk) {
+  const body = pasting ? chunk : chunk.slice(PASTE_START.length);
+  const end = body.indexOf(PASTE_END);
+  pasting = end === -1;
+  if (listening()) insert(end === -1 ? body : body.slice(0, end));
+  if (end !== -1 && body.length > end + PASTE_END.length) onInput(body.slice(end + PASTE_END.length));
+}
+
+function insert(text) {
+  line += text;
+  process.stdout.write(text.replace(/\r?\n/g, '\r\n'));
+}
+
 function onInput(chunk) {
   if (chunk === '\x1b') return escape?.();
-  if (chunk.startsWith('\x1b') || busy) return;
+  if (pasting || chunk.startsWith(PASTE_START)) return onPaste(chunk);
+  if (chunk.startsWith('\x1b') || !listening()) return;
   for (const char of chunk) {
     if (char === '\r' || char === '\n') submit();
     else if (char === '\x7f') {

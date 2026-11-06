@@ -205,14 +205,18 @@ export async function startHub(names: string[]): Promise<Hub> {
 }
 
 // `codex` and `opencode` name a scenario of their fake; null runs the core without that engine. `onboarded: false` starts with a fresh
-// home, where the background AI is Auto and the first-run screen shows.
+// home, where the background AI is Auto and the first-run screen shows. `commit: true` commits the fixture, so the project has a HEAD.
 export async function startCore(
-  scenario: string, env: NodeJS.ProcessEnv = {}, fixture = 'tiny', codex: string | null = null, opencode: string | null = null, { onboarded = true }: { onboarded?: boolean } = {},
+  scenario: string, env: NodeJS.ProcessEnv = {}, fixture = 'tiny', codex: string | null = null, opencode: string | null = null, { onboarded = true, commit = false }: { onboarded?: boolean; commit?: boolean } = {},
 ): Promise<Core> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'ide-e2e-')));
   const root = join(base, 'project');
   cpSync(join(REPO, 'e2e/fixtures', fixture), root, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: root });
+  if (commit) {
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'], { cwd: root });
+  }
   const { home, bin } = prepareHome(base, { onboarded });
   const record = join(base, 'fake-claude-record.jsonl');
   const core = await spawnCore(
