@@ -45,4 +45,13 @@ describe('ProjectPalette', () => {
     screen.fire(screen.find((host) => host.props.role === 'dialog')!, 'onKeyDown', { key: 'Enter' });
     expect([onOpen.mock.calls, onSwitch.mock.calls.length]).toEqual([[['p-beta', 'c-9'], ['p-beta', 'c-9']], 0]);
   });
+
+  it('says in its labels that it finds sessions too', () => {
+    const screen = mountTree(
+      <ProjectPalette projects={[project('p-alpha', 'alpha')]} labels={{}} recent={[]} recency={[]} mac statusOf={() => IDLE} keyOf={() => ''} sessions={[]} onSwitch={noop} onRecent={noop} onAction={noop} onOpen={noop} onClose={noop} />,
+    );
+    const labelled = [screen.find((host) => host.props.role === 'dialog'), screen.find((host) => host.tag === 'input')].map((host) => String(host?.props['aria-label'] ?? ''));
+
+    expect(labelled.map((label) => /session/i.test(label))).toEqual([true, true]);
+  });
 });

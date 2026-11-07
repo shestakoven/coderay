@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BoardView, CardPlanView, CardReviewView, CardView, ClientMessage, HubProject } from '@ide/protocol';
-import { ProjectBoard } from '../src/shell/ProjectBoard';
+import { ProjectBoard, type OpenRequest } from '../src/shell/ProjectBoard';
 import { card } from './board-fixtures';
+import { demoSnapshot } from './snapshot';
 import { mountTree, textOf } from './fake-tree';
 import { memoryStorage } from './memory-storage';
 
@@ -237,5 +238,25 @@ describe('ProjectBoard and an account switch', () => {
     expect([toast() && textOf(toast()!), board.session() !== undefined]).toEqual([
       ['Could not carry the conversation to ann@x.test: No transcript for this session.'].join(''), true,
     ]);
+  });
+
+  it('opens a session chosen in the palette while the Overview tab is shown', () => {
+    const state = { openRequest: null as OpenRequest | null };
+    function Harness() {
+      return <ProjectBoard project={project} token="x" active settingsRequest={0} openRequest={state.openRequest} onBadge={noop} onBusy={noop} onStatus={noop} onReview={noop} onLimits={noop} />;
+    }
+    const screen = mountTree(<Harness />);
+    link.onStatus!('open');
+    link.onMessage!({ type: 'board.snapshot', board: boardOf(card('p1', 'idle')) });
+    link.onMessage!({ type: 'map.snapshot', snapshot: { ...demoSnapshot(), overview: { groups: [{ id: 'g' }] } as never } });
+    const tab = (name: string) => screen.all((host) => host.props.role === 'tab').find((host) => textOf(host).trim() === name)!;
+    const selected = () => ['Board', 'Overview'].map((name) => String(tab(name).props['aria-selected']));
+    const session = () => screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess'));
+
+    screen.fire(tab('Overview'), 'onClick');
+    expect([selected(), session()]).toEqual([['false', 'true'], undefined]);
+    state.openRequest = { projectId: 'proj', cardId: 'p1', seq: 1 };
+    void screen.tree;
+    expect([selected(), session() !== undefined]).toEqual([['true', 'false'], true]);
   });
 });

@@ -475,5 +475,39 @@ describe('BoardScreen QA findings', () => {
     quit!();
     expect(undone.deletes()).toEqual([]);
   });
-});
 
+  it('Cmd+Z or Ctrl+Z undoes a column delete while its toast shows', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, listener: Listener) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(listener),
+      removeEventListener: (type: string, listener: Listener) => void listeners.get(type)?.delete(listener),
+      requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
+      setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args), clearTimeout: (id: Parameters<typeof clearTimeout>[0]) => globalThis.clearTimeout(id),
+      matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+    });
+    const deleteDone = () => {
+      const mounted = openMenu('col-done');
+      mounted.screen.fire(mounted.item('Delete'), 'onClick');
+      const deletes = () => mounted.send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.column.delete');
+      return { ...mounted, deletes };
+    };
+    const press = (init: Record<string, unknown>) => dispatch('keydown', {
+      key: 'z', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, defaultPrevented: false, target: { closest: () => null, tagName: 'DIV' },
+      preventDefault: noop, stopPropagation: noop, ...init,
+    });
+
+    for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+      const undone = deleteDone();
+      press(init);
+      vi.advanceTimersByTime(60_000);
+      expect([JSON.stringify(init), undone.deletes(), undone.column('col-done') !== undefined]).toEqual([JSON.stringify(init), [], true]);
+    }
+
+    // A plain z and a redo are not an undo.
+    const kept = deleteDone();
+    press({});
+    press({ metaKey: true, shiftKey: true });
+    vi.advanceTimersByTime(6_000);
+    expect(kept.deletes()).toEqual([{ type: 'board.column.delete', columnId: 'col-done' }]);
+  });
+});

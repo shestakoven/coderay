@@ -275,6 +275,17 @@ describe('SessionView', () => {
     ]).toEqual([[1, [true]], [1, [true]], [1, [false]]]);
   });
 
+  it('reserves header slots for context and branch, so their arrival moves nothing', () => {
+    const bare = card('k1', 'working', { engine: 'claude' });
+    const full: CardView = { ...bare, workdir: { path: '/work/tree', branch: 'feat/x' }, control: { ...bare.control, context: { used: 50_000, window: 200_000 } } };
+    const { screen, update } = mountView(bare);
+    const slots = () => screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess-permission'))!.parent!.children.length;
+
+    const before = slots();
+    update({ card: full });
+    expect([before > 1, slots()]).toEqual([true, before]);
+  });
+
   it('attaches the terminal again when its tab changes', () => {
     const tab = (generation: number): TerminalTab => ({ id: 'd1', kind: 'board', title: 'claude', exited: false, generation });
     const first = tab(1);

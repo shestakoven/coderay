@@ -76,4 +76,10 @@ describe('ownerNotify', () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(String(log.mock.calls[0]?.[0])).toContain(path);
   });
+
+  it('does not log a notify the owner turned off with an empty list', () => {
+    const log = logged();
+    expect(ownerNotify(configAt('notify = []\n'))).toBeNull();
+    expect(log).not.toHaveBeenCalled();
+  });
 });

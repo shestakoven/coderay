@@ -303,3 +303,23 @@ describe('TerminalHub replay and first input', () => {
     expect([typed.every((message) => message.id === 'agent'), typed.map((message) => message.data).join('')]).toEqual([true, 'clear\r']);
   });
 });
+
+describe('TerminalHub after a board terminal closed', () => {
+  it('keeps the last screen of a closed board terminal until a terminal opens under the same id, and disposes any other kind', () => {
+    const { hub } = hubWithSpies();
+    const card = (): TerminalInfo => info('card-1', { kind: 'board', title: 'claude' });
+
+    hub.opened(card());
+    hub.output('card-1', 'the last screen');
+    hub.closed('card-1');
+    expect([terminalOf(0).disposed, hub.tabs().map((tab) => [tab.id, tab.exited])]).toEqual([false, [['card-1', true]]]);
+
+    // Resume: the new terminal replaces the kept one.
+    hub.opened(card());
+    expect([terminalOf(0).disposed, xterm.FakeTerminal.all.length, terminalOf(1).disposed, hub.tabs().map((tab) => [tab.id, tab.exited])]).toEqual([true, 2, false, [['card-1', false]]]);
+
+    hub.opened(info('plain'));
+    hub.closed('plain');
+    expect([terminalOf(2).disposed, hub.tabs().map((tab) => tab.id)]).toEqual([true, ['card-1']]);
+  });
+});

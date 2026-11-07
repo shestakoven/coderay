@@ -50,7 +50,7 @@ describe('Onboarding', () => {
     const title = descendants(screen.output).find((element) => element.props.id === dialog.props['aria-labelledby']);
     expect([dialog.props['aria-modal'], textOf(title?.props.children as ReactNode)]).toEqual(['true', 'Background AI']);
     expect(rows(screen.output)).toEqual([
-      'Claude CodeNot installedInstall Claude Code: claude is not on the PATH.', 'CodexSigned outCodex is signed out: run codex login.', 'opencodeReadyIn use',
+      'Claude CodeNot installedInstall Claude Code: claude is not on the PATH.', 'CodexSigned outCodex is signed out: run codex login.', 'opencodeReady',
     ]);
     expect(tones(screen.output)).toEqual(['muted', 'warn', 'ok']);
     expect(labels(screen.output)).toEqual(["Use what's found", 'Choose an engine…', 'Continue without AI', 'Skip']);
@@ -89,5 +89,12 @@ describe('Onboarding', () => {
     expect(rows(screen.output)).toEqual(['Claude CodeChecking…', 'CodexChecking…', 'opencodeReady']);
     expect([labels(screen.output), tones(screen.output), all(screen.output, 'ul')[0]?.props['aria-busy']]).toEqual([['Choose an engine…', 'Skip'], ['muted', 'muted', 'ok'], true]);
     expect(foot(screen.output)).toContain('Skip keeps Claude Code.');
+  });
+
+  it('shows In use only once the owner made a choice', () => {
+    const chosen: BackgroundAiView = { ...view, choice: { mode: 'engine', engine: 'opencode' } as BackgroundAiView['choice'] };
+    const inUse = (shown: BackgroundAiView) => rows(mount(() => Onboarding({ view: shown, ...handlers() })).output).map((row) => row.includes('In use'));
+
+    expect([inUse(view), inUse(chosen)]).toEqual([[false, false, false], [false, false, true]]);
   });
 });

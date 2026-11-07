@@ -20,4 +20,11 @@ describe('ShellTitle', () => {
     expect(new ShellTitle().feed('ls\t\r')).toBeNull();
     expect(new ShellTitle().feed('l\x1b[Ds\r')).toBeNull();
   });
+
+  it('lets a control key end the guess, and a cleared line start a new one', () => {
+    // Ctrl-C and Ctrl-A leave a line that is not what was typed.
+    expect([new ShellTitle().feed('ls\x03\r'), new ShellTitle().feed('ls\x01\r')]).toEqual([null, null]);
+    // Ctrl-U clears the line: what comes after it is the command.
+    expect(new ShellTitle().feed('lss\x15ls\r')).toBe('ls');
+  });
 });
