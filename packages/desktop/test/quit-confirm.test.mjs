@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTitles, quitDecision, quitQuestion } from '../quit-confirm.mjs';
+import { busyForQuit, cleanTitles, quitDecision, quitQuestion } from '../quit-confirm.mjs';
 
 describe('quitDecision', () => {
   it('quits at once with no busy sessions', () => {
@@ -38,6 +38,17 @@ describe('cleanTitles', () => {
     expect(cleanTitles(titles)).toEqual(titles.slice(0, 50));
     expect(cleanTitles(titles.slice(0, 50))).toHaveLength(50);
     expect(cleanTitles(['', ...titles])).toEqual(titles.slice(0, 50));
+  });
+});
+
+describe('busyForQuit', () => {
+  it('asks from the remembered list when no window answers', () => {
+    expect(busyForQuit(false, null, ['a'])).toEqual(['a']);
+  });
+
+  it("the window's answer wins over the remembered list", () => {
+    expect(busyForQuit(true, ['b'], ['a'])).toEqual(['b']);
+    expect(busyForQuit(true, [], ['a'])).toEqual([]);
   });
 });
 
