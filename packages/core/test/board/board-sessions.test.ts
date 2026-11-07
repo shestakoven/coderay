@@ -1448,3 +1448,35 @@ describe('BoardSessions', () => {
     });
   });
 });
+
+describe("a codex card's chained notify", () => {
+  const hookConfig = (h: Harness, id: string): Record<string, unknown> => JSON.parse(readFileSync(join(h.runDir, `board-${id}.hook.json`), 'utf8')) as Record<string, unknown>;
+  const accountWith = (h: Harness, engine: EngineId, configToml: string): string => {
+    const account = addAccount(h, engine);
+    const dir = h.accounts[engine].homeDir(account)!;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'config.toml'), configToml);
+    return account;
+  };
+
+  it("takes the owner's notify command from the account's config.toml", async () => {
+    const h = setup();
+    const account = accountWith(h, 'codex', 'notify = ["owner-cmd", "--flag"]\n');
+
+    const id = await h.sessions.start(h.columnId, { engine: 'codex', accountId: account, model: null }, 100, 30);
+
+    expect(hookConfig(h, id).chain).toEqual(['owner-cmd', '--flag']);
+  });
+
+  it('has none without a notify, and a claude card never has one', async () => {
+    const h = setup();
+    const plain = accountWith(h, 'codex', 'model = "gpt-6"\n');
+    const withNotify = accountWith(h, 'claude', 'notify = ["owner-cmd"]\n');
+
+    const codex = await h.sessions.start(h.columnId, { engine: 'codex', accountId: plain, model: null }, 100, 30);
+    const claude = await h.sessions.start(h.columnId, { engine: 'claude', accountId: withNotify, model: null }, 100, 30);
+
+    expect(hookConfig(h, codex)).not.toHaveProperty('chain');
+    expect(hookConfig(h, claude)).not.toHaveProperty('chain');
+  });
+});

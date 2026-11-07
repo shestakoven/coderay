@@ -78,4 +78,12 @@ describe('board-notify chaining to the owner notify', () => {
     expect(await run([hookConfig(url, [join(dir, 'no-such-command')]), COMPLETE])).toEqual({ code: 0, stdout: '' });
     expect(posts).toHaveLength(2);
   });
+
+  it("still runs the owner's notify when the core is down", async () => {
+    const owner = ownerCommand(tempDir('ide-board-owner-'));
+
+    expect(await run([hookConfig('http://127.0.0.1:1/board-event', owner.chain), COMPLETE])).toEqual({ code: 0, stdout: '' });
+
+    expect(JSON.parse(readFileSync(owner.file, 'utf8'))).toEqual([COMPLETE]);
+  });
 });

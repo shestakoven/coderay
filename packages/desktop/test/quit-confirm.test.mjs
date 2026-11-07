@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { busyForQuit, cleanTitles, quitDecision, quitQuestion } from '../quit-confirm.mjs';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { busyForQuit, cleanTitles, quitDecision, quitQuestion, rememberBusy, rememberedBusy } from '../quit-confirm.mjs';
 
 describe('quitDecision', () => {
   it('quits at once with no busy sessions', () => {
@@ -49,6 +49,28 @@ describe('busyForQuit', () => {
   it("the window's answer wins over the remembered list", () => {
     expect(busyForQuit(true, ['b'], ['a'])).toEqual(['b']);
     expect(busyForQuit(true, [], ['a'])).toEqual([]);
+  });
+
+  it('falls back to the remembered list when the open window did not answer in time', () => {
+    expect(busyForQuit(true, null, ['a'])).toEqual(['a']);
+    expect(busyForQuit(true, null, null)).toBeNull();
+    expect(busyForQuit(false, null, null)).toBeNull();
+  });
+});
+
+describe('rememberBusy', () => {
+  it('keeps the cleaned list the window reported, and forgets it on null or a non-list', () => {
+    onTestFinished(() => rememberBusy(null));
+    rememberBusy(['  Fix login ', '', 'Fix login', 7, 'Add search']);
+    expect(rememberedBusy()).toEqual(['Fix login', 'Add search']);
+    rememberBusy([]);
+    expect(rememberedBusy()).toEqual([]);
+    rememberBusy(['Fix login']);
+    rememberBusy(null);
+    expect(rememberedBusy()).toBeNull();
+    rememberBusy(['Fix login']);
+    rememberBusy('Fix login');
+    expect(rememberedBusy()).toBeNull();
   });
 });
 
