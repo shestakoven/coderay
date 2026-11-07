@@ -251,7 +251,7 @@ export function SchemePane({
         {map && snapshot && (
           <ReactFlowProvider key={shown}>
             <div className="scheme-map">
-              {shown === 'c4' ? (
+              {shown === 'c4' ? snapshot.c4 && (
                 <PlanOverlayContext.Provider value={overlay}>
                   <C4View snapshot={snapshot} model={snapshot.c4} dragging={dragging} onSelectionChange={holds.c4} />
                 </PlanOverlayContext.Provider>

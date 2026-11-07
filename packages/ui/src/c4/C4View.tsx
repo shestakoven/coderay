@@ -30,7 +30,7 @@ import { DEFAULT_LAYOUT, handlePositions, type LayoutSettings } from '../map/lay
 import { loadC4Layout, saveC4Layout, type C4Layout } from './c4-layout';
 
 // Started on the first layout: a worker at module load breaks every place that only imports the view.
-let elk: ELK | null = null;
+let elk: InstanceType<typeof ELK> | null = null;
 const C4_LAYOUT_FIELDS: (keyof LayoutSettings)[] = ['direction', 'edgeStyle', 'density'];
 
 const ICONS: Record<string, string> = {
