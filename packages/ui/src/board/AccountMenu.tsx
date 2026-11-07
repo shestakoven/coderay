@@ -22,10 +22,16 @@ export function accountName(card: CardView, accounts: readonly EngineAccountsVie
   return accountChoices(card, accounts).find((choice) => choice.id === card.accountId)?.label ?? 'Account';
 }
 
+/** An agent card whose engine has accounts of CodeRay's: System alone is nothing to switch between. */
+export function canSwitch(card: CardView, accounts: readonly EngineAccountsView[]): boolean {
+  return card.engine !== 'shell' && (accounts.find((entry) => entry.engine === card.engine)?.accounts.length ?? 0) > 0;
+}
+
 /** A switch restarts the CLI: a card that is busy or waiting on the owner asks first. */
 export function switchQuestion(card: CardView, choice: AccountChoice): { title: string; body: string } | null {
   if (card.status !== 'working' && card.status !== 'needs-you') return null;
-  return { title: `Switch "${card.title}" to ${choice.label}?`, body: 'It is working now and will restart.' };
+  const body = card.status === 'working' ? 'It is working now and will restart.' : 'It is waiting for your answer and will restart.';
+  return { title: `Switch "${card.title}" to ${choice.label}?`, body };
 }
 
 const CheckIcon = () => (

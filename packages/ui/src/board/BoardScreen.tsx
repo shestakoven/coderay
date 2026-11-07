@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { MAX_COLUMNS, type BoardClientMessage, type BoardView, type CardView, type ModelInfo } from '@ide/protocol';
+import { MAX_COLUMNS, type BoardClientMessage, type BoardView, type CardView, type EngineAccountsView, type ModelInfo } from '@ide/protocol';
+import { AccountMenu, canSwitch, switchQuestion, type AccountChoice } from './AccountMenu';
 import { BoardCard, type DragLook } from './BoardCard';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { AddColumn, ColumnHeader, PlusIcon, type ColumnTone, type Via } from './ColumnHeader';
@@ -19,6 +20,8 @@ export interface BoardScreenProps {
   models: ModelInfo[];
   /** The account a card runs under, as its meta line names it; null leaves it out. */
   accountLabel?: (card: CardView) => string | null;
+  /** Each engine's accounts: a card's menu offers to switch an agent card whose engine has some. */
+  accounts?: EngineAccountsView[];
 }
 
 interface OpenMenu {
@@ -72,11 +75,17 @@ function whereIs(board: BoardView, place: CardPlace): string {
   return column ? `${column.name}, position ${place.toIndex + 1} of ${column.cardIds.length}` : '';
 }
 
-export function BoardScreen({ board, send, onOpen, onNewSession, models, accountLabel }: BoardScreenProps) {
+// The size a switched session starts at, until its terminal is shown and fits.
+const SWITCH_SIZE = { cols: 80, rows: 24 };
+const NO_ACCOUNTS: EngineAccountsView[] = [];
+
+export function BoardScreen({ board, send, onOpen, onNewSession, models, accountLabel, accounts = NO_ACCOUNTS }: BoardScreenProps) {
   const [filter, setFilter] = useState<BoardFilter>('all');
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [accountMenu, setAccountMenu] = useState<{ cardId: string; anchor: HTMLElement } | null>(null);
+  const [switchAsk, setSwitchAsk] = useState<{ cardId: string; choice: AccountChoice; title: string; body: string } | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
   // A move sent to the core shows at once and holds until the next snapshot replaces the board.
   const [pending, setPending] = useState<{ base: BoardView; cardId: string; place: CardPlace } | null>(null);
@@ -271,6 +280,27 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
     else if (columnId) requestFocus('name', columnId);
   };
 
+  const switchTo = (cardId: string, choice: AccountChoice) => {
+    send({ type: 'board.session.switch-account', requestId: crypto.randomUUID(), cardId, accountId: choice.id, ...SWITCH_SIZE });
+    requestFocus('card', cardId);
+  };
+
+  const pickAccount = (card: CardView) => (choice: AccountChoice) => {
+    if (choice.id === card.accountId) {
+      requestFocus('card', card.id);
+      return;
+    }
+    const question = switchQuestion(card, choice);
+    if (question) setSwitchAsk({ cardId: card.id, choice, ...question });
+    else switchTo(card.id, choice);
+  };
+
+  const closeAccountMenu = (reason: MenuClose) => {
+    const cardId = accountMenu?.cardId;
+    setAccountMenu(null);
+    if (cardId && (reason === 'escape' || reason === 'tab')) requestFocus('card', cardId);
+  };
+
   const cancelDelete = (cardId: string) => {
     setConfirming(null);
     requestFocus('card', cardId);
@@ -341,6 +371,7 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   const style = { '--board-cols': columns } as CSSProperties;
   const menuCard = menu ? settled.cards[menu.cardId] : undefined;
   const confirmCard = confirming ? settled.cards[confirming] : undefined;
+  const accountCard = accountMenu ? settled.cards[accountMenu.cardId] : undefined;
 
   return (
     <div className={dragging ? 'board is-dragging' : 'board'}>
@@ -432,8 +463,27 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
             send({ type: 'board.session.stop', cardId: menuCard.id });
             requestFocus('card', menuCard.id);
           }}
+          onSwitchAccount={canSwitch(menuCard, accounts) ? () => setAccountMenu({ cardId: menuCard.id, anchor: menu.anchor }) : undefined}
           onDelete={() => setConfirming(menuCard.id)}
           onClose={closeMenu}
+        />
+      )}
+      {accountCard && accountMenu && (
+        <AccountMenu card={accountCard} accounts={accounts} anchor={accountMenu.anchor} onPick={pickAccount(accountCard)} onClose={closeAccountMenu} />
+      )}
+      {switchAsk && (
+        <ConfirmDialog
+          title={switchAsk.title}
+          body={switchAsk.body}
+          confirm="Switch"
+          onConfirm={() => {
+            setSwitchAsk(null);
+            switchTo(switchAsk.cardId, switchAsk.choice);
+          }}
+          onCancel={() => {
+            setSwitchAsk(null);
+            requestFocus('card', switchAsk.cardId);
+          }}
         />
       )}
       {confirmCard && (

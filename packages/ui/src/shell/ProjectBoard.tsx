@@ -499,7 +499,10 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
         <div className="pb-main">
           <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (
-              <BoardScreen board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} models={models} accountLabel={accountLabel} />
+              <BoardScreen
+                board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} models={models} accountLabel={accountLabel}
+                accounts={settings?.accounts.engines ?? NO_ACCOUNTS}
+              />
             ) : (
               <div className="pb-wait" aria-busy="true">
                 <div className="pb-wait-cols" aria-hidden="true">

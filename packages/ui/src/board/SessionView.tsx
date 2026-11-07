@@ -10,7 +10,7 @@ import {
   type AskedQuestion, type SchemeMemory, type SchemeResult, type SchemeTab,
 } from '../scheme/SchemePane';
 import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
-import { accountName, AccountMenu, switchQuestion, type AccountChoice } from './AccountMenu';
+import { accountName, AccountMenu, canSwitch, switchQuestion, type AccountChoice } from './AccountMenu';
 import { ContextUse } from './BoardCard';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { NameInput, type Via } from './ColumnHeader';
@@ -502,7 +502,6 @@ export function SessionView({
   const engine = ENGINE_NAMES[card.engine];
   const keys = shortcutLabel();
   const account = accountName(card, accounts);
-  const switchable = card.engine !== 'shell' && (accounts.find((entry) => entry.engine === card.engine)?.accounts.length ?? 0) > 0;
 
   return (
     <div className="bsess">
@@ -674,7 +673,7 @@ export function SessionView({
             send({ type: 'board.session.stop', cardId: id });
             titleButton.current?.focus();
           }}
-          onSwitchAccount={switchable ? () => setAccountMenu(accountButton.current) : undefined}
+          onSwitchAccount={canSwitch(card, accounts) ? () => setAccountMenu(accountButton.current) : undefined}
           onDelete={() => setConfirming(true)}
           onClose={closeMenu}
         />
