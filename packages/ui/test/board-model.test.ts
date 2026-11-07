@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_CONTROL, ENGINE_NAMES as PROTOCOL_ENGINE_NAMES, type BoardView, type CardControl, type CardPlanStatus, type CardPlanView, type CardReviewView, type CardStatus } from '@ide/protocol';
-import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, metaParts, statusChip, type BoardFilter } from '../src/board/board-model';
+import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, metaParts, statusChip, withoutColumn, type BoardFilter } from '../src/board/board-model';
 import { board, card } from './board-fixtures';
 import { THREE_ENGINES } from './model-fixtures';
 
@@ -117,3 +117,20 @@ describe('ENGINE_NAMES', () => {
     expect(ENGINE_NAMES).toEqual({ ...PROTOCOL_ENGINE_NAMES, shell: 'Terminal' });
   });
 });
+
+describe('withoutColumn', () => {
+  it("hands a deleted column's cards to the end of the column on its left, or the next one for the first", () => {
+    expect(shape(withoutColumn(board(), 'col-done'))).toEqual([['t1', 't2', 't3'], ['p1'], ['d1', 'd2']]);
+    expect(shape(withoutColumn(board(), 'col-progress'))).toEqual([['t1', 't2', 't3', 'p1'], [], ['d1', 'd2']]);
+    expect(shape(withoutColumn(board(), 'col-todo'))).toEqual([['p1', 't1', 't2', 't3'], [], ['d1', 'd2']]);
+    expect(withoutColumn(board(), 'col-done').columns.map((column) => column.id)).toEqual(['col-todo', 'col-progress', 'col-review']);
+  });
+
+  it('leaves the board alone for an unknown column or the only one', () => {
+    const only: BoardView = { columns: [{ id: 'c', name: 'Only', cardIds: ['t1'] }], cards: board().cards };
+    expect([withoutColumn(board(), 'nope') === board(), withoutColumn(only, 'c')]).toEqual([false, only]);
+    const view = board();
+    expect(withoutColumn(view, 'nope')).toBe(view);
+  });
+});
+

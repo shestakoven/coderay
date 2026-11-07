@@ -1480,3 +1480,45 @@ describe("a codex card's chained notify", () => {
     expect(hookConfig(h, claude)).not.toHaveProperty('chain');
   });
 });
+
+describe('BoardSessions QA findings', () => {
+  it('a stopped card keeps its branch after a core restart', async () => {
+    const h = setup();
+    const worked = await startCard(h);
+    const never = await startCard(h);
+    h.store.updateCard(worked, { workTop: '/work/tree' });
+
+    // A fresh core has nothing live: the card shows its stored top at once, and the branch once it has been read, with a change to say so.
+    const fresh = h.open();
+    const changes: BoardView[] = [];
+    fresh.onChange((board) => changes.push(structuredClone(board)));
+    expect([fresh.view().cards[worked]!.workdir, fresh.view().cards[never]!.workdir]).toEqual([{ path: '/work/tree', branch: null }, null]);
+    await settle();
+    expect(fresh.view().cards[worked]!.workdir).toEqual({ path: '/work/tree', branch: 'feat/tree' });
+    expect(changes.map((board) => board.cards[worked]!.workdir?.branch)).toEqual(['feat/tree']);
+    // Read once, however many times the board is viewed.
+    expect(h.branchOf.mock.calls.filter(([cwd]) => cwd === '/work/tree')).toHaveLength(1);
+  });
+
+  it('names a terminal after its first command, and only once', async () => {
+    const h = setup();
+    const shell = await startCard(h, 'shell');
+    const agent = await startCard(h, 'claude');
+
+    await type(h, shell, 'ls -la\r');
+    await type(h, agent, 'ls\r');
+    expect(cardOf(h, shell)).toMatchObject({ title: 'Terminal · ls', titleSource: 'prompt' });
+    expect(cardOf(h, agent).title).toBe('claude');
+    await type(h, shell, 'pwd\r');
+    expect(cardOf(h, shell).title).toBe('Terminal · ls');
+  });
+
+  it('a terminal the owner renamed keeps its name', async () => {
+    const h = setup();
+    const shell = await startCard(h, 'shell');
+
+    h.store.updateCard(shell, { title: 'Release 2', titleSource: 'owner' });
+    await type(h, shell, 'ls\r');
+    expect(cardOf(h, shell)).toMatchObject({ title: 'Release 2', titleSource: 'owner' });
+  });
+});

@@ -14,9 +14,9 @@ const COMPLETE = JSON.stringify({
   'input-messages': ['fix the login'], 'last-assistant-message': 'Done.',
 });
 
-function run(args: string[]): Promise<{ code: number | null; stdout: string }> {
+function run(args: string[], env: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [BOARD_NOTIFY_SCRIPT, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(process.execPath, [BOARD_NOTIFY_SCRIPT, ...args], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } });
     onTestFinished(() => {
       child.kill();
     });
@@ -86,4 +86,17 @@ describe('board-notify chaining to the owner notify', () => {
 
     expect(JSON.parse(readFileSync(owner.file, 'utf8'))).toEqual([COMPLETE]);
   });
+
+  it("runs the owner's notify without the card's token, and with the rest of the environment", async () => {
+    const dir = tempDir('ide-board-owner-');
+    const file = join(dir, 'owner-env.json');
+    const script = join(dir, 'owner-env.mjs');
+    writeFileSync(script, "import { writeFileSync } from 'node:fs'; writeFileSync(process.argv[2], JSON.stringify({ token: process.env.CODERAY_MCP_TOKEN ?? null, kept: process.env.OWNER_KEEP ?? null }));");
+    const { url } = await core(file);
+
+    await run([hookConfig(url, [process.execPath, script, file]), COMPLETE], { CODERAY_MCP_TOKEN: 'card-secret', OWNER_KEEP: 'yes' });
+
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ token: null, kept: 'yes' });
+  });
 });
+

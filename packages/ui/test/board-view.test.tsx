@@ -377,10 +377,11 @@ describe('BoardScreen QA findings', () => {
     const columns = () => screen.all((host) => host.props['data-column-id'] !== undefined).length;
     const showAll = () => screen.find((host) => host.tag === 'button' && textOf(host).trim() === 'Show all');
     const times = (line: string) => textOf(screen.tree).split(line).length - 1;
+    const alone = (line: string) => screen.all((host) => textOf(host).trim() === line).length > 0;
 
     for (const [label, line] of [['Needs you', 'No sessions need you'], ['Working', 'No sessions are working'], ['Unread', 'Nothing unread']] as const) {
       screen.fire(filter(label), 'onClick');
-      expect([label, times(line), columns(), showAll() !== undefined]).toEqual([label, 1, 0, true]);
+      expect([label, times(line), alone(line), columns(), showAll() !== undefined]).toEqual([label, 1, true, 0, true]);
     }
     screen.fire(showAll()!, 'onClick');
     expect([columns(), showAll()]).toEqual([2, undefined]);
@@ -419,6 +420,7 @@ describe('BoardScreen QA findings', () => {
     // The owner leaves the board with the toast still up: the delete is not lost.
     const left = deleteDone();
     left.screen.unmount();
+    expect(left.deletes()).toEqual(sent);
     vi.advanceTimersByTime(60_000);
     expect(left.deletes()).toEqual(sent);
   });
@@ -437,4 +439,41 @@ describe('BoardScreen QA findings', () => {
     screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
     expect([send.mock.calls, input()]).toEqual([[[{ type: 'board.column.add', name: 'Blocked' }]], undefined]);
   });
+
+  it('sends a column delete still waiting when the page hides or the app quits, and not one that was undone', () => {
+    vi.useFakeTimers();
+    const handlers = new Map<string, () => void>();
+    let quit: (() => void) | undefined;
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, listener: () => void) => void handlers.set(type, listener), removeEventListener: (type: string) => void handlers.delete(type),
+      requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
+      setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args), clearTimeout: (id: Parameters<typeof clearTimeout>[0]) => globalThis.clearTimeout(id),
+      matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
+      coderayDesktop: { onQuitRequest: (listener: () => void) => { quit = listener; return noop; } },
+    });
+    const deleteDone = () => {
+      const mounted = openMenu('col-done');
+      mounted.screen.fire(mounted.item('Delete'), 'onClick');
+      const deletes = () => mounted.send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.column.delete');
+      return { ...mounted, deletes };
+    };
+    const sent = [{ type: 'board.column.delete', columnId: 'col-done' }];
+
+    const hidden = deleteDone();
+    expect(hidden.deletes()).toEqual([]);
+    handlers.get('pagehide')!();
+    vi.advanceTimersByTime(60_000);
+    expect(hidden.deletes()).toEqual(sent);
+
+    const quitting = deleteDone();
+    quit!();
+    expect(quitting.deletes()).toEqual(sent);
+
+    const undone = deleteDone();
+    undone.screen.fire(undone.screen.find((host) => host.tag === 'button' && textOf(host).trim() === 'Undo')!, 'onClick');
+    handlers.get('pagehide')!();
+    quit!();
+    expect(undone.deletes()).toEqual([]);
+  });
 });
+
