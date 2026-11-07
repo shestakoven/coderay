@@ -135,14 +135,14 @@ describe('scheme layout', () => {
 
 // Contract for link labels: a link may carry a `label` (at most 60 characters). The layout reserves room for it and hands back `labelBox`
 // ({ x, y, width, height }, in canvas pixels) on that laid-out link, and null (or nothing) on a link without a label. The box lies within the
-// canvas, never over a part or another label, and at its link: touching the route or within 24 px of it. This holds at the natural width, when the
+// canvas, never over a part or another label, never crossed by another link's line, and at its link: touching the route or within 24 px of it. This holds at the natural width, when the
 // scheme wraps into rows and in the single column the narrowest room falls back to.
 describe('link labels', () => {
   const LONG = 'asks the budget how many files this task may still touch now';
   const links = [
-    { from: ENTRY, to: ROUTE, label: 'asks the budget' },
+    { from: ENTRY, to: ROUTE },
     { from: ROUTE, to: GATE, label: LONG },
-    { from: ROUTE, to: SCOPE },
+    { from: ROUTE, to: SCOPE, label: 'asks the budget' },
     { from: GATE, to: BUDGET, label: 'reads the limit' },
     { from: SCOPE, to: BUDGET, label: 'reports touched files' },
   ];
@@ -172,6 +172,7 @@ describe('link labels', () => {
       expect(parts.some((entry) => overlap(box, entry)), `${name} lies over a part`).toBe(false);
       expect(boxed.slice(index + 1).some((other) => overlap(box, other.box)), `${name} lies over another label`).toBe(false);
       expect(gapToRoute(box, link.points), `${name} is away from its link`).toBeLessThanOrEqual(24);
+      for (const other of laid.links) if (other !== link) expect(gapToRoute(box, other.points), `${name} is crossed by the link ${other.from}>${other.to}`).toBeGreaterThan(0);
     }
   };
 
