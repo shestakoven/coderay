@@ -215,7 +215,7 @@ export async function startCore(
   execFileSync('git', ['init', '-q'], { cwd: root });
   if (commit) {
     execFileSync('git', ['add', '-A'], { cwd: root });
-    execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-verify', '-m', 'init'], { cwd: root });
   }
   const { home, bin } = prepareHome(base, { onboarded });
   const record = join(base, 'fake-claude-record.jsonl');

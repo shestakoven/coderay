@@ -83,19 +83,19 @@ appendFileSync(process.argv[2], input + '\\n');
 `;
 
 // A settings file whose hooks of the turn append the payload they were given to a file.
-function recordingHooks() {
+function recordingHooks(allow?: string[]) {
   const dir = tempDir('fake-tui-hooks-');
   const events = join(dir, 'events.jsonl');
   const script = join(dir, 'record-hook.mjs');
   writeFileSync(script, RECORD_HOOK);
   const group = { hooks: [{ type: 'command', command: process.execPath, args: [script, events] }] };
   const settingsPath = join(dir, 'settings.json');
-  writeFileSync(settingsPath, JSON.stringify({ hooks: { UserPromptSubmit: [group], Notification: [{ matcher: 'permission_prompt', ...group }], Stop: [group] } }));
+  writeFileSync(settingsPath, JSON.stringify({ hooks: { UserPromptSubmit: [group], PreToolUse: [group], PostToolUse: [group], Notification: [{ matcher: 'permission_prompt', ...group }], Stop: [group] }, ...(allow ? { permissions: { allow } } : {}) }));
   const payloads = (): Record<string, unknown>[] => (existsSync(events) ? readFileSync(events, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>) : []);
   return { settingsPath, payloads, names: () => payloads().map((payload) => payload.hook_event_name) };
 }
 
-// One /ask turn: what had run while the question was open, and what had run and been told once `answer` was typed.
+// One /ask turn: what had run while the question was open, and what had run once `answer` was typed.
 async function answerQuestion(answer: string) {
   const hooks = recordingHooks();
   const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);
@@ -104,15 +104,12 @@ async function answerQuestion(answer: string) {
   await fake.until('the question on the screen', () => fake.screen().includes('Allow Bash? (y/n)'));
   await fake.until('the Notification hook has run', () => hooks.names().includes('Notification'));
   const whileAsking = hooks.names();
-  const notification = hooks.payloads()[1];
+  const notification = hooks.payloads()[2];
 
-  fake.type(`${answer}\r`);
-  await fake.until('the turn has ended', () => {
-    const afterQuestion = fake.screen().slice(fake.screen().indexOf('Allow Bash? (y/n)'));
-    return hooks.names().includes('Stop') && afterQuestion.endsWith('> ');
-  });
+  fake.type(answer);
+  await fake.until('the turn has ended', () => fake.screen().slice(fake.screen().indexOf('Allow Bash? (y/n)')).endsWith('> '));
   const stop = hooks.payloads().find((payload) => payload.hook_event_name === 'Stop');
-  return { whileAsking, notification, finished: hooks.names(), stopMessage: stop?.last_assistant_message };
+  return { whileAsking, notification, finished: hooks.names(), stopMessage: stop?.last_assistant_message, screen: fake.screen() };
 }
 
 describe('the interactive fake claude', () => {
@@ -120,7 +117,7 @@ describe('the interactive fake claude', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     onTestFinished(() => info.mockRestore());
     const board = await boardMcp();
-    const fake = startFake(['--session-id', 'tui-session', '--mcp-config', board.configPath]);
+    const fake = startFake(['--session-id', 'tui-session', '--mcp-config', board.configPath, '--settings', recordingHooks(['mcp__coderay']).settingsPath]);
 
     await fake.until('the fake has initialized and listed the tools', () => board.connected.length > 0 && info.mock.calls.some((call) => call[0] === `board-mcp: ${CARD} tools/list`));
     expect(board.connected).toEqual([CARD]);
@@ -135,12 +132,51 @@ describe('the interactive fake claude', () => {
     const allowed = await answerQuestion('y');
     const denied = await answerQuestion('n');
 
-    expect(allowed.whileAsking).toEqual(['UserPromptSubmit', 'Notification']);
+    expect(allowed.whileAsking).toEqual(['UserPromptSubmit', 'PreToolUse', 'Notification']);
     expect(allowed.notification).toMatchObject({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 'tui-session' });
-    expect(allowed.finished).toEqual(['UserPromptSubmit', 'Notification', 'Stop']);
-    expect(denied.finished).toEqual(['UserPromptSubmit', 'Notification', 'Stop']);
-    // A Stop given before the answer could not tell the two apart.
-    expect(allowed.stopMessage).not.toBe(denied.stopMessage);
+    // A yes runs the tool and ends the turn; a no interrupts it, as claude does, with no PostToolUse and no Stop.
+    expect(allowed.finished).toEqual(['UserPromptSubmit', 'PreToolUse', 'Notification', 'PostToolUse', 'Stop']);
+    expect(allowed.stopMessage).toBe('Bash ran ls');
+    expect(denied.finished).toEqual(['UserPromptSubmit', 'PreToolUse', 'Notification']);
+    expect(denied.screen).toContain('Interrupted · What should Claude do instead?');
+  });
+
+  it('only y, n or a bare Enter answer a question', async () => {
+    const hooks = recordingHooks();
+    const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);
+    await fake.until('the fake is ready', () => fake.screen().includes('FAKE CLAUDE INTERACTIVE'));
+    fake.type('/ask\r');
+    await fake.until('the question on the screen', () => fake.screen().includes('Allow Bash? (y/n)'));
+
+    fake.type('maybe\x1b[A');
+    fake.type('\r');
+    await fake.until('the turn has ended', () => hooks.names().includes('Stop'));
+
+    // Other keys changed nothing and were not echoed; the bare Enter was a yes.
+    expect(hooks.names()).toEqual(['UserPromptSubmit', 'PreToolUse', 'Notification', 'PostToolUse', 'Stop']);
+    expect(fake.screen().slice(fake.screen().indexOf('Allow Bash? (y/n)'))).not.toContain('maybe');
+  });
+
+  it('an mcp tool the settings do not allow asks first, an allowed one does not', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    onTestFinished(() => info.mockRestore());
+    const board = await boardMcp();
+    const asking = recordingHooks();
+    const fake = startFake(['--session-id', 'tui-session', '--mcp-config', board.configPath, '--settings', asking.settingsPath]);
+    await fake.until('the fake is connected', () => board.connected.length > 0);
+
+    fake.type(`/plan ${JSON.stringify(PLAN)}\r`);
+    await fake.until('the question on the screen', () => fake.screen().includes('Allow mcp__coderay__propose_plan? (y/n)'));
+    expect(board.proposed).toEqual([]);
+    fake.type('y');
+    await fake.until('the plan proposed', () => board.proposed.length === 1);
+
+    const allowing = recordingHooks(['mcp__coderay']);
+    const quiet = startFake(['--session-id', 'tui-session', '--mcp-config', board.configPath, '--settings', allowing.settingsPath]);
+    await quiet.until('the fake is connected', () => board.connected.length > 1);
+    quiet.type(`/plan ${JSON.stringify(PLAN)}\r`);
+    await quiet.until('the plan proposed without a question', () => board.proposed.length === 2);
+    expect(quiet.screen()).not.toContain('Allow mcp__coderay');
   });
 
   it('accepts a bracketed paste and echoes it as the typed message', async () => {
@@ -157,6 +193,21 @@ describe('the interactive fake claude', () => {
     await fake.until('the turn has ended', () => hooks.names().includes('Stop'));
 
     expect(hooks.payloads()[0]).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt: message });
-    expect(hooks.payloads()[1]).toMatchObject({ hook_event_name: 'Stop', last_assistant_message: `fake answer to: ${message}` });
+    expect(hooks.payloads().find((payload) => payload.hook_event_name === 'Stop')).toMatchObject({ last_assistant_message: `fake answer to: ${message}` });
+  });
+
+  it('holds a paste marker split across chunks until the next chunk completes it', async () => {
+    const hooks = recordingHooks();
+    const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);
+    await fake.until('the fake is ready', () => fake.screen().includes('FAKE CLAUDE INTERACTIVE'));
+
+    fake.type('\x1b[20');
+    fake.type('0~one\ntwo\x1b[2');
+    await fake.until('the pasted text up to the held marker', () => fake.screen().includes('> one\r\ntwo'));
+    fake.type('01~\r');
+    await fake.until('the turn has ended', () => hooks.names().includes('Stop'));
+
+    // Neither marker leaked into the message, and the paste mode ended with its marker.
+    expect(hooks.payloads()[0]).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt: 'one\ntwo' });
   });
 });

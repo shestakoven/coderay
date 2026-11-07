@@ -5,7 +5,10 @@
 //   FAKE_CLAUDE_NO_MCP=1    never connects to coderay, as a claude whose MCP is blocked by a managed setting
 // With --mcp-config it connects to the coderay server at start, as claude does. Typed commands:
 //   /plan <json>    calls propose_plan with the JSON      /review <json>  calls show_review with the JSON
-//   /ask            asks "Allow Bash? (y/n)" (Notification hook, permission_prompt); the turn waits for a typed y or n
+//   /ask            runs Bash behind a permission question: PreToolUse, then "Allow Bash? (y/n)" (Notification hook, permission_prompt)
+// A tool named mcp__<server>__<tool> asks the same question unless the --settings file allows mcp__<server> (or the tool) in permissions.allow.
+// Only y, n or a bare Enter (= yes) answer a question, every other key is ignored. A yes runs the tool (PostToolUse) and the turn ends with Stop;
+// a no ends the turn at once with "Interrupted" and no Stop, as claude does.
 // The answer is printed after the Stop hook: a test that sees it on screen knows CodeRay has seen the turn end. "/exit" quits.
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -97,7 +100,13 @@ async function callCoderay(name, input) {
 }
 
 let toolCalls = 0;
-async function useTool({ name, input = {} }, call = async () => ({ text: 'ok', isError: false })) {
+const allowedBySettings = (name) => (settings?.permissions?.allow ?? []).some((rule) => name === rule || name.startsWith(`${rule}__`));
+const interrupt = () => {
+  append({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  say('Interrupted · What should Claude do instead?');
+};
+
+async function useTool({ name, input = {} }, call = async () => ({ text: 'ok', isError: false }), ask = false) {
   const id = `toolu_fake_tui_${(toolCalls += 1)}`;
   append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
   const verdict = await fire('PreToolUse', { tool_name: name, tool_input: input, tool_use_id: id }, name);
@@ -107,6 +116,11 @@ async function useTool({ name, input = {} }, call = async () => ({ text: 'ok', i
     append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: verdict.reason }] } });
     return { text: verdict.reason, isError: true };
   }
+  if ((ask || (name.startsWith('mcp__') && !allowedBySettings(name))) && !(await askPermission(name))) {
+    append({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'The user rejected this tool use' }] } });
+    interrupt();
+    return { text: 'The user rejected this tool use', isError: true, interrupted: true };
+  }
   const result = await call();
   say(`${result.isError ? '✗' : '✓'} ${name} ${result.isError ? 'failed' : 'done'}`);
   await fire('PostToolUse', { tool_name: name, tool_input: input, tool_response: result.text, tool_use_id: id }, name);
@@ -115,22 +129,21 @@ async function useTool({ name, input = {} }, call = async () => ({ text: 'ok', i
 }
 
 let question = null;
-async function askPermission() {
+async function askPermission(name) {
   const answered = new Promise((resolve) => {
-    question = (text) => {
+    question = (answer) => {
       question = null;
-      resolve(text);
+      resolve(answer);
     };
   });
-  say('Allow Bash? (y/n)');
-  await fire('Notification', { message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }, 'permission_prompt');
-  const allowed = /^y(es)?$/i.test((await answered).trim());
-  return allowed ? { text: 'Bash allowed by the owner', isError: false } : { text: 'Bash denied by the owner', isError: true };
+  say(`Allow ${name}? (y/n)`);
+  await fire('Notification', { message: `Claude needs your permission to use ${name}`, notification_type: 'permission_prompt' }, 'permission_prompt');
+  return (await answered) === 'y';
 }
 
 const MCP_COMMANDS = { plan: 'propose_plan', review: 'show_review' };
 async function runCommand(prompt) {
-  if (prompt === '/ask') return askPermission();
+  if (prompt === '/ask') return useTool({ name: 'Bash', input: { command: 'ls' } }, async () => ({ text: 'Bash ran ls', isError: false }), true);
   const match = /^\/(plan|review)\s+([\s\S]+)$/.exec(prompt);
   if (match === null) return null;
   const toolName = MCP_COMMANDS[match[1]];
@@ -160,17 +173,18 @@ async function turn(prompt) {
   append({ type: 'user', message: { role: 'user', content: prompt } });
   await fire('UserPromptSubmit', { prompt });
   say('● working');
-  if (tool) await useTool(tool);
+  if (tool && (await useTool(tool)).interrupted) return;
   if (slowMs > 0) {
     const interrupted = waitForEscape(slowMs);
     say('● thinking slowly, Esc interrupts');
     if (await interrupted) {
-      append({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
-      say('Interrupted · What should Claude do instead?');
+      interrupt();
       return;
     }
   }
-  const { text: answer, isError } = (await runCommand(prompt)) ?? { text: `fake answer to: ${prompt}`, isError: false };
+  const command = await runCommand(prompt);
+  if (command?.interrupted) return;
+  const { text: answer, isError } = command ?? { text: `fake answer to: ${prompt}`, isError: false };
   append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } });
   await fire('Stop', { last_assistant_message: answer, stop_hook_active: false });
   say(`${isError ? '✗' : '●'} ${answer}`);
@@ -181,14 +195,14 @@ const PASTE_END = '\x1b[201~';
 let line = '';
 let busy = false;
 let pasting = false;
+// The head of a paste marker that a chunk ended in the middle of: kept until the next chunk says which marker it was.
+let held = '';
 const ask = () => process.stdout.write('> ');
-const listening = () => !busy || question !== null;
 
 function submit() {
   const prompt = line;
   line = '';
   say('');
-  if (question !== null) return prompt === '' ? undefined : question(prompt);
   if (prompt === '/exit') {
     say('bye');
     process.stdout.write('', () => process.exit(0));
@@ -202,32 +216,61 @@ function submit() {
   });
 }
 
-// The owner's message from the board arrives as a paste; its newlines stay in the message.
-function onPaste(chunk) {
-  const body = pasting ? chunk : chunk.slice(PASTE_START.length);
-  const end = body.indexOf(PASTE_END);
-  pasting = end === -1;
-  if (listening()) insert(end === -1 ? body : body.slice(0, end));
-  if (end !== -1 && body.length > end + PASTE_END.length) onInput(body.slice(end + PASTE_END.length));
-}
-
 function insert(text) {
   line += text;
   process.stdout.write(text.replace(/\r?\n/g, '\r\n'));
 }
 
+// How much of the end of `text` could be the start of `marker`.
+function partial(text, marker) {
+  for (let size = Math.min(text.length, marker.length - 1); size > 0; size -= 1) if (marker.startsWith(text.slice(-size))) return size;
+  return 0;
+}
+
+function press(char) {
+  if (question !== null) {
+    const answer = /[yY\r\n]/.test(char) ? 'y' : /[nN]/.test(char) ? 'n' : null;
+    if (answer === null) return;
+    say(answer);
+    question(answer);
+    return;
+  }
+  if (busy) return;
+  if (char === '\r' || char === '\n') submit();
+  else if (char === '\x7f') {
+    line = line.slice(0, -1);
+    process.stdout.write('\b \b');
+  } else if (char >= ' ') insert(char);
+}
+
+// The owner's message from the board arrives as a bracketed paste; its newlines stay in the message.
 function onInput(chunk) {
-  if (chunk === '\x1b') return escape?.();
-  if (pasting || chunk.startsWith(PASTE_START)) return onPaste(chunk);
-  if (chunk.startsWith('\x1b') || !listening()) return;
-  for (const char of chunk) {
-    if (char === '\r' || char === '\n') submit();
-    else if (char === '\x7f') {
-      line = line.slice(0, -1);
-      process.stdout.write('\b \b');
-    } else if (char >= ' ') {
-      line += char;
-      process.stdout.write(char);
+  if (chunk === '\x1b' && held === '' && !pasting) return escape?.();
+  let text = held + chunk;
+  held = '';
+  while (text !== '') {
+    if (pasting) {
+      const end = text.indexOf(PASTE_END);
+      const kept = end === -1 ? partial(text, PASTE_END) : 0;
+      const body = end === -1 ? text.slice(0, text.length - kept) : text.slice(0, end);
+      if (!busy && question === null) insert(body);
+      if (end === -1) {
+        held = text.slice(text.length - kept);
+        return;
+      }
+      pasting = false;
+      text = text.slice(end + PASTE_END.length);
+    } else if (text.startsWith(PASTE_START)) {
+      pasting = true;
+      text = text.slice(PASTE_START.length);
+    } else if (PASTE_START.startsWith(text)) {
+      held = text;
+      return;
+    } else if (text[0] === '\x1b') {
+      return;
+    } else {
+      press(text[0]);
+      text = text.slice(1);
     }
   }
 }
