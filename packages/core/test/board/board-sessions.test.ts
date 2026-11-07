@@ -1286,19 +1286,20 @@ describe('BoardSessions', () => {
     };
     const refusal = (run: Promise<void>): Promise<unknown> => run.then(() => null, (error: unknown) => error);
 
-    // A claude card under System whose conversation is on disk, in the owner's config dir.
-    async function conversation(h: Harness) {
+    // A claude card whose conversation is on disk, in its account's config dir (the owner's for System).
+    async function conversation(h: Harness, accountId: string | null = null) {
       const systemDir = tempDir('ide-board-claude-config-');
       vi.stubEnv('CLAUDE_CONFIG_DIR', systemDir);
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });
-      const id = await startCard(h, 'claude');
+      const id = accountId === null ? await startCard(h, 'claude') : await h.sessions.start(h.columnId, { engine: 'claude', accountId, model: null }, 100, 30);
       const sessionId = cardOf(h, id).engineSessionId!;
       const slug = realpathSync(h.root).replace(/[^A-Za-z0-9]/g, '-');
       const transcript = (configDir: string) => join(configDir, 'projects', slug, `${sessionId}.jsonl`);
-      mkdirSync(dirname(transcript(systemDir)), { recursive: true });
-      writeFileSync(transcript(systemDir), '{"type":"user"}\n');
+      const home = accountId === null ? systemDir : h.accounts.claude.homeDir(accountId)!;
+      mkdirSync(dirname(transcript(home)), { recursive: true });
+      writeFileSync(transcript(home), '{"type":"user"}\n');
       return { id, sessionId, systemDir, transcript };
     }
 
@@ -1327,13 +1328,17 @@ describe('BoardSessions', () => {
       const h = setup();
       const first = addAccount(h, 'claude');
       const second = named(h, 'claude', 'second@example.test');
-      const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: first, model: null }, 100, 30);
-      const sessionId = cardOf(h, id).engineSessionId!;
+      const { id, sessionId, transcript } = await conversation(h, first);
+      // The second account already holds a copy that is not an earlier part of this one: a carry never overwrites it.
+      const newer = transcript(h.accounts.claude.homeDir(second)!);
+      mkdirSync(dirname(newer), { recursive: true });
+      writeFileSync(newer, '{"type":"user"}\n{"type":"assistant","text":"a newer turn"}\n');
 
       const failure = await refusal(h.sessions.switchAccount(id, second, 90, 20));
 
       expect(failure).toBeInstanceOf(BoardError);
-      expect((failure as Error).message).toBe('Could not carry the conversation to second@example.test: No transcript for this session.');
+      expect((failure as Error).message).toBe('Could not carry the conversation to second@example.test: This account has a newer copy of the conversation.');
+      expect(readFileSync(newer, 'utf8')).toBe('{"type":"user"}\n{"type":"assistant","text":"a newer turn"}\n');
       expect(h.ptys).toHaveLength(2);
       expect(h.ptys[0]!.exited).toBe(true);
       expect(h.ptys[1]!.exited).toBe(false);
@@ -1342,6 +1347,22 @@ describe('BoardSessions', () => {
       expect(h.store.read().cards[id]).toMatchObject({ accountId: first, engineSessionId: sessionId });
       expect(cardOf(h, id)).toMatchObject({ status: 'idle', accountId: first });
       expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
+    });
+
+    it('refuses a claude card that was never prompted before touching its process', async () => {
+      const h = setup();
+      vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir('ide-board-claude-config-'));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const account = addAccount(h, 'claude');
+      const id = await startCard(h, 'claude');
+
+      const failure = await refusal(h.sessions.switchAccount(id, account, 90, 20));
+
+      expect(failure).toBeInstanceOf(BoardError);
+      expect((failure as Error).message).toBe('Nothing to carry yet: send one prompt first.');
+      expect([h.ptys.length, h.ptys[0]!.kills, h.ptys[0]!.exited, statusOf(h, id)]).toEqual([1, [], false, 'idle']);
     });
 
     it('refuses a shell card', async () => {

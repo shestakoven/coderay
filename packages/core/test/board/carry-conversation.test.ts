@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountHome, SYSTEM_HOME } from '../../src/accounts/account-homes';
 import type { OpencodeCommand } from '../../src/agent/opencode/command';
@@ -23,6 +23,31 @@ const filesUnder = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((entry) => statSync(join(dir, entry)).isFile()).sort();
 
 const failureOf = (run: Promise<void>): Promise<unknown> => run.then(() => null, (error: unknown) => error);
+
+const NEWER = 'This account has a newer copy of the conversation.';
+
+// A carry refuses a target that is not an earlier part of the source, and writes through a temp file: with no room beside the old copy, the old copy stays.
+async function carryGuardsTarget(carry: () => Promise<void>, target: string, whole: string): Promise<void> {
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, 'a newer conversation\n');
+  const refused = await failureOf(carry());
+  expect(refused).toBeInstanceOf(CarryError);
+  expect((refused as Error).message).toBe(NEWER);
+  expect(readFileSync(target, 'utf8')).toBe('a newer conversation\n');
+
+  const older = whole.slice(0, whole.indexOf('\n') + 1);
+  writeFileSync(target, older);
+  chmodSync(dirname(target), 0o555);
+  try {
+    expect(await failureOf(carry())).not.toBeNull();
+    expect(readFileSync(target, 'utf8')).toBe(older);
+  } finally {
+    chmodSync(dirname(target), 0o755);
+  }
+  await carry();
+  expect(readFileSync(target, 'utf8')).toBe(whole);
+  expect(readdirSync(dirname(target))).toEqual([basename(target)]);
+}
 
 describe('carryClaude', () => {
   it("copies the transcript and its sidecars into the new home's slug dir", async () => {
@@ -55,6 +80,14 @@ describe('carryClaude', () => {
     expect((failure as Error).message).toBe('No transcript for this session.');
     expect(existsSync(join(to, 'projects'))).toBe(false);
   });
+  it('never overwrites a newer copy, and a copy cut off part-way leaves the old one', async () => {
+    const from = tempDir('ide-carry-from-');
+    const to = tempDir('ide-carry-to-');
+    const whole = '{"type":"user"}\n{"type":"assistant"}\n';
+    put(from, { [`projects/${SLUG}/${SESSION}.jsonl`]: whole });
+
+    await carryGuardsTarget(() => carryClaude(from, to, CWD, SESSION), join(to, 'projects', SLUG, `${SESSION}.jsonl`), whole);
+  });
 });
 
 describe('carryCodex', () => {
@@ -74,6 +107,16 @@ describe('carryCodex', () => {
     expect(readFileSync(join(to, 'sessions', '2026', '11', '05', name), 'utf8')).toBe('{"type":"session_meta"}\n');
     expect(filesUnder(from)).toHaveLength(2);
   });
+
+  it('never overwrites a newer copy, and a copy cut off part-way leaves the old one', async () => {
+    const from = tempDir('ide-carry-from-');
+    const to = tempDir('ide-carry-to-');
+    const name = `rollout-2026-11-05T23-59-58-${SESSION}.jsonl`;
+    const whole = '{"type":"session_meta"}\n{"type":"event_msg"}\n';
+    put(from, { [`sessions/2026/11/05/${name}`]: whole });
+
+    await carryGuardsTarget(() => carryCodex(from, to, SESSION), join(to, 'sessions', '2026', '11', '05', name), whole);
+  });
 });
 
 describe('carryOpencode', () => {
@@ -90,6 +133,7 @@ const [sub, arg] = process.argv.slice(2);
 const entry = { argv: process.argv.slice(2), cwd: process.cwd(), data: process.env.XDG_DATA_HOME ?? null };
 if (sub === 'import') Object.assign(entry, { content: readFileSync(arg, 'utf8'), mode: (statSync(arg).mode & 0o777).toString(8) });
 appendFileSync(process.env.FAKE_RECORD, JSON.stringify(entry) + '\\n');
+if (process.env.FAKE_KILL === sub) { process.stderr.write('warning: noise\\n'); process.kill(process.pid, 'SIGKILL'); }
 if (process.env.FAKE_FAIL === sub) { process.stderr.write('warning: noise\\nSession not found\\n'); process.exit(1); }
 if (sub === 'export') process.stdout.write(${JSON.stringify(EXPORT)});
 `);
@@ -130,5 +174,33 @@ if (sub === 'export') process.stdout.write(${JSON.stringify(EXPORT)});
     expect(failure).toBeInstanceOf(CarryError);
     expect((failure as Error).message).toBe('Session not found');
     expect(fake.records().map((entry) => (entry.argv as string[])[0])).toEqual(['export']);
+  });
+
+  it('says it did not finish when opencode is cut off, not a warning it printed before', async () => {
+    const { from, to, cwd } = homes();
+    const fake = fakeOpencode({ FAKE_KILL: 'export' });
+
+    const failure = await failureOf(carryOpencode(fake.command, from, to, cwd, SESSION));
+
+    expect(failure).toBeInstanceOf(CarryError);
+    expect((failure as Error).message).toContain('did not finish.');
+    expect((failure as Error).message).not.toContain('warning: noise');
+  });
+
+  it('refuses a session id that is not a plain id before any path is built or opencode runs', async () => {
+    const odd = 'ses.1';
+    const from = tempDir('ide-carry-from-');
+    const to = tempDir('ide-carry-to-');
+    put(from, {
+      [`projects/${SLUG}/${odd}.jsonl`]: '{}\n',
+      [`sessions/2026/11/05/rollout-2026-11-05T10-00-00-${odd}.jsonl`]: '{}\n',
+    });
+    const { from: home, to: target, cwd } = homes();
+    const fake = fakeOpencode();
+
+    const failures = await Promise.all([carryClaude(from, to, CWD, odd), carryCodex(from, to, odd), carryOpencode(fake.command, home, target, cwd, odd)].map(failureOf));
+
+    expect(failures.map((failure) => failure instanceof CarryError)).toEqual([true, true, true]);
+    expect([existsSync(join(to, 'projects')), existsSync(join(to, 'sessions')), fake.records()]).toEqual([false, false, []]);
   });
 });

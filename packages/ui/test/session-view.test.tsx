@@ -201,7 +201,8 @@ describe('SessionView', () => {
     expect(working.switches()).toEqual([
       { type: 'board.session.switch-account', requestId: expect.any(String), cardId: 'w1', accountId: 'a1', cols: expect.any(Number), rows: expect.any(Number) },
     ]);
-    expect([working.dialog(), textOf(working.trigger())]).toEqual([undefined, 'Switching account…']);
+    // The label keeps its text, so its width: a spinner joins the current name and the button is busy.
+    expect([working.dialog(), textOf(working.trigger()).trim(), working.trigger().props['aria-busy']]).toEqual([undefined, 'System', true]);
 
     // Waiting for you asks too, in its own words; a card at rest switches at once.
     const asked = (status: CardStatus) => {
