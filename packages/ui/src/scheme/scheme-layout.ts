@@ -189,75 +189,99 @@ async function elkOnce(paths: string[], drawn: Link[], { direction, wrap }: Shap
   };
 }
 
-// A label stands clear of parts, other labels and lines by this much, and this far from its own line.
+// A label stands clear of parts and other labels by this much, this far from its own line, and as far as it can from the other lines.
 const LABEL_CLEAR = 2;
 const LABEL_GAP = 3;
+const LINE_CLEAR = 8;
 
 type Point = { x: number; y: number };
+type Segment = readonly [Point, Point];
 
 const boxesMeet = (one: LabelBox, other: LabelBox, clear: number) =>
   one.x < other.x + other.width + clear && other.x < one.x + one.width + clear && one.y < other.y + other.height + clear && other.y < one.y + one.height + clear;
 
 /** Whether the straight segment from `a` to `b` (level or upright, as the layout draws them) comes within `clear` of the box. */
-function segmentMeets(a: Point, b: Point, box: LabelBox, clear: number): boolean {
+function segmentMeets([a, b]: Segment, box: LabelBox, clear: number): boolean {
   return Math.max(a.x, b.x) > box.x - clear && Math.min(a.x, b.x) < box.x + box.width + clear && Math.max(a.y, b.y) > box.y - clear && Math.min(a.y, b.y) < box.y + box.height + clear;
 }
 
-/** Where a label may go along a segment: from its middle outwards, above or below a level one, right or left of an upright one. */
-function* spotsAlong(a: Point, b: Point, width: number, height: number): Iterable<LabelBox> {
+/** Where a label may go along a segment: above or below a level one, right or left of an upright one, every few pixels along it. */
+function* spotsAlong([a, b]: Segment, width: number, height: number): Iterable<LabelBox> {
   const level = Math.abs(a.y - b.y) < Math.abs(a.x - b.x);
   const length = level ? Math.abs(b.x - a.x) : Math.abs(b.y - a.y);
   const step = Math.max(6, length / 24);
-  for (let offset = 0; offset <= length / 2; offset += step) {
-    for (const shift of offset === 0 ? [0] : [-offset, offset]) {
-      if (level) {
-        const x = Math.round((a.x + b.x) / 2 + shift - width / 2);
-        yield { x, y: Math.round(a.y - LABEL_GAP - height), width, height };
-        yield { x, y: Math.round(a.y + LABEL_GAP), width, height };
-      } else {
-        const y = Math.round((a.y + b.y) / 2 + shift - height / 2);
-        yield { x: Math.round(a.x + LABEL_GAP + 1), y, width, height };
-        yield { x: Math.round(a.x - LABEL_GAP - 1 - width), y, width, height };
-      }
+  // From the middle outwards, so a label that only just fits a gap is tried where it fits.
+  const offsets = [0];
+  for (let offset = step; offset <= length / 2; offset += step) offsets.push(-offset, offset);
+  for (const offset of offsets) {
+    const t = length === 0 ? 0.5 : 0.5 + offset / length;
+    const x = a.x + (b.x - a.x) * t;
+    const y = a.y + (b.y - a.y) * t;
+    if (level) {
+      yield { x: Math.round(x - width / 2), y: Math.round(y - LABEL_GAP - height), width, height };
+      yield { x: Math.round(x - width / 2), y: Math.round(y + LABEL_GAP), width, height };
+    } else {
+      yield { x: Math.round(x + LABEL_GAP + 1), y: Math.round(y - height / 2), width, height };
+      yield { x: Math.round(x - LABEL_GAP - 1 - width), y: Math.round(y - height / 2), width, height };
     }
   }
 }
 
-/** Each label at the first spot along its link, its longest segment first, that keeps clear of the parts, the other lines and labels; null when one has none. */
-function placeLabels(laid: LaidOut): LaidOut | null {
+/**
+ * Each label, the widest first, at the spot along its link nearest the arrow's end (or, the second time, nearest the middle of its longest
+ * segment) that keeps clear of the parts, the labels already placed and, by `lineClear`, the other links' lines. Null when a label has no spot.
+ */
+function placeLabels(laid: LaidOut, prefer: 'end' | 'middle', lineClear: number): LaidOut | null {
   const parts = laid.parts.map((part): LabelBox => ({ x: part.x, y: part.y, width: laid.partWidth, height: PART_SIZE.height }));
-  const placed = new Map<(typeof laid.links)[number], LabelBox>();
-  const labelled = laid.links.filter((link) => (link as Link).label).sort((a, b) => labelSize((b as Link).label!).width - labelSize((a as Link).label!).width);
-  for (const link of labelled) {
-    const { width, height } = labelSize((link as Link).label!);
-    const segments = link.points.slice(1).map((end, index) => [link.points[index]!, end] as const);
-    segments.sort(([a, b], [c, d]) => Math.hypot(d.x - c.x, d.y - c.y) - Math.hypot(b.x - a.x, b.y - a.y));
-    let found: LabelBox | null = null;
-    for (const [a, b] of segments) {
-      for (const box of spotsAlong(a, b, width, height)) {
-        if (box.x < 0 || box.y < 0 || box.x + width > laid.width || box.y + height > laid.height) continue;
-        if (parts.some((part) => boxesMeet(box, part, LABEL_CLEAR)) || [...placed.values()].some((other) => boxesMeet(box, other, LABEL_CLEAR))) continue;
-        if (laid.links.some((other) => other !== link && other.points.slice(1).some((end, index) => segmentMeets(other.points[index]!, end, box, LABEL_CLEAR)))) continue;
-        found = box;
-        break;
-      }
-      if (found !== null) break;
-    }
-    if (found === null) return null;
-    placed.set(link, found);
+  const lines: Segment[][] = laid.links.map((link) => link.points.slice(1).map((end, index): Segment => [link.points[index]!, end]));
+  const labelOf = (index: number) => (laid.links[index] as Link).label;
+  const boxes: LabelBox[] = [];
+  const placed = new Map<number, LabelBox>();
+  const order = laid.links.map((_, index) => index).filter((index) => labelOf(index));
+  order.sort((one, other) => labelSize(labelOf(other)!).width - labelSize(labelOf(one)!).width);
+  for (const index of order) {
+    const { width, height } = labelSize(labelOf(index)!);
+    const points = laid.links[index]!.points;
+    const end = points[points.length - 1]!;
+    const near = (box: LabelBox) => Math.hypot(box.x + width / 2 - end.x, box.y + height / 2 - end.y);
+    const ranked = [...lines[index]!].sort(([a, b], [c, d]) => Math.hypot(d.x - c.x, d.y - c.y) - Math.hypot(b.x - a.x, b.y - a.y));
+    const spots = ranked.flatMap((segment) => {
+      const [a, b] = segment;
+      const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const off = (box: LabelBox) => Math.hypot(box.x + width / 2 - middle.x, box.y + height / 2 - middle.y);
+      return [...spotsAlong(segment, width, height)].sort((one, other) => off(one) - off(other));
+    });
+    if (prefer === 'end') spots.sort((one, other) => near(one) - near(other));
+    const fits = (box: LabelBox) =>
+      box.x >= 0 && box.y >= 0 && box.x + width <= laid.width && box.y + height <= laid.height
+      && !parts.some((part) => boxesMeet(box, part, LABEL_CLEAR))
+      && !boxes.some((other) => boxesMeet(box, other, LABEL_CLEAR))
+      && !lines.some((segments, other) => other !== index && segments.some((segment) => segmentMeets(segment, box, lineClear)));
+    const found = spots.find(fits);
+    if (found === undefined) return null;
+    boxes.push(found);
+    placed.set(index, found);
   }
-  return { ...laid, links: laid.links.map((link) => ({ ...link, labelBox: placed.get(link) ?? null })) };
+  return { ...laid, links: laid.links.map((link, index) => ({ ...link, labelBox: placed.get(index) ?? null })) };
 }
 
-/** One ELK layout, with its labels placed; when they do not fit, once more with the layers far enough apart to hold the widest. */
+/**
+ * One ELK layout with its labels placed: 8 px from the other lines if any arrangement allows it, at the layers ELK chose or held apart far
+ * enough for the widest label, else 2 px. Null when no arrangement holds them all.
+ */
 async function layoutOnce(paths: string[], drawn: Link[], shape: Shape, partWidth: number): Promise<LaidOut | null> {
   const plain = await elkOnce(paths, drawn, shape, partWidth, GAP);
   if (!drawn.some((link) => link.label)) return plain;
-  const placed = placeLabels(plain);
-  if (placed !== null) return placed;
   const widest = Math.max(...drawn.map((link) => (link.label ? labelSize(link.label).width : 0)));
   const between = widest + 2 * (LABEL_CLEAR + 1);
-  return between <= GAP ? null : placeLabels(await elkOnce(paths, drawn, shape, partWidth, between));
+  const apart = between <= GAP ? null : await elkOnce(paths, drawn, shape, partWidth, between);
+  for (const lineClear of [LINE_CLEAR, LABEL_CLEAR]) {
+    for (const laid of apart === null ? [plain] : [plain, apart]) {
+      const placed = placeLabels(laid, 'end', lineClear) ?? placeLabels(laid, 'middle', lineClear);
+      if (placed !== null) return placed;
+    }
+  }
+  return null;
 }
 
 /**

@@ -23,7 +23,7 @@ export interface BoardMcpOptions {
   onConnected: (cardId: string) => void;
 }
 
-const PROPOSE_DESCRIPTION = 'Show the owner an exact plan before a risky change: the files you will read, change or create, with a one-line role each, and the links between them. Give each part a why: one or two sentences on why you read or change that file. Give each link a label: a few words on what passes along it, such as "asks the budget". Returns at once; the owner answers in this terminal.';
+const PROPOSE_DESCRIPTION = 'Show the owner an exact plan before a risky change: the files you will read, change or create, with a one-line role each, and the links between them. Give each part a why: one or two sentences on why you read, change or create that file. Give each link a label: a few words on what passes along it, such as "asks the budget". Returns at once; the owner answers in this terminal.';
 const REVIEW_DESCRIPTION = 'Show the owner a review of what you changed: the files you edited and a one-line summary. Returns at once; the owner answers in this terminal.';
 const TITLE_DESCRIPTION = 'Name this session (the owner\'s own name wins).';
 const GONE = 'This card is no longer on the board.';

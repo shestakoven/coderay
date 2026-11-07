@@ -84,7 +84,6 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     }
   }
 
-  // A claim the code confirms is a code link that keeps the agent's label.
   const claims: PlanLinkView[] = [];
   const claimed = new Set<string>();
   for (const link of input.links) {
@@ -93,13 +92,11 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     const key = `${from}\n${to}`;
     if (from === to || !existing.has(from) || !existing.has(to) || claimed.has(key)) continue;
     claimed.add(key);
-    const label = textOf(link.label);
-    const confirmed = code.get(key);
-    if (confirmed) confirmed.label = label;
-    else claims.push({ from, to, source: 'agent', label });
+    claims.push({ from, to, source: code.has(key) ? 'code' : 'agent', label: textOf(link.label) });
   }
-  const codeLinks = [...code.values()].sort((a, b) => (a.from === b.from ? compare(a.to, b.to) : compare(a.from, b.from)));
-  return { parts, links: [...claims, ...codeLinks] };
+  const unclaimed = [...code.entries()].flatMap(([key, link]) => (claimed.has(key) ? [] : [link]));
+  unclaimed.sort((a, b) => (a.from === b.from ? compare(a.to, b.to) : compare(a.from, b.from)));
+  return { parts, links: [...claims, ...unclaimed] };
 }
 
 /** How many trailing directory segments two paths share; `aDir`/`bDir` are the lengths of their directory parts. */

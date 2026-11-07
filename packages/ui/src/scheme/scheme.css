@@ -600,7 +600,21 @@
   font-size: var(--fs-small);
   line-height: 1.45;
   color: var(--fg-2);
+  overflow-wrap: anywhere;
 }
+
+.pscheme-detail-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.pscheme-editor.is-readonly { border-color: var(--border); }
 
 .pscheme-editor-foot {
   display: flex;

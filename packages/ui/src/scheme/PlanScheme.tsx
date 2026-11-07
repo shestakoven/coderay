@@ -41,6 +41,8 @@ const DECIDED: Record<'approved' | 'notes' | 'answered', string> = { approved: '
 
 
 
+const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
 /** The note on `path` set to `text`, in place; an empty text removes it. */
 function withNote(notes: PlanNote[], path: string, text: string): PlanNote[] {
   const trimmed = text.trim();
@@ -253,6 +255,28 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
   const editingPart = editing === null ? undefined : parts.get(editing.path);
   const editingHasNote = editing !== null && drafts.some((note) => note.path === editing.path);
   const blankNote = editing !== null && editing.text.trim() === '' && !editingHasNote;
+  const partLinks = editing === null ? [] : plan.links.filter((link) => link.from === editing.path || link.to === editing.path);
+  const partFacts = editing === null ? null : (
+    <>
+      {editingPart !== undefined && editingPart.role.trim() !== '' && <p className="pscheme-detail-role">{editingPart.role}</p>}
+      {editingPart?.why && <p className="pf-detail-why">{editingPart.why}</p>}
+      {partLinks.length > 0 && (
+        <ul className="pscheme-detail-links" aria-label="Links">
+          {partLinks.map((link) => (
+            <li key={`${link.from}\n${link.to}`}>
+              {link.from === editing.path ? `${link.label ?? ''} → ${fileName(link.to)}`.trim() : `${link.label ?? ''} ← ${fileName(link.from)}`.trim()}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+  const onDetailKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeEditor(false);
+  };
   const labelOf = (from: string, to: string): string | null => links.find((link) => link.from === from && link.to === to)?.label ?? null;
   const claims = laid !== null && laid.links.some((link) => tone(link.from, link.to) === 'claim');
 
@@ -270,7 +294,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
         kind={part.kind}
         pin={pending ? pins.get(path) : undefined}
         selected={editing?.path === path}
-        onSelect={pending ? () => select(path) : undefined}
+        onSelect={() => select(path)}
         controls={noteId}
         ariaLabel={`${path}, ${line}`}
         title={part.kind === 'missing' || line.length > LONG_LINE ? line : undefined}
@@ -344,17 +368,25 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
           </>
         )}
 
+        {!pending && editing !== null && (
+          <div key={editing.path} ref={editor} id={noteId} className="pscheme-editor is-readonly" onKeyDown={onDetailKey}>
+            <div className="pscheme-editor-head">
+              <Path path={editing.path} />
+            </div>
+            {partFacts}
+          </div>
+        )}
+
         {pending && (
           <div className="pscheme-notes">
             <p className="pscheme-hint">Your notes go to the agent with your answer. Click a part to add one.</p>
             {editing !== null && (
-              <div key={editing.path} ref={editor} className="pscheme-editor">
+              <div key={editing.path} ref={editor} className="pscheme-editor" onKeyDown={onDetailKey}>
                 <div className="pscheme-editor-head">
                   <Path path={editing.path} />
                   <span className="pscheme-keys">Enter saves · Shift+Enter for a new line · Esc cancels</span>
                 </div>
-                {editingPart !== undefined && editingPart.role.trim() !== '' && <p className="pscheme-detail-role">{editingPart.role}</p>}
-                {editingPart?.why && <p className="pf-detail-why">{editingPart.why}</p>}
+                {partFacts}
                 <textarea
                   id={noteId}
                   className="pscheme-field"
