@@ -33,12 +33,14 @@ beforeEach(() => {
   vi.stubGlobal('Node', FakeNode);
   vi.stubGlobal('window', {
     addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
+    setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args), clearTimeout: (id: Parameters<typeof clearTimeout>[0]) => globalThis.clearTimeout(id),
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
   });
   vi.stubGlobal('document', fakeDocument);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -361,5 +363,78 @@ describe('BoardScreen cards', () => {
 
     expect([chip !== undefined, classes.includes('failed')]).toEqual([true, true]);
     expect([text.includes(line), text.indexOf('Failed') < text.indexOf(line), textOf(card('i1')).includes('Error')]).toEqual([true, true, false]);
+  });
+});
+
+describe('BoardScreen QA findings', () => {
+  it('a filtered empty board shows one line and show all', () => {
+    const idle: BoardView = {
+      columns: [{ id: 'c-todo', name: 'To do', cardIds: ['a', 'b'] }, { id: 'c-done', name: 'Done', cardIds: [] }],
+      cards: { a: cardView('a', 'idle'), b: cardView('b', 'stopped') },
+    };
+    const { screen } = mountBoard({ view: idle });
+    const filter = (label: string) => screen.find((host) => host.tag === 'button' && textOf(host).startsWith(label))!;
+    const columns = () => screen.all((host) => host.props['data-column-id'] !== undefined).length;
+    const showAll = () => screen.find((host) => host.tag === 'button' && textOf(host).trim() === 'Show all');
+    const times = (line: string) => textOf(screen.tree).split(line).length - 1;
+
+    for (const [label, line] of [['Needs you', 'No sessions need you'], ['Working', 'No sessions are working'], ['Unread', 'Nothing unread']] as const) {
+      screen.fire(filter(label), 'onClick');
+      expect([label, times(line), columns(), showAll() !== undefined]).toEqual([label, 1, 0, true]);
+    }
+    screen.fire(showAll()!, 'onClick');
+    expect([columns(), showAll()]).toEqual([2, undefined]);
+  });
+
+  it('deleting a column with cards can be undone', () => {
+    vi.useFakeTimers();
+    // Done holds d1 and d2; its cards go to Review, the column on its left.
+    const deleteDone = () => {
+      const mounted = openMenu('col-done');
+      mounted.screen.fire(mounted.item('Delete'), 'onClick');
+      const deletes = () => mounted.send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.column.delete');
+      const cardsIn = (id: string) => (mounted.column(id) ? descendants(mounted.column(id)).filter((host) => host.props['data-card-id'] !== undefined).map((host) => host.props['data-card-id']) : null);
+      const undo = () => mounted.screen.find((host) => host.tag === 'button' && textOf(host).trim() === 'Undo');
+      return { ...mounted, deletes, cardsIn, undo };
+    };
+    const sent = [{ type: 'board.column.delete', columnId: 'col-done' }];
+
+    // At once: the cards sit in Review, the toast says so, and the core has heard nothing.
+    const undone = deleteDone();
+    expect([undone.cardsIn('col-done'), undone.cardsIn('col-review'), textOf(undone.screen.tree).includes('2 sessions moved to Review'), undone.undo() !== undefined, undone.deletes()]).toEqual([null, ['d1', 'd2'], true, true, []]);
+    vi.advanceTimersByTime(5_999);
+    expect(undone.deletes()).toEqual([]);
+    undone.screen.fire(undone.undo()!, 'onClick');
+    vi.advanceTimersByTime(60_000);
+    expect([undone.cardsIn('col-done'), undone.cardsIn('col-review'), undone.undo(), undone.deletes()]).toEqual([['d1', 'd2'], [], undefined, []]);
+
+    const expired = deleteDone();
+    vi.advanceTimersByTime(5_999);
+    expect(expired.deletes()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(expired.deletes()).toEqual(sent);
+    vi.advanceTimersByTime(60_000);
+    expect(expired.deletes()).toEqual(sent);
+
+    // The owner leaves the board with the toast still up: the delete is not lost.
+    const left = deleteDone();
+    left.screen.unmount();
+    vi.advanceTimersByTime(60_000);
+    expect(left.deletes()).toEqual(sent);
+  });
+
+  it('add column keeps an empty name with a hint', () => {
+    const { screen, send } = mountBoard();
+    const input = () => screen.find((host) => host.tag === 'input');
+    const hinted = () => textOf(screen.tree).includes('Name the column');
+
+    screen.fire(screen.find((host) => host.tag === 'button' && textOf(host).trim() === 'Add column')!, 'onClick');
+    expect([input()?.props.placeholder, hinted()]).toEqual(['Column name', false]);
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([input() !== undefined, hinted(), send.mock.calls.length]).toEqual([true, true, 0]);
+
+    screen.type(input()!, 'Blocked');
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([send.mock.calls, input()]).toEqual([[[{ type: 'board.column.add', name: 'Blocked' }]], undefined]);
   });
 });

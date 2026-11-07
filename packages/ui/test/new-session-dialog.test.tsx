@@ -4,6 +4,7 @@ import type { CardEngine, EngineAccountsView, EngineStatus, LaunchSettingsView }
 import { NewSessionDialog } from '../src/board/NewSessionDialog';
 import { ENGINE_STATES, THREE_ENGINES } from './model-fixtures';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
+import { memoryStorage } from './memory-storage';
 
 // No DOM here, so the dialog's host elements are read and driven directly. Contract the dialog keeps for that: no portal; the engines are role="radio" elements
 // (aria-checked, disabled or aria-disabled, text = name then hint, picked by onClick); Enter and Escape are keydown events that bubble from the checked radio to a handler on its group, the dialog or above;
@@ -143,5 +144,39 @@ describe('NewSessionDialog', () => {
     expect(opener.focus).not.toHaveBeenCalled();
     screen.unmount();
     expect(opener.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('terminal hides account and model', () => {
+    const { screen, pickEngine } = mountDialog();
+    const selects = () => screen.all((host) => host.tag === 'select').map((host) => host.props['aria-label']);
+
+    expect(selects()).toEqual(['Account', 'Model']);
+    pickEngine('Terminal');
+    expect(selects()).toEqual([]);
+  });
+
+  it('remembers the model per engine', () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const first = mountDialog();
+
+    // Within one dialog, going to another engine and back keeps each engine's own pick.
+    first.choose('Model', 'Haiku 4.5');
+    first.pickEngine('Codex');
+    first.choose('Model', 'GPT-6 Luna');
+    first.pickEngine('Claude');
+    expect(first.selectedText('Model')).toContain('Haiku 4.5');
+    first.pickEngine('Codex');
+    expect(first.selectedText('Model')).toContain('GPT-6 Luna');
+
+    // Starting a session keeps its model per engine in localStorage, and a later dialog that opens on another engine finds it again.
+    first.pickEngine('Claude');
+    first.start();
+    const keys = Array.from({ length: storage.length }, (_, at) => storage.key(at)!).filter((key) => key.startsWith('coderay.lastModel.'));
+    expect(keys.some((key) => key.endsWith('.claude'))).toBe(true);
+    const second = mountDialog({ last: { engine: 'opencode', model: null } });
+    expect(second.checked(second.radio('opencode'))).toBe(true);
+    second.pickEngine('Claude');
+    expect(second.selectedText('Model')).toContain('Haiku 4.5');
   });
 });

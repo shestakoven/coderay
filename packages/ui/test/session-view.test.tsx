@@ -261,6 +261,20 @@ describe('SessionView', () => {
     }
   });
 
+  it('keeps the last screen dimmed when stopped', () => {
+    const screens = (view: CardView) => {
+      const mounted = mountView(view, false);
+      const classes = (name: string) => mounted.screen.all((host) => String(host.props.className ?? '').split(' ').includes(name)).map((host) => String(host.props.className).split(' '));
+      const result = [classes('bsess-host').length, classes('bsess-screen').map((names) => names.includes('is-stopped'))];
+      mounted.screen.unmount();
+      return result;
+    };
+
+    expect([
+      screens(card('d1', 'stopped', { engineSessionId: 'sess-1' })), screens(card('f1', 'failed', { engine: 'codex', failure: 'Error: not signed in' })), screens(card('p1', 'working')),
+    ]).toEqual([[1, [true]], [1, [true]], [1, [false]]]);
+  });
+
   it('attaches the terminal again when its tab changes', () => {
     const tab = (generation: number): TerminalTab => ({ id: 'd1', kind: 'board', title: 'claude', exited: false, generation });
     const first = tab(1);

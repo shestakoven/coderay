@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BoardClientMessage, EngineAccountsView, LaunchSettings, LaunchSettingsView } from '@ide/protocol';
 import { SessionsBlock } from '../src/settings/SessionsBlock';
+import { loadCategory } from '../src/settings/storage';
+import { blockedStorage, memoryStorage } from './memory-storage';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
 
 // No DOM here, so the block's host elements are read and driven directly. Contract the block keeps for that: no portal; every choice is a controlled
@@ -110,5 +112,29 @@ describe('SessionsBlock', () => {
     expect(choose(OPENCODE, 'System')).toEqual([save('project', { permission: 'edits', defaultAccounts: { claude: 'acc-work', codex: 'cx-2', opencode: null } })]);
     expect(choose(CLAUDE, ACTIVE)).toEqual([save('project', { permission: 'edits', defaultAccounts: { codex: 'cx-2', opencode: null } })]);
     expect([selectedText(CLAUDE), selectedText(CODEX), selectedText(OPENCODE)]).toEqual([begins(ACTIVE), begins('b@x.dev'), begins('System')]);
+  });
+
+  it('shows saved after the settings come back', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args), clearTimeout: (id: Parameters<typeof clearTimeout>[0]) => globalThis.clearTimeout(id) });
+    try {
+      const { choose, text } = mountBlock({}, {});
+      const saved = () => text().includes('Saved');
+
+      expect(saved()).toBe(false);
+      choose(PROJECT, EDITS);
+      expect(saved()).toBe(true);
+      vi.advanceTimersByTime(1_999);
+      expect(saved()).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(saved()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens on the sessions category', () => {
+    expect([loadCategory(undefined), loadCategory(memoryStorage()), loadCategory(blockedStorage())]).toEqual(['sessions', 'sessions', 'sessions']);
   });
 });
