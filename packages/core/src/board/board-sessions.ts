@@ -521,6 +521,10 @@ export class BoardSessions {
   }
 
   private nameShell(live: Live, data: string): void {
+    if (this.record(live.id)?.titleSource !== 'default') {
+      live.shellTitle = undefined;
+      return;
+    }
     const word = live.shellTitle?.feed(data) ?? null;
     if (word === null) return;
     live.shellTitle = undefined;
