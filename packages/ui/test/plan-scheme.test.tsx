@@ -101,6 +101,12 @@ const isDisabled = (host: Host): boolean => host.props.disabled === true || Stri
 const isBusy = (host: Host): boolean => String(host.props['aria-busy']) === 'true';
 const labelOf = (host: Host): string => String(host.props['aria-label'] ?? '');
 
+/** The detail of a part: the nearest element around `anchor` that also holds the Add note button. */
+const detailAround = (view: Awaited<ReturnType<typeof open>>, anchor: Host | undefined, what: string): Host => {
+  for (let node = anchor?.parent ?? null; node; node = node.parent) if (descendants(node).some((host) => host.path === view.button('Add note')?.path)) return node;
+  throw new Error(`no detail with Add note around ${what}`);
+};
+
 interface Options {
   status?: CardStatus;
   drafts?: PlanNote[];
@@ -405,15 +411,11 @@ describe('plan scheme', () => {
     const why = 'The gate has to know the budget before it lets an edit through.';
     const view = await open(planOf({ parts: PARTS.map((entry) => (entry.path === HOOK_GATE ? { ...entry, why } : entry)) }));
     const whys = () => view.screen.all((host) => classesOf(host).includes('pf-detail-why'));
-    const detailAround = (anchor: Host | undefined, what: string): Host => {
-      for (let node = anchor?.parent ?? null; node; node = node.parent) if (descendants(node).some((host) => host.path === view.button('Add note')?.path)) return node;
-      throw new Error(`no detail with Add note around ${what}`);
-    };
     expect([whys(), view.button('Add note')]).toEqual([[], undefined]);
 
     view.click(view.partButton(HOOK_GATE), 'the hook-gate part');
     expect(whys().map((host) => textOf(host).trim())).toEqual([why]);
-    const detail = detailAround(whys()[0], 'the why');
+    const detail = detailAround(view, whys()[0], 'the why');
     expect(textOf(detail)).toContain(HOOK_GATE);
     expect(textOf(detail)).toContain('asks the budget first');
     expect(descendants(detail).map((host) => host.path)).toContain(view.noteField()!.path);
@@ -424,9 +426,52 @@ describe('plan scheme', () => {
     // A part without a why shows its path and role, and no why line.
     view.click(view.partButton(SCOPE), 'the scope part');
     expect(whys()).toEqual([]);
-    const plain = detailAround(view.noteField(), 'the note field');
+    const plain = detailAround(view, view.noteField(), 'the note field');
     expect(textOf(plain)).toContain(SCOPE);
     expect(textOf(plain)).toContain('reports touched files');
+  });
+
+  it('the detail lists the links of the part with their labels', async () => {
+    // Contract: one <li> in the detail per link of the part. An outgoing link reads "<label> → <file name of the target>"; an incoming one holds its label and the file name of its source.
+    const view = await open(planOf({ links: [link(ENTRY, ROUTE, 'code', 'intercepts the call'), link(ROUTE, HOOK_GATE, 'code', 'asks the budget'), link(ROUTE, SCOPE, 'agent')] }));
+
+    view.click(view.partButton(ROUTE), 'the hook-route part');
+
+    const items = descendants(detailAround(view, view.noteField(), 'the note field')).filter((host) => host.tag === 'li').map((host) => textOf(host).trim());
+    expect(items).toHaveLength(3);
+    expect(items).toContain('asks the budget → hook-gate.ts');
+    expect(items.filter((text) => text.includes('intercepts the call') && text.includes('pre-tool-use.mjs'))).toHaveLength(1);
+    expect(items.filter((text) => text.includes('scope.ts'))).toHaveLength(1);
+  });
+
+  it('parts of an approved plan open a read-only detail', async () => {
+    const why = 'The gate has to know the budget before it lets an edit through.';
+    const view = await open(planOf({ status: 'approved', decidedAt: NOW - 60_000, parts: PARTS.map((entry) => (entry.path === HOOK_GATE ? { ...entry, why } : entry)) }), { status: 'working' });
+    const whys = () => view.screen.all((host) => classesOf(host).includes('pf-detail-why'));
+    expect(whys()).toEqual([]);
+
+    view.click(view.partHost(HOOK_GATE), 'the hook-gate part');
+
+    expect(whys().map((host) => textOf(host).trim())).toEqual([why]);
+    let detail: Host | null = whys()[0] ?? null;
+    while (detail && !(textOf(detail).includes(HOOK_GATE) && textOf(detail).includes('asks the budget first'))) detail = detail.parent;
+    expect(detail, 'a detail with the full path, the role and the why').not.toBeNull();
+    expect(view.screen.all((host) => host.tag === 'textarea' || host.tag === 'input')).toEqual([]);
+    expect(view.buttons().filter((host) => ['Add note', 'Save note'].includes(textOf(host).trim()))).toEqual([]);
+  });
+
+  it('Esc on Add note cancels the note', async () => {
+    const view = await open(planOf());
+    view.click(view.partButton(SCOPE), 'the scope part');
+    view.type(view.noteField(), 'never mind', 'the note field');
+
+    const { prevented } = view.press(view.button('Add note'), 'Add note', { key: 'Escape' });
+
+    expect(prevented).toBe(true);
+    expect(view.noteField()).toBeUndefined();
+    expect(view.button('Send 1 note')).toBeUndefined();
+    expect(view.onDrafts).not.toHaveBeenCalled();
+    expect(view.hub.focus).not.toHaveBeenCalled();
   });
 
   it('a stopped card offers resume instead of the bar', async () => {
@@ -655,7 +700,7 @@ describe('plan scheme', () => {
     expect(targets[0]!.tag === 'textarea' || descendants(targets[0]!).some((host) => host.tag === 'textarea')).toBe(true);
   });
 
-  it('parts of a plan that is no longer waiting are not tab stops', async () => {
+  it('parts of a plan are tab stops whether or not it still waits', async () => {
     const tabStop = (host: Host): boolean => !isDisabled(host) && Number(host.props.tabIndex ?? (host.tag === 'button' ? 0 : -1)) >= 0;
     const waiting = await open(planOf());
     expect(PARTS.map((entry) => tabStop(waiting.partHost(entry.path)!))).toEqual(PARTS.map(() => true));
@@ -664,7 +709,7 @@ describe('plan scheme', () => {
     for (const status of ['approved', 'notes', 'answered', 'superseded'] as const) {
       const view = await open(planOf({ status, decidedAt: NOW - 60_000 }), { status: 'working' });
       const hosts = PARTS.map((entry) => view.partHost(entry.path));
-      expect(hosts.map((host) => host !== undefined && !tabStop(host)), status).toEqual(PARTS.map(() => true));
+      expect(hosts.map((host) => host !== undefined && tabStop(host)), status).toEqual(PARTS.map(() => true));
       view.screen.unmount();
     }
   });

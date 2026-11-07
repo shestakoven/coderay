@@ -133,7 +133,7 @@ describe('plan-check', () => {
     expect(links).toEqual([{ from: 'src/a.ts', to: 'notes/todo.md', source: 'agent', label: null }]);
   });
 
-  it('links come from the code, claims are marked, the claims come first and the code links after them in order', () => {
+  it('links come from the code, claims are marked, the agent\'s links keep their order and the other code links follow in order', () => {
     const { links } = checkPlan(input(tempDir('plan-check-'), {
       indexed: set('src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/z.ts'),
       edges: [edge('src/d.ts', 'src/a.ts'), edge('src/b.ts', 'src/d.ts'), edge('src/a.ts', 'src/z.ts'), edge('src/a.ts', 'src/d.ts'), edge('src/b.ts', 'src/c.ts'), edge('src/a.ts', 'src/b.ts')],
@@ -141,6 +141,7 @@ describe('plan-check', () => {
       links: [
         { from: 'src/c.ts', to: 'src/b.ts' },
         { from: 'src/x.ts', to: 'src/a.ts' },
+        { from: 'src/b.ts', to: 'src/c.ts' },
         { from: 'src/a.ts', to: 'src/c.ts' },
         { from: 'src/a.ts', to: 'src/b.ts' },
       ],
@@ -148,10 +149,10 @@ describe('plan-check', () => {
 
     expect(links).toEqual([
       { from: 'src/c.ts', to: 'src/b.ts', source: 'agent', label: null },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'code', label: null },
       { from: 'src/a.ts', to: 'src/c.ts', source: 'agent', label: null },
       { from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: null },
       { from: 'src/a.ts', to: 'src/d.ts', source: 'code', label: null },
-      { from: 'src/b.ts', to: 'src/c.ts', source: 'code', label: null },
       { from: 'src/b.ts', to: 'src/d.ts', source: 'code', label: null },
       { from: 'src/d.ts', to: 'src/a.ts', source: 'code', label: null },
     ]);
@@ -184,8 +185,8 @@ describe('plan-check', () => {
       ['../outside/x.ts', 'missing', 'Lives elsewhere.'],
     ]);
     expect(links).toEqual([
-      { from: 'src/c.ts', to: 'src/a.ts', source: 'agent', label: 'hands the result back' },
       { from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: 'asks the budget' },
+      { from: 'src/c.ts', to: 'src/a.ts', source: 'agent', label: 'hands the result back' },
       { from: 'src/b.ts', to: 'src/c.ts', source: 'code', label: null },
     ]);
   });
