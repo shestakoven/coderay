@@ -165,6 +165,9 @@ describe('plan-check', () => {
         { path: 'src/a.ts', role: 'entry', kind: 'read', why: '  Reads the budget before the edit.  ' },
         { path: 'src/b.ts', role: 'edit', kind: 'change', why: '   ' },
         { path: 'src/c.ts', role: 'edit', kind: 'change' },
+        { path: 'src/fresh.ts', role: 'helper', kind: 'new', why: 'Holds the budget.' },
+        { path: 'src/gone.ts', role: 'edit', kind: 'change', why: 'Used to hold the limit.' },
+        { path: '../outside/x.ts', role: 'edit', kind: 'change', why: 'Lives elsewhere.' },
       ],
       links: [
         { from: 'src/a.ts', to: 'src/b.ts', label: 'asks the budget' },
@@ -172,7 +175,14 @@ describe('plan-check', () => {
       ],
     }));
 
-    expect(parts.map((part) => [part.path, part.why])).toEqual([['src/a.ts', 'Reads the budget before the edit.'], ['src/b.ts', null], ['src/c.ts', null]]);
+    expect(parts.map((part) => [part.path, part.kind, part.why])).toEqual([
+      ['src/a.ts', 'read', 'Reads the budget before the edit.'],
+      ['src/b.ts', 'change', null],
+      ['src/c.ts', 'change', null],
+      ['src/fresh.ts', 'new', 'Holds the budget.'],
+      ['src/gone.ts', 'missing', 'Used to hold the limit.'],
+      ['../outside/x.ts', 'missing', 'Lives elsewhere.'],
+    ]);
     expect(links).toEqual([
       { from: 'src/c.ts', to: 'src/a.ts', source: 'agent', label: 'hands the result back' },
       { from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: 'asks the budget' },
