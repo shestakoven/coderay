@@ -176,9 +176,11 @@ export function App() {
   const onBadge = useCallback((id: string, count: number) => setBadges((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
   const onNeedsYou = useCallback((id: string, count: number) => setNeedsYou((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
   const onLimits = useCallback((id: string, windows: LimitWindow[]) => setLimits((current) => (current[id] === windows ? current : { ...current, [id]: windows })), []);
+  const reportBusy = useCallback(() => window.coderayDesktop?.reportBusy(Object.values(busy.current).flat()), []);
   const onBusy = useCallback((id: string, titles: string[]) => {
     busy.current[id] = titles;
-  }, []);
+    reportBusy();
+  }, [reportBusy]);
   useEffect(() => {
     const desktop = window.coderayDesktop;
     return desktop?.onQuitRequest(() => desktop.answerQuit(Object.values(busy.current).flat()));
@@ -197,10 +199,12 @@ export function App() {
     const ids = new Set(projects.projects.map((project) => project.id));
     for (const id of Object.keys(seen.current)) if (!ids.has(id)) delete seen.current[id];
     for (const id of Object.keys(born.current)) if (!ids.has(id)) delete born.current[id];
-    for (const id of Object.keys(busy.current)) if (!ids.has(id)) delete busy.current[id];
+    const gone = Object.keys(busy.current).filter((id) => !ids.has(id));
+    for (const id of gone) delete busy.current[id];
+    if (gone.length > 0) reportBusy();
     setNeedsYou((current) => keepOpen(current, ids));
     setLimits((current) => keepOpen(current, ids));
-  }, [projects.projects]);
+  }, [projects.projects, reportBusy]);
 
   const closeProject = useCallback((id: string) => {
     const state = live.current;

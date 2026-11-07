@@ -15,6 +15,7 @@ import { BoardError, type BoardStore } from './board-store';
 import { carryClaude, carryCodex, carryOpencode, CarryError } from './carry-conversation';
 import { cardLaunch, LaunchError, type CardCommands, type CardMcp } from './card-launch';
 import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
+import { ownerNotify } from './codex-notify-config';
 import { engineHome } from './engine-home';
 import type { LaunchSettingsStore } from './launch-settings';
 import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
@@ -374,7 +375,8 @@ export class BoardSessions {
     if (card.engine !== 'shell' && home.dir !== null) this.link(card.engine, home.dir);
     const { root, commands, runDir, hookTarget, terminals } = this.options;
     const hooked = card.engine === 'claude' || card.engine === 'codex';
-    const { claudeSettingsPath, codexNotify } = hooked ? writeBoardHookFiles(runDir, card.id, hookTarget) : NO_HOOK_FILES;
+    const chain = card.engine === 'codex' ? ownerNotify(join(engineHome('codex', home), 'config.toml')) : null;
+    const { claudeSettingsPath, codexNotify } = hooked ? writeBoardHookFiles(runDir, card.id, hookTarget, chain) : NO_HOOK_FILES;
     const token = card.engine === 'shell' ? null : randomBytes(TOKEN_BYTES).toString('base64url');
     const mcp: CardMcp | null = token === null ? null : { url: this.options.mcpUrl(), token, claudeConfigPath: boardMcpConfigPath(runDir, card.id) };
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify, mcp }));

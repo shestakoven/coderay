@@ -19,6 +19,20 @@ export function cleanTitles(answer) {
   return [...titles];
 }
 
+let remembered = null;
+
+// The window reports the busy sessions at every change, so that a Cmd+Q after it was closed still asks. Null forgets them.
+export function rememberBusy(titles) {
+  remembered = titles === null ? null : (cleanTitles(titles) ?? null);
+}
+
+export const rememberedBusy = () => remembered;
+
+// The sessions a quit would stop: the open window's answer when it gave one, else what it last reported (the window is closed, or did not answer in time).
+export function busyForQuit(hasWindow, answered, lastReported) {
+  return hasWindow && answered !== null ? answered : lastReported;
+}
+
 // The native confirm. Cancel is the default so that a stray Enter keeps the sessions running.
 export function quitQuestion(kind, titles) {
   const shown = titles.slice(0, SHOWN_TITLES);

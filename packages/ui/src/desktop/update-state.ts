@@ -19,6 +19,8 @@ export interface DesktopBridge {
   // The shell asks before quitting; the page answers with the titles of the sessions that would stop.
   onQuitRequest(handler: () => void): () => void;
   answerQuit(titles: string[]): void;
+  // Sent at every change, so that the shell can still ask once the window is closed.
+  reportBusy(titles: string[]): void;
 }
 
 declare global {

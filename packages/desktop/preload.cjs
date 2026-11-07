@@ -17,4 +17,5 @@ contextBridge.exposeInMainWorld('coderayDesktop', {
     return () => ipcRenderer.removeListener('quit:request', forward);
   },
   answerQuit: (titles) => ipcRenderer.send('quit:answer', titles),
+  reportBusy: (titles) => ipcRenderer.send('quit:busy', titles),
 });

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import electronUpdater from 'electron-updater';
 import { keepRoomForTrafficLights } from './chrome-insets.mjs';
-import { cleanTitles, quitDecision, quitQuestion } from './quit-confirm.mjs';
+import { busyForQuit, cleanTitles, quitDecision, quitQuestion, rememberBusy, rememberedBusy } from './quit-confirm.mjs';
 import { createStopper } from './stop-children.mjs';
 import { createUpdater } from './updater.mjs';
 
@@ -131,11 +131,14 @@ const fromOurUi = (event) => {
   }
 };
 
-// Quitting stops every agent, so the window is asked which sessions work before it goes on.
+// Quitting stops every agent, so the window is asked which sessions work before it goes on; with no window, what it last reported is used.
 const QUIT_ANSWER_MS = 2000;
 let quitAnswer = null;
 ipcMain.on('quit:answer', (event, titles) => {
   if (fromOurUi(event)) quitAnswer?.(cleanTitles(titles));
+});
+ipcMain.on('quit:busy', (event, titles) => {
+  if (fromOurUi(event)) rememberBusy(titles);
 });
 const askBusy = () =>
   new Promise((done) => {
@@ -161,7 +164,8 @@ const confirmQuit = (kind = 'quit') => {
   if (signalled) return Promise.resolve(true);
   if (confirming) return confirming.kind === kind ? confirming.answer : Promise.resolve(false);
   const answer = (async () => {
-    const titles = await askBusy();
+    const asked = await askBusy();
+    const titles = busyForQuit(BrowserWindow.getAllWindows().length > 0, asked, rememberedBusy());
     if (quitDecision(titles) === 'quit') return true;
     const [win] = BrowserWindow.getAllWindows();
     const options = quitQuestion(kind, titles);

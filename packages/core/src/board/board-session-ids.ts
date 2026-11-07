@@ -70,6 +70,7 @@ async function codexSession(command: CodexCommand, home: AccountHome, startedAt:
 async function opencodeSession(
   command: OpencodeCommand, home: AccountHome, root: string, startedAt: number, held: ReadonlySet<string>,
 ): Promise<string | null> {
+  // opencode's --port answers with every session of the home, not this process's, and has none before the first prompt: it cannot pin the id.
   const base = opencodeUnder(command, home);
   const { stdout } = await run(base.command, [...base.args, 'session', 'list', '--format', 'json', '-n', '5'], {
     cwd: root, env: opencodeEnv(base), timeout: LIST_TIMEOUT_MS,

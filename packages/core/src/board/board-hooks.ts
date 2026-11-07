@@ -17,14 +17,14 @@ const hookPaths = (runDir: string, cardId: string) => ({
 /** Where a claude card's coderay server config goes; card-launch writes it with the token of each launch. */
 export const boardMcpConfigPath = (runDir: string, cardId: string): string => hookPaths(runDir, cardId).claudeMcpPath;
 
-/** The files a card's agent reports through: claude's settings, and the config both agents' scripts read; codex takes its notify command as an argument. */
+/** The files a card's agent reports through: claude's settings, and the config both agents' scripts read; codex takes its notify command as an argument. `chain` is the owner's own codex notify, which the card's one replaces. */
 export function writeBoardHookFiles(
-  runDir: string, cardId: string, target: { url: string; secret: string },
+  runDir: string, cardId: string, target: { url: string; secret: string }, chain: readonly string[] | null = null,
 ): { claudeSettingsPath: string; codexNotify: string[] } {
   mkdirSync(runDir, { recursive: true });
   chmodSync(runDir, RUN_DIR_MODE);
   const { configPath, claudeSettingsPath } = hookPaths(runDir, cardId);
-  writeFileNoFollow(configPath, JSON.stringify({ url: target.url, secret: target.secret, cardId }), PRIVATE_FILE_MODE);
+  writeFileNoFollow(configPath, JSON.stringify({ url: target.url, secret: target.secret, cardId, ...(chain === null ? {} : { chain }) }), PRIVATE_FILE_MODE);
   const nodePath = nodeExecutable();
   const group = { hooks: [{ type: 'command', command: nodePath, args: [BOARD_EVENT_SCRIPT, configPath], timeout: BOARD_EVENT_TIMEOUT_S }] };
   const hooks = {
