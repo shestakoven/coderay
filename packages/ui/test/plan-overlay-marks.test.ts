@@ -56,6 +56,15 @@ describe('overlayFor', () => {
       .toEqual([0, 0, [], [], false, null, null, []]);
   });
 
+  it('dims nothing while the pending plan marks no component', () => {
+    const dims = (parts: PlanPartView[]) => overlayFor(planOf('pending', parts), snapshot).dimOthers;
+    // A new file nothing owns, a change nothing owns, a part that is only read and no parts at all leave nothing on the map to look at.
+    expect([
+      dims([part('src/api/new.ts', 'new')]), dims([part('docs/guide.md', 'change')]), dims([part('src/api/a.ts', 'read')]), dims([]),
+      dims([part('src/api/new.ts', 'new'), part('src/api/a.ts', 'change')]),
+    ]).toEqual([false, false, false, false, true]);
+  });
+
   it('marks nothing for a superseded plan', () => {
     const overlay = overlayFor(planOf('superseded'), snapshot);
     expect([overlay.marks.components.size, overlay.marks.files.size, overlay.marks.other, overlay.dimOthers]).toEqual([0, 0, [], false]);

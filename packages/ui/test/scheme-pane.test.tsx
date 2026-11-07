@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ComponentProps, ReactElement } from 'react';
+import { useState, type ComponentProps, type ReactElement } from 'react';
 import { EMPTY_CONTROL } from '@ide/protocol';
 import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot, OverviewGroup } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
@@ -23,8 +23,10 @@ vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof im
 
 // The map views are stand-ins that show up as <div data-view="overview" | "pending" | "c4"> and keep the props they were given, so a test reads
 // what the pane hands them. Contract the pane keeps for the Overview and C4 bodies: each view sits inside one ReactFlowProvider (stand-in:
-// <div data-flow>), the C4 view inside one PlanOverlayContext.Provider (stand-in: <div data-overlay>, which keeps the value it was given), and a
-// component below the provider that asks useReactFlow() for fitView refits through it.
+// <div data-flow>), the C4 view inside one PlanOverlayContext.Provider (stand-in: <div data-overlay>, which keeps the value it was given).
+// The pane hands C4View a `dragging` ref ({ current: true } while a splitter drag is on) and hands both OverviewView and C4View an
+// `onSelectionChange(held)` that they call with true while the map holds a selection and with false once it is cleared. The refit on a pane
+// resize lives in C4View (it knows needFit and the marked nodes), so the pane itself never calls fitView.
 const seen = vi.hoisted(() => ({
   overview: [] as Record<string, unknown>[],
   pending: [] as Record<string, unknown>[],
@@ -864,47 +866,66 @@ describe('scheme pane', () => {
       ]);
     });
 
-    it('C4 refits once per pane resize', () => {
-      paneOn(card('p1', 'working'), { tab: 'c4', snapshot: full });
-      vi.advanceTimersByTime(SETTLE_MS);
-      seen.fit.mockClear();
-
-      resizeBodyTo(640);
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(seen.fit).toHaveBeenCalledTimes(1);
-      resizeBodyTo(720);
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(seen.fit).toHaveBeenCalledTimes(2);
-
-      // An observer that reports the size it already had (as one does when it starts watching) is no resize.
-      resizeBodyTo(720);
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(seen.fit).toHaveBeenCalledTimes(2);
-    });
-
-    it('C4 waits out a splitter drag and refits once after it', () => {
+    it('C4 is told when a splitter drag is on, and the pane leaves the refit to C4View', () => {
       const shown = paneOn(card('p1', 'working'), { tab: 'c4', snapshot: full });
       vi.advanceTimersByTime(SETTLE_MS);
-      seen.fit.mockClear();
+      const dragging = () => (seen.c4.at(-1)!.dragging as { current: boolean }).current;
       const bar = () => shown.screen.find((host) => host.props.role === 'separator')!;
       const pointer = (name: string, clientX: number) => shown.screen.fire(bar(), name, { button: 0, pointerId: 1, clientX, clientY: 300 });
+      expect(dragging()).toBe(false);
 
       pointer('onPointerDown', 700);
-      for (const [x, width] of [[680, 600], [660, 640], [640, 680]] as const) {
-        pointer('onPointerMove', x);
-        resizeBodyTo(width);
-        vi.advanceTimersByTime(SETTLE_MS);
-      }
+      expect(dragging()).toBe(true);
+      pointer('onPointerMove', 660);
+      resizeBodyTo(640);
+      vi.advanceTimersByTime(SETTLE_MS);
+      pointer('onPointerUp', 660);
+      expect(dragging()).toBe(false);
+      resizeBodyTo(720);
+      vi.advanceTimersByTime(SETTLE_MS);
       expect(seen.fit).not.toHaveBeenCalled();
+    });
 
-      pointer('onPointerUp', 640);
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(seen.fit).toHaveBeenCalledTimes(1);
+    it('Esc in a map tab lets the map clear its selection first, and hands the keyboard to the terminal when it holds none', () => {
+      const view = card('p1', 'working');
+      for (const [tab, shownView] of [['c4', seen.c4], ['overview', seen.overview]] as const) {
+        const outer = vi.fn();
+        const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+        const screen = mountTree(<div onKeyDown={outer}><SchemePane {...paneProps(view, { tab, snapshot: full, hub: hub as unknown as TerminalHub })} /></div>);
+        const escape = () => screen.fire(screen.all((host) => host.props.role === 'tab')[0]!, 'onKeyDown', { key: 'Escape' });
+        const report = (held: boolean) => {
+          (shownView.at(-1)!.onSelectionChange as (held: boolean) => void)(held);
+          void screen.tree;
+        };
 
-      // The drag is over: the next resize fits again.
-      resizeBodyTo(760);
-      vi.advanceTimersByTime(SETTLE_MS);
-      expect(seen.fit).toHaveBeenCalledTimes(2);
+        // Nothing held: the first Esc is the terminal's, as in any tab.
+        escape();
+        expect([tab, hub.focus.mock.calls, outer.mock.calls.length]).toEqual([tab, [['p1']], 0]);
+
+        // A selection held: Esc goes on to the map, which clears it, and the pane keeps the keyboard.
+        hub.focus.mockClear();
+        report(true);
+        expect([tab, escape().prevented, hub.focus.mock.calls, outer.mock.calls.length]).toEqual([tab, false, [], 1]);
+
+        // Cleared: the next Esc hands the keyboard back.
+        report(false);
+        escape();
+        expect([tab, hub.focus.mock.calls]).toEqual([tab, [['p1']]]);
+      }
+
+      // A selection left behind on a map tab does not hold Esc in another tab.
+      const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+      let setTab: (tab: SchemeTab) => void = () => undefined;
+      function Switching() {
+        const [tab, set] = useState<SchemeTab>('c4');
+        setTab = set;
+        return <SchemePane {...paneProps(view, { tab, snapshot: full, hub: hub as unknown as TerminalHub })} />;
+      }
+      const screen = mountTree(<Switching />);
+      (seen.c4.at(-1)!.onSelectionChange as (held: boolean) => void)(true);
+      setTab('review');
+      screen.fire(screen.all((host) => host.props.role === 'tab')[0]!, 'onKeyDown', { key: 'Escape' });
+      expect(hub.focus.mock.calls).toEqual([['p1']]);
     });
   });
 });
