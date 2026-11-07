@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CODEX_EDITS_NOTE, ENGINE_NAMES, type AccountView, type BoardClientMessage, type EngineAccountsView, type EngineId, type LaunchSettings, type LaunchSettingsView, type PermissionChoice,
 } from '@ide/protocol';
@@ -12,6 +12,8 @@ interface Sent {
   requestId: string;
   settings: LaunchSettings;
   base: LaunchSettingsView;
+  /** The control it changed: the permission mode, or an engine's account. */
+  field: string;
   // The send failed (no connection), or the core did not answer in time.
   unsent: boolean;
   expired: boolean;
@@ -19,6 +21,8 @@ interface Sent {
 
 /** A save that has not answered frees its level again after this long. */
 const SAVE_WAIT_MS = 15_000;
+/** "Saved" stays next to the control the core answered for this long. */
+const SAVED_MS = 2_000;
 const LEVEL_NAMES: Record<Level, string> = { ide: 'the CodeRay setting', project: "this project's setting" };
 
 /** The permission choices in the Settings wording, which the session header uses too. */
@@ -45,15 +49,12 @@ const permissionText = (value: PermissionChoice): string => PERMISSIONS.find((op
 
 const accountText = (account: AccountView): string => (account.plan ? `${account.email} · ${account.plan}` : account.email);
 
-const activeText = (entry: EngineAccountsView): string => {
-  const active = entry.accounts.find((account) => account.id === entry.activeId);
-  return `Engine's active account (${active ? active.email : 'System'})`;
-};
+const activeText = (entry: EngineAccountsView): string => entry.accounts.find((account) => account.id === entry.activeId)?.email ?? 'System';
 
 // A project without its own default takes CodeRay's when there is one, as the core merges them.
 const inheritText = (entry: EngineAccountsView, ide: LaunchSettings): string => {
   const id = ide.defaultAccounts?.[entry.engine];
-  if (id === undefined) return activeText(entry);
+  if (id === undefined) return "Engine's active account";
   const account = id === null ? null : entry.accounts.find((candidate) => candidate.id === id);
   return `Same as CodeRay (${id === null ? 'System' : account ? account.email : 'removed account'})`;
 };
@@ -68,6 +69,10 @@ export function SessionsBlock({ launch, accounts, send, error }: {
 }) {
   const block = BLOCKS.find((candidate) => candidate.id === 'sessions')!;
   const [sent, setSent] = useState<Partial<Record<Level, Sent>>>({});
+  // The controls the core has just answered for, each shown with "Saved" for a moment.
+  const [saved, setSaved] = useState<Record<string, true>>({});
+  const savedTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => savedTimers.current.forEach((timer) => clearTimeout(timer)), []);
   // A new launch view answers the saves sent before it.
   const live = (level: Level): Sent | null => {
     const entry = sent[level];
@@ -97,19 +102,34 @@ export function SessionsBlock({ launch, accounts, send, error }: {
     return () => clearTimeout(timer);
   }, [pendingIds]);
 
+  // A new launch view is the core's answer to the saves sent before it.
+  useEffect(() => {
+    const answered = (['ide', 'project'] as const).flatMap((level) => {
+      const entry = sent[level];
+      return entry && entry.base !== launch && !entry.unsent ? [{ level, key: `${level}:${entry.field}` }] : [];
+    });
+    if (answered.length === 0) return;
+    const levels = new Set<string>(answered.map((item) => item.level));
+    setSent((entries) => Object.fromEntries(Object.entries(entries).filter(([level]) => !levels.has(level))));
+    const keys = answered.map((item) => item.key);
+    setSaved((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, true as const])) }));
+    savedTimers.current.push(setTimeout(() => setSaved((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !keys.includes(key)))), SAVED_MS));
+  }, [launch, sent]);
+
   // The core replaces the whole level, so every save carries the keys it does not change.
-  const save = (level: Level, settings: LaunchSettings): void => {
+  const save = (level: Level, field: string, settings: LaunchSettings): void => {
     const requestId = crypto.randomUUID();
     const delivered = send({ type: 'launch.settings.save', requestId, level, settings }) !== false;
-    setSent((entries) => ({ ...entries, [level]: { requestId, settings, base: launch, unsent: !delivered, expired: false } }));
+    setSent((entries) => ({ ...entries, [level]: { requestId, settings, base: launch, field, unsent: !delivered, expired: false } }));
   };
+  const isSaved = (level: Level, field: string): boolean => saved[`${level}:${field}`] === true;
 
   const choosePermission = (level: Level, value: string): void => {
     const next: LaunchSettings = { ...current(level) };
     if (value === SAME) delete next.permission;
     else if (isPermission(value)) next.permission = value;
     else return;
-    save(level, next);
+    save(level, 'permission', next);
   };
 
   const chooseAccount = (engine: EngineId, value: string): void => {
@@ -117,7 +137,7 @@ export function SessionsBlock({ launch, accounts, send, error }: {
     const defaults = { ...project.defaultAccounts };
     if (value === ACTIVE) delete defaults[engine];
     else defaults[engine] = value === SYSTEM ? null : value.slice(ID.length);
-    save('project', { ...project, defaultAccounts: defaults });
+    save('project', engine, { ...project, defaultAccounts: defaults });
   };
 
   const ide = current('ide');
@@ -134,18 +154,25 @@ export function SessionsBlock({ launch, accounts, send, error }: {
           <h4 className="ss-title">Permission mode</h4>
           <div className="ss-pick">
             <label className="sw-field">
-              <span className="sw-field-label">CodeRay</span>
+              <span className="ss-head">
+                <span className="sw-field-label">CodeRay</span>
+                {isSaved('ide', 'permission') && <span className="ss-saved" role="status">Saved</span>}
+              </span>
               <select aria-label="CodeRay permission mode" value={ide.permission ?? 'cli'} disabled={waiting('ide')} aria-busy={waiting('ide')} onChange={(event) => choosePermission('ide', event.target.value)}>
                 {PERMISSIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
+              <span className="sw-field-help ss-line">&nbsp;</span>
             </label>
             <label className="sw-field">
-              <span className="sw-field-label">This project</span>
+              <span className="ss-head">
+                <span className="sw-field-label">This project</span>
+                {isSaved('project', 'permission') && <span className="ss-saved" role="status">Saved</span>}
+              </span>
               <select aria-label="Project permission mode" value={project.permission ?? SAME} disabled={waiting('project')} aria-busy={waiting('project')} onChange={(event) => choosePermission('project', event.target.value)}>
                 <option value={SAME}>Same as CodeRay</option>
                 {PERMISSIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
-              {project.permission === undefined && <span className="sw-field-help">Now: {permissionText(ide.permission ?? 'cli')}</span>}
+              <span className="sw-field-help ss-line">{project.permission === undefined ? `Now: ${permissionText(ide.permission ?? 'cli')}` : 'Overrides the CodeRay setting'}</span>
             </label>
           </div>
           {(ide.permission === 'edits' || project.permission === 'edits') && <p className="sw-field-help">{CODEX_EDITS_NOTE}</p>}
@@ -161,13 +188,17 @@ export function SessionsBlock({ launch, accounts, send, error }: {
                 const removed = choice.startsWith(ID) && !entry.accounts.some((account) => ID + account.id === choice);
                 return (
                   <label key={entry.engine} className="sw-field">
-                    <span className="sw-field-label">{ENGINE_NAMES[entry.engine]}</span>
+                    <span className="ss-head">
+                      <span className="sw-field-label">{ENGINE_NAMES[entry.engine]}</span>
+                      {isSaved('project', entry.engine) && <span className="ss-saved" role="status">Saved</span>}
+                    </span>
                     <select aria-label={`${ENGINE_NAMES[entry.engine]} account for this project`} value={choice} disabled={waiting('project')} aria-busy={waiting('project')} onChange={(event) => chooseAccount(entry.engine, event.target.value)}>
                       <option value={ACTIVE}>{inheritText(entry, ide)}</option>
                       <option value={SYSTEM}>System</option>
                       {entry.accounts.map((account) => <option key={account.id} value={ID + account.id}>{accountText(account)}</option>)}
                       {removed && <option value={choice}>Removed account</option>}
                     </select>
+                    <span className="sw-field-help ss-line">{choice === ACTIVE && ide.defaultAccounts?.[entry.engine] === undefined ? activeText(entry) : '\u00a0'}</span>
                   </label>
                 );
               })}

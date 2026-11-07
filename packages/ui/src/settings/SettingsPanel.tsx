@@ -8,7 +8,7 @@ import { BackgroundAiBlock } from './BackgroundAiBlock';
 import { applyAppearance, loadAppearance, saveAppearance, systemReducesMotion, type Appearance } from './appearance';
 import { ClaudeCodeServersBlock, McpServersBlock, claudeRows } from './McpBlocks';
 import {
-  BLOCKS, CATEGORIES, DEFAULT_CATEGORY, blocksOf, categoryOf, countByCategory, matchBlocks, type BlockId, type CategoryId,
+  BLOCKS, CATEGORIES, blocksOf, categoryOf, countByCategory, matchBlocks, type BlockId, type CategoryId,
 } from './categories';
 import { Banner, Kbd, Setting } from './controls';
 import { POLICY_BLOCKS, PolicyBlock } from './PolicyBlocks';
@@ -65,8 +65,8 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   const [chosen, setChosen] = useState<CategoryId>(() => initialCategory ?? loadCategory(storage));
   const hasSessions = launch !== undefined && sendBoard !== undefined;
   const rail = CATEGORIES.filter((item) => item.id !== 'sessions' || hasSessions);
-  // A page the panel cannot show yet (Sessions before the core has sent the launch settings) shows the default one; the choice is kept.
-  const category = rail.some((item) => item.id === chosen) ? chosen : DEFAULT_CATEGORY;
+  // A page the panel cannot show yet (Sessions before the core has sent the launch settings) shows the first one; the choice is kept.
+  const category = rail.some((item) => item.id === chosen) ? chosen : rail[0]!.id;
   const [scope, setScope] = useState<PolicyLevel>(() => loadScope(storage));
   const [query, setQuery] = useState('');
   const [closing, setClosing] = useState(false);

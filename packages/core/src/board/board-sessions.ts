@@ -18,6 +18,7 @@ import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
 import { ownerNotify } from './codex-notify-config';
 import { engineHome } from './engine-home';
 import type { LaunchSettingsStore } from './launch-settings';
+import { ShellTitle } from './shell-title';
 import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
 import { workdirOf } from './workdir';
 
@@ -61,6 +62,8 @@ interface Live {
   prompted: boolean;
   // The owner typed something: an exit after that is theirs, not a failed launch.
   typed: boolean;
+  // A shell card still titled by default names itself after the owner's first command.
+  shellTitle: ShellTitle | undefined;
   failure: string | null;
   asking: NodeJS.Timeout | undefined;
   // The process's coderay token, held in memory only, and whether its CLI connected: null until it does or its first turn ends.
@@ -108,6 +111,8 @@ export class BoardSessions {
   private readonly options: BoardSessionsOptions;
   private readonly findSessionId: FindSessionId;
   private readonly branchOf: (cwd: string) => Promise<string | null>;
+  // The branch last known for the top of a repo a card worked in, so a stopped card keeps its branch line; a top not asked for yet is read once.
+  private readonly parked = new Map<string, string | null>();
   private readonly quietMs: number;
   private readonly live = new Map<string, Live>();
   private readonly busy = new Map<string, Promise<void>>();
@@ -130,11 +135,25 @@ export class BoardSessions {
       const live = this.live.get(card.id);
       const status = live === undefined ? 'stopped' : !ended(live.status) && this.options.pending?.(card.id) === true ? 'needs-you' : live.status;
       return [card.id, {
-        ...card, status, workdir: live?.workdir ?? null, resumable: this.resumable(card), failure: live?.failure ?? null,
+        ...card, status, workdir: live?.workdir ?? this.parkedWorkdir(card), resumable: this.resumable(card), failure: live?.failure ?? null,
         control: this.options.control?.(card.id) ?? this.control(card.id),
       }];
     });
     return { columns, cards: Object.fromEntries(views) };
+  }
+
+  private parkedWorkdir(card: CardRecord): CardView['workdir'] {
+    const top = card.workTop;
+    if (top === null) return null;
+    if (!this.parked.has(top)) {
+      this.parked.set(top, null);
+      this.branchOf(top).then((branch) => {
+        if (branch === null) return;
+        this.parked.set(top, branch);
+        this.emit();
+      }, () => undefined);
+    }
+    return { path: top, branch: this.parked.get(top) ?? null };
   }
 
   onChange(listener: (board: BoardView) => void): () => void {
@@ -348,7 +367,10 @@ export class BoardSessions {
     const live = this.live.get(cardId);
     if (live === undefined) return;
     this.options.terminals.input(cardId, data);
-    if (data === ESC || !TERMINAL_REPLY.test(data)) live.typed = true;
+    if (data === ESC || !TERMINAL_REPLY.test(data)) {
+      live.typed = true;
+      if (live.shellTitle !== undefined) this.nameShell(live, data);
+    }
     // Before the first prompt such a key answers what the CLI asked: it is not a prompt, and only the screen drawn next can ask again.
     if (!live.prompted && ANSWER_KEYS.test(data)) {
       live.screen = new ScreenTail();
@@ -382,7 +404,7 @@ export class BoardSessions {
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify, mcp }));
     const live: Live = {
       id: card.id, engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, startedAt: Date.now(), searched: false, quiet: undefined,
-      screen: new ScreenTail(), prompted: false, typed: false, failure: null, asking: undefined, token, mcpConnected: null,
+      screen: new ScreenTail(), prompted: false, typed: false, shellTitle: card.engine === 'shell' && card.titleSource === 'default' ? new ShellTitle() : undefined, failure: null, asking: undefined, token, mcpConnected: null,
       place: null, follows: 0, followed: 0, outbox: [], typing: undefined, echoes: [],
     };
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
@@ -498,6 +520,18 @@ export class BoardSessions {
     return changed;
   }
 
+  private nameShell(live: Live, data: string): void {
+    const word = live.shellTitle?.feed(data) ?? null;
+    if (word === null) return;
+    live.shellTitle = undefined;
+    try {
+      this.options.store.updateCard(live.id, { title: `Terminal · ${word}`, titleSource: 'prompt' });
+      this.emit();
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error;
+    }
+  }
+
   private retitle(cardId: string, prompt: string): boolean {
     const line = prompt.split(/\r?\n/).find((text) => text.trim() !== '');
     if (line === undefined) return false;
@@ -537,6 +571,7 @@ export class BoardSessions {
         this.options.store.updateCard(live.id, { workTop: top });
         changed = true;
       }
+      this.parked.set(top, branch);
       if (live.workdir?.path !== top || live.workdir.branch !== branch) {
         live.workdir = { path: top, branch };
         changed = true;

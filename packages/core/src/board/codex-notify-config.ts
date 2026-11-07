@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 interface Scan {
   found: boolean;
   value: string[] | null;
+  /** `notify = []`: the owner turned the command off, which is not an unreadable one. */
+  empty: boolean;
 }
 
-const NOT_FOUND: Scan = { found: false, value: null };
+const NOT_FOUND: Scan = { found: false, value: null, empty: false };
 const KEY = /notify[ \t]*=[ \t]*/y;
 
 function skipBlank(text: string, from: number): number {
@@ -53,7 +55,7 @@ function readStringArray(text: string, from: number): string[] | null {
   let at = from + 1;
   for (;;) {
     at = skipBlank(text, at);
-    if (text[at] === ']') return items.length === 0 ? null : items;
+    if (text[at] === ']') return items;
     const item = readString(text, at);
     if (item === null) return null;
     items.push(item.value);
@@ -63,12 +65,19 @@ function readStringArray(text: string, from: number): string[] | null {
   }
 }
 
+// Where the `notify =` key at `at` ends, or -1 when `at` does not start it.
+function matchKey(toml: string, at: number): number {
+  KEY.lastIndex = at;
+  return KEY.test(toml) ? KEY.lastIndex : -1;
+}
+
 function scanNotify(toml: string): Scan {
   const onOwnLine = (at: number): boolean => toml.slice(toml.lastIndexOf('\n', at - 1) + 1, at).trim() === '';
   let depth = 0;
   let at = 0;
   while (at < toml.length) {
     const char = toml[at] as string;
+    const keyEnd = char === 'n' && depth === 0 && onOwnLine(at) ? matchKey(toml, at) : -1;
     if (char === '#') {
       while (at < toml.length && toml[at] !== '\n') at++;
     } else if (char === '"' || char === "'") {
@@ -83,8 +92,9 @@ function scanNotify(toml: string): Scan {
     } else if (char === ']' || char === '}') {
       depth = Math.max(0, depth - 1);
       at++;
-    } else if (char === 'n' && depth === 0 && onOwnLine(at) && (KEY.lastIndex = at, KEY.test(toml))) {
-      return { found: true, value: readStringArray(toml, KEY.lastIndex) };
+    } else if (keyEnd >= 0) {
+      const list = readStringArray(toml, keyEnd);
+      return { found: true, value: list !== null && list.length > 0 ? list : null, empty: list?.length === 0 };
     } else {
       at++;
     }
@@ -105,7 +115,7 @@ export function ownerNotify(path: string): string[] | null {
   } catch {
     return null;
   }
-  const { found, value } = scanNotify(toml);
-  if (found && value === null) console.error(`board: the notify command in ${path} could not be read, so it will not run after the board's own`);
+  const { found, value, empty } = scanNotify(toml);
+  if (found && value === null && !empty) console.error(`board: the notify command in ${path} could not be read, so it will not run after the board's own`);
   return value;
 }

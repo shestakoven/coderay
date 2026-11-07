@@ -10,14 +10,14 @@ describe('remembered category', () => {
     expect(loadCategory(memoryStorage({ [CATEGORY_KEY]: id }))).toBe(id);
   });
 
-  it.each(['search', 'MCP', '', 'mcp-servers'])('opens Agent control for the unknown stored value %j', (value) => {
-    expect(loadCategory(memoryStorage({ [CATEGORY_KEY]: value }))).toBe('agent');
+  it.each(['search', 'MCP', '', 'mcp-servers'])('opens Sessions for the unknown stored value %j', (value) => {
+    expect(loadCategory(memoryStorage({ [CATEGORY_KEY]: value }))).toBe('sessions');
   });
 
-  it('opens Agent control when nothing is stored, the store is blocked, or there is none', () => {
-    expect(loadCategory(memoryStorage({ [SCOPE_KEY]: 'mcp' }))).toBe('agent');
-    expect(loadCategory(blockedStorage())).toBe('agent');
-    expect(loadCategory(undefined)).toBe('agent');
+  it('opens Sessions when nothing is stored, the store is blocked, or there is none', () => {
+    expect(loadCategory(memoryStorage({ [SCOPE_KEY]: 'mcp' }))).toBe('sessions');
+    expect(loadCategory(blockedStorage())).toBe('sessions');
+    expect(loadCategory(undefined)).toBe('sessions');
   });
 
   it('writes the category under its own key', () => {

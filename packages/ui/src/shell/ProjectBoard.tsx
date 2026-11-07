@@ -5,6 +5,7 @@ import type {
   LaunchSettingsView, LimitWindow, MapSnapshot, McpServerState, ModelInfo, PermissionChoice, PlanNote, SettingsView,
 } from '@ide/protocol';
 import { BoardScreen } from '../board/BoardScreen';
+import { withProductTitles } from '../board/board-model';
 import { loadLastPick, NewSessionDialog, saveLastPick, type SessionPick } from '../board/NewSessionDialog';
 import { SessionView } from '../board/SessionView';
 import { C4View } from '../c4/C4View';
@@ -30,6 +31,10 @@ export interface ProjectBoardProps {
   active: boolean;
   // Bumped by the sidebar's gear; only the shown project opens its settings.
   settingsRequest: number;
+  /** A session the palette asked to open: the project it belongs to opens it; `seq` tells a repeated request from the last one. */
+  openRequest?: OpenRequest | null;
+  /** Every card on this project's board, each time the titles change. */
+  onCards?: (id: string, cards: { cardId: string; title: string }[]) => void;
   onBadge: (id: string, count: number) => void;
   /** The titles of the cards in `working` or `needs-you`, each time that set changes. */
   onBusy: (id: string, titles: string[]) => void;
@@ -37,6 +42,12 @@ export interface ProjectBoardProps {
   /** Settings items waiting for a review (unapproved servers, external edits). */
   onReview: (id: string, count: number) => void;
   onLimits: (id: string, limits: LimitWindow[]) => void;
+}
+
+export interface OpenRequest {
+  projectId: string;
+  cardId: string;
+  seq: number;
 }
 
 type ProjectViewMode = 'board' | 'overview' | 'c4';
@@ -78,8 +89,12 @@ function statusFrom(connection: ConnectionStatus, cards: CardView[]): ProjectSta
   if (connection === 'closed') return { kind: 'error', line: 'The CodeRay core is not reachable' };
   const needs = cards.filter((card) => card.status === 'needs-you');
   if (needs.length > 0) return { kind: 'attention', line: needs.length === 1 ? needs[0]!.title : `${needs.length} sessions need you` };
+  const failed = cards.filter((card) => card.status === 'failed');
+  if (failed.length > 0) return { kind: 'failed', line: failed.length === 1 ? `${failed[0]!.title} failed to start` : `${failed.length} sessions failed to start` };
   const working = cards.filter((card) => card.status === 'working');
   if (working.length > 0) return { kind: 'working', line: working.length === 1 ? working[0]!.title : `${working.length} sessions working` };
+  const unread = cards.filter((card) => card.status === 'unread');
+  if (unread.length > 0) return { kind: 'unread', line: unread.length === 1 ? `${unread[0]!.title} finished` : `${unread.length} sessions finished` };
   return IDLE;
 }
 
@@ -89,7 +104,7 @@ const BranchIcon = () => (
   </svg>
 );
 
-export function ProjectBoard({ project, token, url, active, settingsRequest, onBadge, onBusy, onStatus, onReview, onLimits }: ProjectBoardProps) {
+export function ProjectBoard({ project, token, url, active, settingsRequest, openRequest = null, onCards, onBadge, onBusy, onStatus, onReview, onLimits }: ProjectBoardProps) {
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [board, setBoard] = useState<BoardView | null>(null);
   const [launch, setLaunch] = useState<LaunchSettingsView | null>(null);
@@ -161,7 +176,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     const current = connect(token, (message) => {
       switch (message.type) {
         case 'board.snapshot':
-          setBoard(message.board);
+          setBoard(withProductTitles(message.board));
           break;
         case 'launch.settings':
           setLaunch(message.view);
@@ -328,6 +343,20 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   useEffect(() => {
     onBusy(project.id, busyRef.current.map((card) => card.title));
   }, [onBusy, project.id, busyKey]);
+  const cardsKey = cards.map((card) => `${card.id}\u0000${card.title}`).join('\u0001');
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  useEffect(() => {
+    onCards?.(project.id, cardsRef.current.map((card) => ({ cardId: card.id, title: card.title })));
+  }, [onCards, project.id, cardsKey]);
+  const lastOpenRequest = useRef(openRequest?.seq ?? 0);
+  useEffect(() => {
+    if (!openRequest || openRequest.seq === lastOpenRequest.current) return;
+    lastOpenRequest.current = openRequest.seq;
+    if (openRequest.projectId !== project.id) return;
+    setSettingsOpen(false);
+    setOpenId(openRequest.cardId);
+  }, [openRequest, project.id]);
   const status = statusFrom(connection, cards);
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -340,7 +369,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     onBusy(project.id, []);
     onReview(project.id, 0);
     onLimits(project.id, NO_LIMITS);
-  }, [onBadge, onBusy, onReview, onLimits, project.id]);
+    onCards?.(project.id, []);
+  }, [onBadge, onBusy, onReview, onLimits, onCards, project.id]);
 
   useEffect(() => {
     if (notice === null) return;
@@ -385,11 +415,12 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   }, [openId]);
 
   const accountLabel = useCallback((card: CardView): string | null => {
-    if (card.engine === 'shell') return null;
+    // A shell has no account: its meta names the folder it opened in.
+    if (card.engine === 'shell') return project.root.split(/[\\/]/).filter(Boolean).pop() ?? null;
     if (card.accountId === null) return 'System';
     const account = settings?.accounts.engines.find((entry) => entry.engine === card.engine)?.accounts.find((entry) => entry.id === card.accountId);
     return account?.email ?? null;
-  }, [settings]);
+  }, [settings, project.root]);
 
   // Esc goes back to the board, except inside the terminal, where it belongs to the agent (it interrupts claude).
   useEffect(() => {
@@ -431,8 +462,12 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
 
   // Views.
   const c4 = snapshot?.c4 && snapshot.c4.containers.length > 0 ? snapshot.c4 : null;
-  const views: ProjectViewMode[] = ['board', ...(snapshot?.overview !== undefined ? ['overview' as const] : []), ...(c4 ? ['c4' as const] : [])];
-  const shownView: ProjectViewMode = views.includes(view) ? view : 'board';
+  // With the background AI off and nothing built, the Overview tab says how to get it instead of opening an empty card.
+  const overviewOff = snapshot?.status.backgroundAi.state === 'off' && (snapshot.overview?.groups.length ?? 0) === 0;
+  const views: ProjectViewMode[] = ['board', ...(snapshot?.overview !== undefined || overviewOff ? ['overview' as const] : []), ...(c4 ? ['c4' as const] : [])];
+  const unavailable = (entry: ProjectViewMode): boolean => entry === 'overview' && overviewOff;
+  const available = views.filter((entry) => !unavailable(entry));
+  const shownView: ProjectViewMode = available.includes(view) ? view : 'board';
   const branch = gitStatus?.repo ? (gitStatus.branch ?? (gitStatus.sha ? gitStatus.sha.slice(0, 7) : null)) : null;
   const name = snapshot?.projectName ?? project.name;
   const sessionShown = openCard !== null && shownView === 'board';
@@ -477,13 +512,15 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                     aria-controls={entry === 'board' || entry === shownView ? paneId(entry) : undefined}
                     className="pb-view"
                     aria-selected={shownView === entry}
+                    aria-disabled={unavailable(entry) || undefined}
+                    title={unavailable(entry) ? 'Turn on background AI in Settings to see the overview' : undefined}
                     tabIndex={shownView === entry ? 0 : -1}
-                    onClick={() => setView(entry)}
+                    onClick={() => { if (!unavailable(entry)) setView(entry); }}
                     onKeyDown={(event) => {
                       const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
                       if (step === 0) return;
                       event.preventDefault();
-                      const next = views[(views.indexOf(entry) + step + views.length) % views.length]!;
+                      const next = available[(available.indexOf(entry) + step + available.length) % available.length]!;
                       setView(next);
                       (event.currentTarget.parentElement?.children[views.indexOf(next)] as HTMLElement | undefined)?.focus();
                     }}
@@ -589,6 +626,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           models={models}
           launch={launch ?? NO_LAUNCH}
           last={loadLastPick(storage(), project.id)}
+          projectRoot={project.root}
           onStart={(pick) => {
             saveLastPick(storage(), project.id, { engine: pick.engine, model: pick.model });
             const columnId = newIn;

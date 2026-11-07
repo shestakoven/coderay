@@ -230,7 +230,8 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
 .plan-followups .review-file { padding-left: 4px; }
 .added-chip { flex: none; padding: 0 6px; border: 1px solid var(--plan); border-radius: 8px; color: var(--plan); font: 600 calc(10px * var(--fs-scale, 1)) / 15px var(--font-ui); }
 .plan-feedback { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+button.primary:not(:disabled):hover { background: var(--primary-hover); border-color: var(--primary-hover); }
 .step-badges { position: absolute; top: -9px; right: 8px; display: flex; gap: 2px; z-index: 2; }
 .step-badges.compact { position: static; float: right; margin-left: 4px; }
 .step-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 9px; background: var(--plan); color: var(--on-accent); font-size: calc(12px * var(--fs-scale, 1)); font-weight: 700; line-height: 1; flex: none; }

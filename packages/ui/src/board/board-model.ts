@@ -4,6 +4,15 @@ import { modelLabel } from '../chat/chats';
 /** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
 export const ENGINE_NAMES: Record<CardEngine, string> = { ...PRODUCT_NAMES, shell: 'Terminal' };
 
+/** The board with an agent card still titled by default named as its product ("Claude", not the engine id); a shell keeps its own default. */
+export function withProductTitles(board: BoardView): BoardView {
+  if (!Object.values(board.cards).some((card) => card.titleSource === 'default' && card.engine !== 'shell')) return board;
+  const cards = Object.fromEntries(
+    Object.entries(board.cards).map(([id, card]) => [id, card.titleSource === 'default' && card.engine !== 'shell' ? { ...card, title: ENGINE_NAMES[card.engine] } : card]),
+  );
+  return { ...board, cards };
+}
+
 export type BoardFilter = 'all' | 'needs-you' | 'working' | 'unread';
 
 export type ArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
@@ -29,6 +38,13 @@ export function filterCards(board: BoardView, filter: BoardFilter): BoardView {
   if (filter === 'all') return board;
   return { ...board, columns: board.columns.map((column) => ({ ...column, cardIds: column.cardIds.filter((id) => shows(filter, board.cards[id])) })) };
 }
+
+/** The line a filter that matches nothing shows in place of the columns. */
+export const FILTER_EMPTY: Record<Exclude<BoardFilter, 'all'>, string> = {
+  'needs-you': 'No sessions need you',
+  working: 'No sessions are working',
+  unread: 'Nothing unread',
+};
 
 export function filterCounts(board: BoardView): Record<BoardFilter, number> {
   const ids = board.columns.flatMap((column) => column.cardIds);
@@ -130,6 +146,23 @@ export function moveCardIn(board: BoardView, cardId: string, place: CardPlace): 
       if (column.id === place.columnId) ids.splice(Math.max(0, Math.min(place.toIndex, ids.length)), 0, cardId);
       return ids.length === column.cardIds.length && ids.every((id, index) => id === column.cardIds[index]) ? column : { ...column, cardIds: ids };
     }),
+  };
+}
+
+/** The column that takes a deleted column's cards, as the core picks it: the one on its left, or the next one for the first column. */
+export function heirOf(board: BoardView, columnId: string): BoardView['columns'][number] | null {
+  const at = board.columns.findIndex((column) => column.id === columnId);
+  return at < 0 ? null : (board.columns[at === 0 ? 1 : at - 1] ?? null);
+}
+
+/** The board after a column delete, as the core will apply it: its cards join the end of the heir's. */
+export function withoutColumn(board: BoardView, columnId: string): BoardView {
+  const column = board.columns.find((entry) => entry.id === columnId);
+  const heir = heirOf(board, columnId);
+  if (!column || !heir) return board;
+  return {
+    ...board,
+    columns: board.columns.filter((entry) => entry !== column).map((entry) => (entry === heir ? { ...entry, cardIds: [...entry.cardIds, ...column.cardIds] } : entry)),
   };
 }
 

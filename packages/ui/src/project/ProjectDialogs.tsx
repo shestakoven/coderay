@@ -4,7 +4,7 @@ import { isOpening } from './browse-state';
 import type { OpenProjectController } from './OpenProjectDialog';
 import { CloneForm, CreateForm } from './StartScreen';
 import { isWorking, type StartAction, type StartState } from './start-state';
-import type { StatusKind } from './project-status';
+import type { ProjectKind } from './project-status';
 
 export function NewProjectDialog({ initial, browse, start, dispatchStart, send, onClose }: {
   initial: 'create' | 'clone';
@@ -41,7 +41,7 @@ export function NewProjectDialog({ initial, browse, start, dispatchStart, send, 
   );
 }
 
-export function CloseProjectDialog({ name, kind, onConfirm, onCancel }: { name: string; kind: StatusKind; onConfirm: () => void; onCancel: () => void }) {
+export function CloseProjectDialog({ name, kind, onConfirm, onCancel }: { name: string; kind: ProjectKind; onConfirm: () => void; onCancel: () => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCancel();

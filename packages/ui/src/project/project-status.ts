@@ -5,8 +5,14 @@ import { planTitle, waitsForUser } from '../plan/plan-state';
 
 export type StatusKind = 'working' | 'attention' | 'idle' | 'error';
 
+/** What a project row can show: the four above, a session that finished unseen, and one that failed to start. */
+export type ProjectKind = StatusKind | 'unread' | 'failed';
+
+/** The kind a notice answers to: a finished-unseen or failed-to-start card leaves a project's own state as it was. */
+export const noticeKind = (kind: ProjectKind): StatusKind => (kind === 'unread' || kind === 'failed' ? 'idle' : kind);
+
 export interface ProjectStatus {
-  kind: StatusKind;
+  kind: ProjectKind;
   line: string;
 }
 
@@ -18,7 +24,7 @@ export interface StatusInput {
   watchdog: boolean;
 }
 
-export const STATUS_LABEL: Record<StatusKind, string> = { working: 'Working', attention: 'Needs your answer', idle: 'Idle', error: 'Stopped' };
+export const STATUS_LABEL: Record<ProjectKind, string> = { working: 'Working', attention: 'Needs your answer', idle: 'Idle', error: 'Stopped', unread: 'Unread', failed: 'Failed' };
 export const STARTING: ProjectStatus = { kind: 'working', line: 'Starting the core…' };
 export const IDLE: ProjectStatus = { kind: 'idle', line: 'Idle' };
 
@@ -72,6 +78,6 @@ export function noticeFor(previous: ProjectStatus | undefined, next: ProjectStat
   if (previous === undefined || previous.kind === next.kind) return null;
   if (next.kind === 'attention') return { kind: 'attention', title: `${name} needs your answer`, body: next.line };
   if (next.kind === 'error') return { kind: 'error', title: `${name} stopped`, body: next.line };
-  if (next.kind === 'idle' && previous.kind === 'working') return { kind: 'done', title: `${name} finished`, body: 'The agent is done.' };
+  if ((next.kind === 'idle' || next.kind === 'unread') && previous.kind === 'working') return { kind: 'done', title: `${name} finished`, body: 'The agent is done.' };
   return null;
 }

@@ -60,9 +60,9 @@ export interface SessionViewProps {
   schemeRequest?: number;
 }
 
-// About one cell of the hub's xterm (12.5px mono, 1.25 line height): the size a resumed session starts at, until its first fit.
-const CELL_WIDTH = 7.6;
-const CELL_HEIGHT = 16;
+// One cell of the hub's xterm (12.5px SF Mono, 1.6 line height, measured at 2x): the size a resumed session starts at, until its first fit.
+const CELL_WIDTH = 7.5;
+const CELL_HEIGHT = 24;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
 // A switch waits for the CLI to exit and its conversation to be copied: opencode's export and import may take up to a minute each.
@@ -601,7 +601,7 @@ export function SessionView({
       )}
       <div ref={setBody} className={open && agent && stacked ? 'bsess-body is-stacked' : 'bsess-body'}>
         <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
-          <div className="bsess-screen">
+          <div className={stopped ? 'bsess-screen is-stopped' : 'bsess-screen'}>
             <div key={id} ref={hostRef} className="bsess-host" onMouseDown={() => hub.focus(id)} />
           </div>
           {stopped && switching === null && (

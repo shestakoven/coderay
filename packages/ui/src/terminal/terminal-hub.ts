@@ -147,9 +147,9 @@ export class TerminalHub {
 
   private add(info: TerminalInfo): void {
     const term = new Terminal({
-      fontFamily: "'JetBrains Mono', ui-monospace, Menlo, monospace",
+      fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
       fontSize: 12.5,
-      lineHeight: 1.25,
+      lineHeight: 1.6,
       cursorBlink: true,
       scrollback: 5000,
       theme: TERMINAL_THEME,

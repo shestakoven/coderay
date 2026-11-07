@@ -196,9 +196,7 @@ export function AccountsSection({ engine, view, login, busy, onRequest, provider
                     disabled={busy}
                     onChange={() => send({ type: 'account.select', requestId: requestId(), engine, id: row.id })}
                   />
-                  <span className="sw-avatar" aria-hidden="true" data-initial={row.id === null ? undefined : row.label.charAt(0).toUpperCase()}>
-                    {row.id === null && <Icon name="terminal" size={14} />}
-                  </span>
+                  <span className="sw-adot" aria-hidden="true" />
                   <b>{row.label}</b>
                 </label>
                 {row.id === null && <span className="muted sw-account-sub">{SYSTEM_NOTE[engine]}</span>}

@@ -194,7 +194,8 @@
 }
 
 .sh-side-dot.working { background: var(--working); }
-.sh-side-dot.error { background: var(--missing); }
+.sh-side-dot.error, .sh-side-dot.failed { background: var(--missing); }
+.sh-side-dot.unread { background: var(--muted); }
 
 .sh-side-foot {
   display: flex;
@@ -212,6 +213,8 @@
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
 }
+
+.sh-side-collapse { margin-left: auto; }
 
 .sh-side-gear-dot {
   position: absolute;
@@ -291,7 +294,7 @@
   align-items: center;
   gap: var(--space-2) var(--space-4);
   min-height: 52px;
-  padding: var(--space-3) var(--space-6);
+  padding: 9px var(--space-6);
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
@@ -353,6 +356,8 @@
 
 .app.frame .pb-view:hover { color: var(--fg); }
 .app.frame .pb-view[aria-selected='true'] { background: var(--raised); color: var(--fg); }
+.app.frame .pb-view[aria-disabled='true'] { color: var(--muted); cursor: default; }
+.app.frame .pb-view[aria-disabled='true']:hover { color: var(--muted); }
 
 .pb-conn {
   display: inline-flex;
@@ -461,31 +466,32 @@
   from { opacity: 0; transform: translate(-50%, 8px); }
 }
 
-/* Below 900px the sidebar keeps only the marks. */
+/* Collapsed (by the toggle, or by itself below 900px) the sidebar keeps only the marks. */
+.sh-side.is-collapsed { width: max(56px, var(--lights)); padding: 0 8px 10px; }
+.sh-side.is-collapsed .sh-side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
+.sh-side.is-collapsed :where(.sh-side-logo, .sh-side-brand, .sh-side-label, .sh-side-name, .sh-side-kbd, .sh-side-foot .usage-meters) { display: none; }
+.sh-side.is-collapsed .sh-side-project > .sico { display: none; }
+.sh-side.is-collapsed .sh-side-new { margin-left: 0; }
+.sh-side.is-collapsed .sh-side-row { justify-content: center; padding: 6px 0; }
+.sh-side.is-collapsed .sh-side-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.sh-side.is-collapsed .sh-side-row.on .sh-side-letter { border-color: var(--muted); color: var(--fg); }
+.sh-side.is-collapsed .sh-side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
+.sh-side.is-collapsed .sh-side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
+.sh-side.is-collapsed .sh-side-foot { flex-direction: column; justify-content: center; gap: 2px; }
+.sh-side.is-collapsed .sh-side-collapse { margin-left: 0; }
+
 @media (max-width: 899px) {
-  /* As wide as the traffic lights need (72px) when they show, so they never cross the sidebar's edge. */
-  .sh-side { width: max(56px, var(--lights)); padding: 0 8px 10px; }
-  .sh-side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
-  .sh-side-logo, .sh-side-brand, .sh-side-label, .sh-side-name, .sh-side-kbd, .sh-side-row > .sico, .sh-side-foot .usage-meters { display: none; }
-  .sh-side-new { margin-left: 0; }
-  .sh-side-row { justify-content: center; padding: 6px 0; }
-  .sh-side-search { display: none; }
-  .sh-side-letter {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-control);
-    color: var(--fg-2);
-    font-size: var(--fs-small);
-    font-weight: 600;
-  }
-  .sh-side-row.on .sh-side-letter { border-color: var(--muted); color: var(--fg); }
-  .sh-side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
-  .sh-side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
-  .sh-side-foot { justify-content: center; }
   .pb-head { padding-left: var(--space-4); padding-right: var(--space-4); }
 }
 

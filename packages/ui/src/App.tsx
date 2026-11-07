@@ -11,13 +11,13 @@ import { anchorOf, NewMenu, OverflowMenu, type MenuAnchor } from './project/Proj
 import { ProjectPalette } from './project/ProjectPalette';
 import { ProjectTabs } from './project/ProjectTabs';
 import { ProjectView } from './project/ProjectView';
-import { ProjectBoard } from './shell/ProjectBoard';
+import { ProjectBoard, type OpenRequest } from './shell/ProjectBoard';
 import { ProjectSidebar } from './shell/ProjectSidebar';
 import { UpdateToast } from './desktop/UpdateToast';
 import { Notices } from './project/Notices';
 import { noticesReducer } from './project/notice-state';
 import type { PaletteAction } from './project/palette-model';
-import { IDLE, noticeFor, STARTING, type ProjectStatus } from './project/project-status';
+import { IDLE, noticeFor, noticeKind, STARTING, type ProjectStatus } from './project/project-status';
 import { activeProject, afterClose, cycleTarget, initialProjects, jumpTarget, projectsReducer, tabLabels } from './project/projects-state';
 import { isMac, matchShortcut } from './project/shortcuts';
 import { StartScreen } from './project/StartScreen';
@@ -54,6 +54,8 @@ export function App() {
   const [badges, setBadges] = useState<Record<string, number>>({});
   const [needsYou, setNeedsYou] = useState<Record<string, number>>({});
   const [limits, setLimits] = useState<Record<string, LimitWindow[]>>({});
+  const [cards, setCards] = useState<Record<string, { cardId: string; title: string }[]>>({});
+  const [openRequest, setOpenRequest] = useState<OpenRequest | null>(null);
   // The titles of each project's cards in working or needs-you, latest first asked for when the app quits.
   const busy = useRef<Record<string, string[]>>({});
   const seen = useRef<Record<string, ProjectStatus>>({});
@@ -161,7 +163,7 @@ export function App() {
     // Right after a view connects its first snapshots arrive: a question still waiting is news, an old crash or finish is not.
     const settling = Date.now() - (born.current[id] ?? 0) < SETTLE_MS;
     if (notice && background && !(settling && notice.kind !== 'attention')) notify(id, notice.title, notice.body, notice.kind, !shown);
-    else dispatchNotices({ type: 'status', projectId: id, kind: next.kind });
+    else dispatchNotices({ type: 'status', projectId: id, kind: noticeKind(next.kind) });
   }, [notify]);
   const coreStates = useRef<Record<string, string>>({});
   useEffect(() => {
@@ -175,8 +177,17 @@ export function App() {
   }, [projects.projects, projects.activeId, notify]);
   const onBadge = useCallback((id: string, count: number) => setBadges((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
   const onNeedsYou = useCallback((id: string, count: number) => setNeedsYou((current) => (current[id] === count ? current : { ...current, [id]: count })), []);
+  const onCards = useCallback((id: string, list: { cardId: string; title: string }[]) => setCards((current) => {
+    if (list.length === 0) {
+      if (!(id in current)) return current;
+      const { [id]: _gone, ...rest } = current;
+      return rest;
+    }
+    return { ...current, [id]: list };
+  }), []);
+  const sessions = useMemo(() => Object.entries(cards).flatMap(([projectId, list]) => list.map((card) => ({ projectId, ...card }))), [cards]);
   const onLimits = useCallback((id: string, windows: LimitWindow[]) => setLimits((current) => (current[id] === windows ? current : { ...current, [id]: windows })), []);
-  const reportBusy = useCallback(() => window.coderayDesktop?.reportBusy(Object.values(busy.current).flat()), []);
+  const reportBusy = useCallback(() => window.coderayDesktop?.reportBusy?.(Object.values(busy.current).flat()), []);
   const onBusy = useCallback((id: string, titles: string[]) => {
     busy.current[id] = titles;
     reportBusy();
@@ -340,7 +351,13 @@ export function App() {
           mac={mac}
           statusOf={statusOf}
           keyOf={keyOf}
+          sessions={sessions}
           onSwitch={(id) => { setPalette(false); activate(id); }}
+          onOpen={(projectId, cardId) => {
+            setPalette(false);
+            activate(projectId);
+            setOpenRequest((current) => ({ projectId, cardId, seq: (current?.seq ?? 0) + 1 }));
+          }}
           onRecent={openPath}
           onAction={act}
           onClose={() => setPalette(false)}
@@ -453,6 +470,8 @@ export function App() {
               url={project.port !== null ? `ws://127.0.0.1:${project.port}/ws` : undefined}
               active={project.id === projects.activeId}
               settingsRequest={settingsRequest}
+              openRequest={openRequest}
+              onCards={onCards}
               onBadge={onNeedsYou}
               onBusy={onBusy}
               onStatus={onStatus}

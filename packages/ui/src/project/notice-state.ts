@@ -1,4 +1,4 @@
-import type { Notice } from './project-status';
+import type { Notice, StatusKind } from './project-status';
 
 export interface NoticeItem extends Notice {
   id: string;
@@ -11,7 +11,7 @@ export type NoticeAction =
   | { type: 'dismiss'; id: string }
   // The project is on screen now, or its state moved on: whatever it asked for is stale.
   | { type: 'shown'; projectId: string }
-  | { type: 'status'; projectId: string; kind: 'working' | 'attention' | 'idle' | 'error' }
+  | { type: 'status'; projectId: string; kind: StatusKind }
   | { type: 'gone'; projectId: string };
 
 // A project holds one notice at a time: a newer one replaces the older.

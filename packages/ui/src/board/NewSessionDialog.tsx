@@ -23,6 +23,8 @@ export interface NewSessionDialogProps {
   models: ModelInfo[];
   launch: LaunchSettingsView;
   last: LastPick | null;
+  /** The project's root: the last model of each engine is remembered per project. */
+  projectRoot?: string;
   onStart: (pick: SessionPick) => void;
   onCancel: () => void;
 }
@@ -30,6 +32,25 @@ export interface NewSessionDialogProps {
 const AGENT_ENGINES: readonly EngineId[] = ['claude', 'codex', 'opencode'];
 const CARD_ENGINES = Object.keys(ENGINE_NAMES);
 const LAST_PICK_KEY = 'ide.board.lastPick.';
+const lastModelKey = (root: string, engine: CardEngine): string => `coderay.lastModel.${root}.${engine}`;
+
+// A blocked store only means the model is forgotten.
+function rememberedModel(root: string, engine: CardEngine): string | null {
+  try {
+    return localStorage.getItem(lastModelKey(root, engine));
+  } catch {
+    return null;
+  }
+}
+
+function rememberModel(root: string, engine: CardEngine, model: string | null): void {
+  try {
+    if (model === null) localStorage.removeItem(lastModelKey(root, engine));
+    else localStorage.setItem(lastModelKey(root, engine), model);
+  } catch {
+    // see rememberedModel
+  }
+}
 
 /** The engine and model the project's last new session ran with. */
 export function loadLastPick(storage: Storage | undefined, project: string): LastPick | null {
@@ -69,12 +90,13 @@ function prefillAccount(engine: CardEngine, launch: LaunchSettingsView, accounts
 interface Choice {
   engine: CardEngine;
   account?: string | null;
-  model?: string | null;
+  /** The model picked for each engine in this dialog; going to another engine and back keeps it. */
+  models: Partial<Record<CardEngine, string | null>>;
 }
 
 const FOCUSABLE = 'button:not(:disabled), select:not(:disabled)';
 
-export function NewSessionDialog({ engines, accounts, models, launch, last, onStart, onCancel }: NewSessionDialogProps) {
+export function NewSessionDialog({ engines, accounts, models, launch, last, projectRoot = '', onStart, onCancel }: NewSessionDialogProps) {
   const titleId = useId();
   const root = useRef<HTMLDivElement>(null);
   const checkedRadio = useRef<HTMLButtonElement>(null);
@@ -88,11 +110,13 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
 
   const [choice, setChoice] = useState<Choice>(() => ({
     engine: last && listed.includes(last.engine) && ready(last.engine) ? last.engine : listed.find(ready) ?? 'shell',
+    models: {},
   }));
   const { engine } = choice;
   const isShell = engine === 'shell';
   const accountId = isShell ? null : choice.account !== undefined ? choice.account : prefillAccount(engine, launch, accounts);
-  const model = isShell ? null : choice.model !== undefined ? choice.model : last?.engine === engine ? last.model : null;
+  const picked = choice.models[engine];
+  const model = isShell ? null : picked !== undefined ? picked : (rememberedModel(projectRoot, engine) ?? (last?.engine === engine ? last.model : null));
   const canStart = ready(engine);
 
   const engineAccounts = accounts.find((entry) => entry.engine === engine)?.accounts ?? [];
@@ -111,11 +135,13 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
 
   const pick = (next: CardEngine) => {
     if (!ready(next) || next === engine) return;
-    setChoice({ engine: next });
+    setChoice((current) => ({ engine: next, models: current.models }));
   };
 
   const start = () => {
-    if (canStart) onStart({ engine, accountId, model });
+    if (!canStart) return;
+    if (!isShell) rememberModel(projectRoot, engine, model);
+    onStart({ engine, accountId, model });
   };
 
   const onAccount = (event: ChangeEvent<HTMLSelectElement>) => {
@@ -125,7 +151,7 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
 
   const onModel = (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.currentTarget.value;
-    setChoice((current) => ({ ...current, model: value === '' ? null : value }));
+    setChoice((current) => ({ ...current, models: { ...current.models, [engine]: value === '' ? null : value } }));
   };
 
   const onArrow = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -204,32 +230,28 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, onSt
           </div>
         </div>
 
-        <div className="bdialog-fields">
-          <label className="bfield">
-            <span className="bdialog-label">Account</span>
-            <select aria-label="Account" value={accountId ?? ''} onChange={onAccount} disabled={isShell}>
-              {isShell ? (
-                <option value="">None</option>
-              ) : (
-                <>
-                  <option value="">System</option>
-                  {engineAccounts.map((account) => (
-                    <option key={account.id} value={account.id}>{account.plan ? `${account.email} · ${account.plan}` : account.email}</option>
-                  ))}
-                </>
-              )}
-            </select>
-          </label>
-          <label className="bfield">
-            <span className="bdialog-label">Model</span>
-            <select aria-label="Model" value={model ?? ''} onChange={onModel} disabled={isShell}>
-              <option value="">{isShell ? 'None' : 'Default'}</option>
-              {engineModels.map((entry) => (
-                <option key={entry.value} value={entry.value}>{entry.name}</option>
-              ))}
-            </select>
-          </label>
-        </div>
+        {!isShell && (
+          <div className="bdialog-fields">
+            <label className="bfield">
+              <span className="bdialog-label">Account</span>
+              <select aria-label="Account" value={accountId ?? ''} onChange={onAccount}>
+                <option value="">System</option>
+                {engineAccounts.map((account) => (
+                  <option key={account.id} value={account.id}>{account.plan ? `${account.email} · ${account.plan}` : account.email}</option>
+                ))}
+              </select>
+            </label>
+            <label className="bfield">
+              <span className="bdialog-label">Model</span>
+              <select aria-label="Model" value={model ?? ''} onChange={onModel}>
+                <option value="">Default</option>
+                {engineModels.map((entry) => (
+                  <option key={entry.value} value={entry.value}>{entry.name}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
 
         <div className="bdialog-foot">
           <span className="bdialog-keys" aria-hidden="true">

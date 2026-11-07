@@ -89,10 +89,11 @@ test('Overview tab appears only with an overview', async ({ page }) => {
   await expect(views.getByRole('tab')).toHaveText(['Board', 'Overview']);
   await expect(views.getByRole('tab', { name: 'C4' })).toHaveCount(0);
 
-  await views.getByRole('tab', { name: 'Overview' }).click();
-  await expect(page.getByRole('heading', { name: /^No overview/ })).toBeVisible();
-  await expect(column(page, 'To do')).toHaveCount(0);
-
-  await views.getByRole('tab', { name: 'Board' }).click();
+  // With the background AI off and nothing built the tab says so instead of opening an empty card.
+  const overview = views.getByRole('tab', { name: 'Overview' });
+  await expect(overview).toHaveAttribute('aria-disabled', 'true');
+  await expect(overview).toHaveAttribute('title', 'Turn on background AI in Settings to see the overview');
+  await overview.click({ force: true });
+  await expect(overview).toHaveAttribute('aria-selected', 'false');
   await expect(column(page, 'To do')).toBeVisible();
 });

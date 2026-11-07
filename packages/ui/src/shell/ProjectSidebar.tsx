@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import type { HubProject, LimitWindow } from '@ide/protocol';
 import { UsageMeter } from '../chat/UsageMeter';
-import type { ProjectStatus } from '../project/project-status';
+import type { ProjectKind, ProjectStatus } from '../project/project-status';
 import { projectLetter } from '../project/projects-state';
 import { dropIndex, moveItem, shiftFor } from '../project/tab-drag';
 import { useDismiss } from '../project/use-dismiss';
@@ -29,6 +29,44 @@ export interface ProjectSidebarProps {
   onSearch?: () => void;
 }
 
+const COLLAPSED_KEY = 'coderay.sidebar.collapsed';
+const NARROW = '(max-width: 899px)';
+
+// The owner's choice when they made one ('1' collapsed, '0' open); until then the rail follows the window's width.
+const savedCollapse = (): boolean | null => {
+  try {
+    const value = localStorage.getItem(COLLAPSED_KEY);
+    return value === '1' ? true : value === '0' ? false : null;
+  } catch {
+    return null;
+  }
+};
+
+function useCollapsed(): [boolean, () => void] {
+  const [saved, setSaved] = useState(savedCollapse);
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW);
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  const collapsed = saved ?? narrow;
+  const toggle = () => {
+    try {
+      localStorage.setItem(COLLAPSED_KEY, collapsed ? '0' : '1');
+    } catch {
+      // The choice then lasts until the window closes.
+    }
+    setSaved(!collapsed);
+  };
+  return [collapsed, toggle];
+}
+
+// The statuses that mark a project row with a dot; needs-you has its count instead.
+const DOT_KINDS = new Set<ProjectKind>(['working', 'error', 'failed', 'unread']);
+
 const ROW_GAP = 2;
 const MENU_WIDTH = 180;
 const MENU_HEIGHT = 44;
@@ -40,6 +78,7 @@ const LogoIcon = () => <Svg className="sico sh-side-logo"><path d="M3 4.5 7 8l-4
 const PlusIcon = () => <Svg><path d="M8 3v10M3 8h10" /></Svg>;
 const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></Svg>;
 const FolderIcon = () => <Svg><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" /></Svg>;
+const SidebarIcon = () => <Svg><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></Svg>;
 const GearIcon = () => (
   <Svg><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4" /></Svg>
 );
@@ -61,6 +100,7 @@ export function ProjectSidebar({
   const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cmd = mac ? '⌘' : 'Ctrl';
+  const [collapsed, toggleCollapsed] = useCollapsed();
 
   const rowOf = (id: string): HTMLElement | null => list.current?.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(id)}"]`) ?? null;
   useEffect(() => {
@@ -126,7 +166,7 @@ export function ProjectSidebar({
   const menuProject = menu ? projects.find((project) => project.id === menu.id) : undefined;
 
   return (
-    <aside className="sh-side" aria-label="Projects">
+    <aside className={collapsed ? 'sh-side is-collapsed' : 'sh-side'} aria-label="Projects">
       <div className="sh-side-head">
         <LogoIcon />
         <span className="sh-side-brand">CodeRay</span>
@@ -145,7 +185,7 @@ export function ProjectSidebar({
         </button>
       </div>
       {onSearch && (
-        <button type="button" className="sh-side-row sh-side-search" onClick={onSearch}>
+        <button type="button" className="sh-side-row sh-side-search" aria-label="Search projects and sessions" data-tip={collapsed ? 'Search' : undefined} data-keys={collapsed ? `${cmd}P` : undefined} onClick={onSearch}>
           <SearchIcon />
           <span className="sh-side-name">Search</span>
           <kbd className="sh-side-kbd">{`${cmd}P`}</kbd>
@@ -187,7 +227,7 @@ export function ProjectSidebar({
                   <span className="sh-side-badge" aria-hidden="true">{count}</span>
                   <span className="sh-side-sr">{`, ${count} ${count === 1 ? 'session needs' : 'sessions need'} you`}</span>
                 </>
-              ) : (status.kind === 'working' || status.kind === 'error') && <span className={`sh-side-dot ${status.kind}`} aria-hidden="true" />}
+              ) : DOT_KINDS.has(status.kind) && <span className={`sh-side-dot ${status.kind}`} aria-hidden="true" />}
             </button>
           );
         })}
@@ -198,6 +238,16 @@ export function ProjectSidebar({
           {settingsCount > 0 && <span className="sh-side-gear-dot" aria-hidden="true" />}
         </button>
         {limits && limits.length > 0 && <UsageMeter usage={{ contextTokens: null, contextWindow: null, limits }} />}
+        <button
+          type="button"
+          className="sh-side-icon sh-side-collapse"
+          aria-label="Sidebar"
+          aria-expanded={!collapsed}
+          data-tip={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          onClick={toggleCollapsed}
+        >
+          <SidebarIcon />
+        </button>
       </div>
       {menu && menuProject && (
         <ProjectMenu

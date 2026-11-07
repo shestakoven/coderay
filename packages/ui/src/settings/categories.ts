@@ -56,7 +56,7 @@ export const BLOCKS: Block[] = [
   { id: 'canvas-dots', category: 'appearance', title: 'Dots on the map', help: 'The dotted grid behind the map canvas.', keywords: ['grid', 'background', 'canvas', 'map', 'dots'] },
 ];
 
-export const DEFAULT_CATEGORY: CategoryId = 'agent';
+export const DEFAULT_CATEGORY: CategoryId = 'sessions';
 
 export const isCategoryId = (value: unknown): value is CategoryId => CATEGORIES.some((category) => category.id === value);
 

@@ -6,7 +6,8 @@ import { CardMenu, type MenuClose } from './CardMenu';
 import { AddColumn, ColumnHeader, PlusIcon, type ColumnTone, type Via } from './ColumnHeader';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
-  deleteQuestion, FILTERS, filterCards, filterCounts, filteredMove, insertionIndex, moveCardIn, neighbourCard, placeOf, type ArrowKey, type BoardFilter, type CardPlace,
+  deleteQuestion, FILTER_EMPTY, FILTERS, filterCards, filterCounts, filteredMove, heirOf, insertionIndex, moveCardIn, neighbourCard, placeOf, withoutColumn,
+  type ArrowKey, type BoardFilter, type CardPlace,
 } from './board-model';
 import { useSettle } from './use-settle';
 import './board.css';
@@ -50,6 +51,17 @@ interface Drag {
   target: (CardPlace & { shownIndex: number }) | null;
 }
 
+/** A column delete that moved cards waits this long for Undo before the core hears of it. */
+const UNDO_MS = 6_000;
+
+interface Removal {
+  columnId: string;
+  heir: string;
+  moved: number;
+  /** The board the delete was sent on: the column stays hidden until a newer snapshot replaces it. Null while Undo is still offered. */
+  sentOn: BoardView | null;
+}
+
 const ARROWS = new Set<string>(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const DRAG_THRESHOLD = 4;
 const SCROLL_EDGE = 48;
@@ -91,6 +103,7 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   const [pending, setPending] = useState<{ base: BoardView; cardId: string; place: CardPlace } | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [removals, setRemovals] = useState<Removal[]>([]);
   const [, setFocusTick] = useState(0);
   // One-shot: read by this render, cleared once it has been laid out, so a later remount does not take focus again.
   const focusRequest = useRef<{ kind: 'card' | 'name'; id: string } | null>(null);
@@ -102,7 +115,10 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   const colsRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const settled = pending && pending.base === board ? moveCardIn(board, pending.cardId, pending.place) : board;
+  const moved = pending && pending.base === board ? moveCardIn(board, pending.cardId, pending.place) : board;
+  const hiding = removals.filter((entry) => entry.sentOn === null || entry.sentOn === board);
+  const settled = hiding.reduce((view, entry) => withoutColumn(view, entry.columnId), moved);
+  const offered = removals.find((entry) => entry.sentOn === null);
   // A card the snapshot no longer has cannot stay picked up.
   const holding = held && placeOf(settled, held.cardId) ? held : null;
   const preview = holding ? moveCardIn(settled, holding.cardId, holding.place) : settled;
@@ -127,6 +143,31 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   live.current = { board, settled, send, commit };
   const dragRef = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
+
+  // The column delete the Undo toast holds back; any way out of the board sends it.
+  const unsent = useRef<string | null>(null);
+  const undoTimer = useRef(0);
+  const sendUnsent = (): boolean => {
+    window.clearTimeout(undoTimer.current);
+    const columnId = unsent.current;
+    unsent.current = null;
+    if (columnId === null) return false;
+    live.current.send({ type: 'board.column.delete', columnId });
+    return true;
+  };
+  const expire = () => {
+    if (sendUnsent()) setRemovals((current) => current.map((entry) => (entry.sentOn === null ? { ...entry, sentOn: live.current.board } : entry)));
+  };
+  useEffect(() => {
+    const flush = () => void sendUnsent();
+    window.addEventListener('pagehide', flush);
+    const stopWatching = window.coderayDesktop?.onQuitRequest?.(flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      stopWatching?.();
+      flush();
+    };
+  }, []);
 
   const pointer = useMemo(() => {
     let frame = 0;
@@ -359,15 +400,33 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   };
 
   const deleteColumn = (index: number) => () => {
-    const column = shown.columns[index];
+    const column = settled.columns[index];
     if (!column) return;
-    send({ type: 'board.column.delete', columnId: column.id });
+    expire();
     // Its cards go to the column on the left, so focus does too; the first column hands over to the next one.
-    const heir = shown.columns[index > 0 ? index - 1 : index + 1];
+    const heir = heirOf(settled, column.id);
+    if (column.cardIds.length === 0 || !heir) {
+      send({ type: 'board.column.delete', columnId: column.id });
+    } else {
+      unsent.current = column.id;
+      const fresh: Removal = { columnId: column.id, heir: heir.name, moved: column.cardIds.length, sentOn: null };
+      setRemovals((current) => [...current.filter((entry) => entry.sentOn === null || entry.sentOn === live.current.board), fresh]);
+      undoTimer.current = window.setTimeout(expire, UNDO_MS);
+    }
     if (heir) requestFocus('name', heir.id);
   };
 
+  const undoDelete = () => {
+    const columnId = unsent.current;
+    window.clearTimeout(undoTimer.current);
+    unsent.current = null;
+    setRemovals((current) => current.filter((entry) => entry.sentOn !== null));
+    if (columnId) requestFocus('name', columnId);
+  };
+
   const columns = shown.columns.length;
+  const blank = counts.all === 0;
+  const unmatched = !blank && filter !== 'all' && shown.columns.every((column) => column.cardIds.length === 0);
   const style = { '--board-cols': columns } as CSSProperties;
   const menuCard = menu ? settled.cards[menu.cardId] : undefined;
   const confirmCard = confirming ? settled.cards[confirming] : undefined;
@@ -376,83 +435,109 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   return (
     <div className={dragging ? 'board is-dragging' : 'board'}>
       <div className="board-bar">
-        {counts.all === 0 ? (
-          <p className="board-empty">No sessions yet</p>
-        ) : (
-          <div className="board-filters" role="group" aria-label="Filter sessions">
-            {FILTERS.map((entry) => (
-              <button key={entry.id} type="button" className="bfilter" aria-pressed={filter === entry.id} onClick={() => setFilter(entry.id)}>
-                {entry.label}
-                <span className="bnum">{counts[entry.id]}</span>
+        {!blank && (
+          <>
+            <div className="board-filters" role="group" aria-label="Filter sessions">
+              {FILTERS.map((entry) => (
+                <button key={entry.id} type="button" className="bfilter" aria-pressed={filter === entry.id} onClick={() => setFilter(entry.id)}>
+                  {entry.label}
+                  <span className="bnum">{counts[entry.id]}</span>
+                </button>
+              ))}
+            </div>
+            {shown.columns[0] && (
+              <button type="button" className="bbtn" onClick={() => onNewSession(shown.columns[0]!.id)}>
+                <PlusIcon />
+                New session
               </button>
-            ))}
+            )}
+          </>
+        )}
+      </div>
+      <div className="board-body">
+        <div className="board-scroll" ref={scrollRef}>
+          {!unmatched && (
+            <div className="board-cols" style={style} ref={colsRef}>
+              {shown.columns.map((column, index) => {
+                const others = dragging ? column.cardIds.filter((id) => id !== dragging.cardId) : column.cardIds;
+                const slotAt = dragging?.target?.columnId === column.id ? dragging.target.shownIndex : -1;
+                const slot = <div key="drop-slot" className="bslot" style={{ height: dragging?.height }} aria-hidden="true" />;
+                const renderCard = (id: string) => {
+                  const card = shown.cards[id];
+                  if (!card) return null;
+                  return (
+                    <BoardCard
+                      key={id}
+                      card={card}
+                      models={models}
+                      account={accountLabel?.(card) ?? null}
+                      held={holding?.cardId === id}
+                      drag={dragging?.cardId === id ? dragging.look : null}
+                      wantFocus={wanted?.kind === 'card' && wanted.id === id}
+                      hintId={`${hints}-card`}
+                      renaming={renaming === id}
+                      menuOpen={menu?.cardId === id}
+                      onKeyDown={onKey(id)}
+                      onPointerDown={onPointerDown(id)}
+                      onClick={onCardClick(id)}
+                      onMenu={openMenu(id)}
+                      onRenamed={renamed(id)}
+                    />
+                  );
+                };
+                const items = others.flatMap((id, at) => (at === slotAt ? [slot, renderCard(id)] : [renderCard(id)]));
+                if (slotAt === others.length) items.push(slot);
+                if (dragging && column.cardIds.includes(dragging.cardId)) items.push(renderCard(dragging.cardId));
+                return (
+                  <div key={column.id} className="bcol" role="group" data-column-id={column.id} aria-label={column.name}>
+                    <ColumnHeader
+                      column={column}
+                      index={index}
+                      count={others.length}
+                      tone={columnTone(settled, settled.columns[index]?.cardIds ?? [])}
+                      columns={columns}
+                      focusName={wanted?.kind === 'name' && wanted.id === column.id}
+                      hintId={`${hints}-column`}
+                      send={send}
+                      onDelete={deleteColumn(index)}
+                    />
+                    <div className="bcol-body">
+                      {items}
+                      <button type="button" className="bghost badd" onClick={() => onNewSession(column.id)}>
+                        <PlusIcon />
+                        New session
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {columns < MAX_COLUMNS && <AddColumn send={send} />}
+            </div>
+          )}
+        </div>
+        {blank && shown.columns[0] && (
+          <div className="board-blank">
+            <p className="board-blank-line">No sessions yet</p>
+            <button type="button" className="bbtn" onClick={() => onNewSession(shown.columns[0]!.id)}>
+              <PlusIcon />
+              New session
+            </button>
           </div>
         )}
-        {shown.columns[0] && (
-          <button type="button" className="bbtn" onClick={() => onNewSession(shown.columns[0]!.id)}>
-            <PlusIcon />
-            New session
-          </button>
+        {unmatched && (
+          <div className="board-blank">
+            <p className="board-blank-line">{FILTER_EMPTY[filter as Exclude<BoardFilter, 'all'>]}</p>
+            <button type="button" className="bghost" onClick={() => setFilter('all')}>Show all</button>
+          </div>
         )}
       </div>
-      <div className="board-scroll" ref={scrollRef}>
-        <div className="board-cols" style={style} ref={colsRef}>
-          {shown.columns.map((column, index) => {
-            const others = dragging ? column.cardIds.filter((id) => id !== dragging.cardId) : column.cardIds;
-            const slotAt = dragging?.target?.columnId === column.id ? dragging.target.shownIndex : -1;
-            const slot = <div key="drop-slot" className="bslot" style={{ height: dragging?.height }} aria-hidden="true" />;
-            const renderCard = (id: string) => {
-              const card = shown.cards[id];
-              if (!card) return null;
-              return (
-                <BoardCard
-                  key={id}
-                  card={card}
-                  models={models}
-                  account={accountLabel?.(card) ?? null}
-                  held={holding?.cardId === id}
-                  drag={dragging?.cardId === id ? dragging.look : null}
-                  wantFocus={wanted?.kind === 'card' && wanted.id === id}
-                  hintId={`${hints}-card`}
-                  renaming={renaming === id}
-                  menuOpen={menu?.cardId === id}
-                  onKeyDown={onKey(id)}
-                  onPointerDown={onPointerDown(id)}
-                  onClick={onCardClick(id)}
-                  onMenu={openMenu(id)}
-                  onRenamed={renamed(id)}
-                />
-              );
-            };
-            const items = others.flatMap((id, at) => (at === slotAt ? [slot, renderCard(id)] : [renderCard(id)]));
-            if (slotAt === others.length) items.push(slot);
-            if (dragging && column.cardIds.includes(dragging.cardId)) items.push(renderCard(dragging.cardId));
-            return (
-              <div key={column.id} className="bcol" role="group" data-column-id={column.id} aria-label={column.name}>
-                <ColumnHeader
-                  column={column}
-                  index={index}
-                  count={others.length}
-                  tone={columnTone(settled, settled.columns[index]?.cardIds ?? [])}
-                  columns={columns}
-                  focusName={wanted?.kind === 'name' && wanted.id === column.id}
-                  hintId={`${hints}-column`}
-                  send={send}
-                  onDelete={deleteColumn(index)}
-                />
-                <div className="bcol-body">
-                  {items}
-                  <button type="button" className="bghost badd" onClick={() => onNewSession(column.id)}>
-                    <PlusIcon />
-                    New session
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {columns < MAX_COLUMNS && <AddColumn send={send} />}
+      {offered && (
+        <div className="board-toast" role="status">
+          <span className="board-toast-text">{offered.moved === 1 ? '1 session' : `${offered.moved} sessions`} moved to {offered.heir}</span>
+          <span className="board-toast-sep" aria-hidden="true">·</span>
+          <button type="button" className="board-toast-undo" onClick={undoDelete}>Undo</button>
         </div>
-      </div>
+      )}
       {menuCard && menu && (
         <CardMenu
           card={menuCard}

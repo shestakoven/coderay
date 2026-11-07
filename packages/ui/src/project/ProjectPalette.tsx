@@ -3,7 +3,7 @@ import type { HubProject, RecentProject } from '@ide/protocol';
 import { Icon, type IconName } from '../layout/Icon';
 import { formatAgo } from './start-state';
 import { Mono } from './Mono';
-import { initialRow, paletteGroups, type PaletteAction, type PaletteRow } from './palette-model';
+import { initialRow, paletteGroups, type PaletteAction, type PaletteRow, type PaletteSession } from './palette-model';
 import { STATUS_LABEL, type ProjectStatus } from './project-status';
 
 const ACTION_ICON: Record<PaletteAction, IconName> = { 'open-folder': 'folder', clone: 'download', new: 'folder-plus', close: 'close' };
@@ -14,21 +14,26 @@ const mark = (text: string, query: string): ReactNode => {
   return at < 0 ? text : <>{text.slice(0, at)}<u>{text.slice(at, at + q.length)}</u>{text.slice(at + q.length)}</>;
 };
 
-export function ProjectPalette({ projects, labels, recent, recency, mac, statusOf, keyOf, onSwitch, onRecent, onAction, onClose }: {
+const NO_SESSIONS: PaletteSession[] = [];
+
+export function ProjectPalette({ projects, labels, recent, recency, mac, sessions = NO_SESSIONS, statusOf, keyOf, onSwitch, onOpen, onRecent, onAction, onClose }: {
   projects: HubProject[];
   labels: Record<string, string>;
   recent: RecentProject[];
   recency: string[];
   mac: boolean;
+  /** Every card on the open projects' boards: a query that matches a title lists it. */
+  sessions?: PaletteSession[];
   statusOf: (id: string) => ProjectStatus;
   keyOf: (id: string) => string;
   onSwitch: (id: string) => void;
+  onOpen: (projectId: string, cardId: string) => void;
   onRecent: (path: string) => void;
   onAction: (action: PaletteAction) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const groups = useMemo(() => paletteGroups({ projects, labels, recent, query, mac }), [projects, labels, recent, query, mac]);
+  const groups = useMemo(() => paletteGroups({ projects, labels, recent, query, mac, sessions }), [projects, labels, recent, query, mac, sessions]);
   const rows = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const [selected, setSelected] = useState(() => initialRow(groups, recency, ''));
   const input = useRef<HTMLInputElement>(null);
@@ -43,6 +48,7 @@ export function ProjectPalette({ projects, labels, recent, recency, mac, statusO
   const choose = (row: PaletteRow | undefined): void => {
     if (!row) return;
     if (row.kind === 'open') onSwitch(row.project.id);
+    else if (row.kind === 'session') onOpen(row.session.projectId, row.session.cardId);
     else if (row.kind === 'recent') onRecent(row.recent.path);
     else onAction(row.action);
   };
@@ -61,7 +67,7 @@ export function ProjectPalette({ projects, labels, recent, recency, mac, statusO
       <div className="ppal" role="dialog" aria-modal="true" aria-label="Switch project" onKeyDown={onKeyDown}>
         <div className="ppal-in">
           <Icon name="search" size={18} />
-          <input ref={input} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} placeholder="Switch project, open a folder…" spellCheck={false} autoComplete="off" aria-label="Project" />
+          <input ref={input} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} placeholder="Switch project, find a session, open a folder…" spellCheck={false} autoComplete="off" aria-label="Project" />
         </div>
         <div className="ppal-list" ref={list} role="listbox">
           {groups.map((group) => (
@@ -81,6 +87,16 @@ export function ProjectPalette({ projects, labels, recent, recency, mac, statusO
                       <span className="pf" />
                       <span className={`pst plive ${status.kind}`}>{STATUS_LABEL[status.kind]}</span>
                       {keyOf(row.project.id) && <kbd>{keyOf(row.project.id)}</kbd>}
+                    </button>
+                  );
+                }
+                if (row.kind === 'session') {
+                  return (
+                    <button key={`${row.session.projectId}:${row.session.cardId}`} className={cls} role="option" aria-selected={selected === at} onMouseMove={hover} onClick={() => choose(row)}>
+                      <Icon name="terminal" size={16} />
+                      <span className="pn">{mark(row.label, query)}</span>
+                      <span className="pf" />
+                      <span className="prk">Open<kbd>↵</kbd></span>
                     </button>
                   );
                 }
@@ -106,7 +122,7 @@ export function ProjectPalette({ projects, labels, recent, recency, mac, statusO
               })}
             </div>
           ))}
-          {rows.length === 0 && <div className="ppal-empty">No project matches “{query.trim()}”</div>}
+          {rows.length === 0 && <div className="ppal-empty">Nothing matches “{query.trim()}”</div>}
         </div>
         <div className="ppal-foot"><span><kbd>↑</kbd><kbd>↓</kbd>move</span><span><kbd>↵</kbd>open</span><span><kbd>{mac ? '⌘' : 'Ctrl+'}1</kbd>–<kbd>9</kbd>jump</span><span><kbd>esc</kbd>close</span></div>
       </div>

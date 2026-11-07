@@ -4,8 +4,16 @@ export type PaletteAction = 'open-folder' | 'clone' | 'new' | 'close';
 
 export type PaletteRow =
   | { kind: 'open'; project: HubProject; label: string }
+  | { kind: 'session'; session: PaletteSession; label: string }
   | { kind: 'recent'; recent: RecentProject }
   | { kind: 'action'; action: PaletteAction; label: string; keys: string };
+
+/** A card on some open project's board, as the palette lists it. */
+export interface PaletteSession {
+  projectId: string;
+  cardId: string;
+  title: string;
+}
 
 export interface PaletteGroup {
   title: string;
@@ -18,16 +26,21 @@ export interface PaletteInput {
   recent: RecentProject[];
   query: string;
   mac: boolean;
+  sessions?: PaletteSession[];
 }
+
+const MAX_SESSIONS = 8;
 
 const action = (name: PaletteAction, label: string, keys: string): Extract<PaletteRow, { kind: 'action' }> => ({ kind: 'action', action: name, label, keys });
 
 export const matches = (text: string, query: string): boolean => query === '' || text.toLowerCase().includes(query.toLowerCase());
 
-export function paletteGroups({ projects, labels, recent, query, mac }: PaletteInput): PaletteGroup[] {
+export function paletteGroups({ projects, labels, recent, query, mac, sessions = [] }: PaletteInput): PaletteGroup[] {
   const q = query.trim();
   const key = mac ? '⌘' : 'Ctrl+';
   const open = projects.filter((project) => matches(project.name, q) || matches(labels[project.id] ?? '', q) || matches(project.root, q));
+  const projectLabel = (id: string): string => labels[id] ?? projects.find((project) => project.id === id)?.name ?? '';
+  const found = q === '' ? [] : sessions.filter((session) => matches(session.title, q)).slice(0, MAX_SESSIONS);
   const openRoots = new Set(projects.map((project) => project.root));
   const others = recent.filter((item) => !openRoots.has(item.path) && (matches(item.name, q) || matches(item.path, q))).slice(0, q === '' ? 3 : 6);
   const actions = [
@@ -38,6 +51,7 @@ export function paletteGroups({ projects, labels, recent, query, mac }: PaletteI
   ].filter((row) => matches(row.label, q));
   return [
     { title: 'Open projects', rows: open.map((project) => ({ kind: 'open' as const, project, label: labels[project.id] ?? project.name })) },
+    { title: 'Sessions', rows: found.map((session) => ({ kind: 'session' as const, session, label: `${session.title} · ${projectLabel(session.projectId)}` })) },
     { title: 'Recent', rows: others.map((item) => ({ kind: 'recent' as const, recent: item })) },
     { title: 'Actions', rows: actions },
   ].filter((group) => group.rows.length > 0);

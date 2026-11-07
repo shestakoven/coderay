@@ -66,7 +66,7 @@
 .pmono .pm-badge { position: absolute; right: -3px; bottom: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 2px var(--ring, var(--bg)); }
 .s-working .pmono .pm-badge { background: var(--accent); animation: pbreathe 2.4s ease-in-out infinite; }
 .s-attention .pmono .pm-badge { background: var(--warn); animation: pping 1.7s ease-out 3; }
-.s-error .pmono .pm-badge { background: var(--error); }
+.s-error .pmono .pm-badge, .s-failed .pmono .pm-badge { background: var(--error); }
 @keyframes pbreathe { 0%, 100% { box-shadow: 0 0 0 2px var(--ring, var(--bg)), 0 0 0 2px color-mix(in oklch, var(--accent) 0%, transparent); } 50% { box-shadow: 0 0 0 2px var(--ring, var(--bg)), 0 0 0 5px color-mix(in oklch, var(--accent) 30%, transparent); } }
 @keyframes pping { 0% { box-shadow: 0 0 0 2px var(--ring, var(--bg)), 0 0 0 0 color-mix(in oklch, var(--warn) 70%, transparent); } 100% { box-shadow: 0 0 0 2px var(--ring, var(--bg)), 0 0 0 8px color-mix(in oklch, var(--warn) 0%, transparent); } }
 .pdot { --c: var(--muted); flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }

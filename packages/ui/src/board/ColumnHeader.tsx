@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { MAX_COLUMN_NAME, type BoardClientMessage, type BoardColumn } from '@ide/protocol';
 import { useDismiss } from '../project/use-dismiss';
 
@@ -11,16 +11,20 @@ export const PlusIcon = () => (
   <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
 );
 
-/** A name field that saves on Enter or blur and cancels on Escape; an empty name cancels. */
-export function NameInput({ initial, label, maxLength = MAX_COLUMN_NAME, className = 'bname-input', onSave, onCancel }: {
+/** A name field that saves on Enter or blur and cancels on Escape; an empty name cancels, unless `emptyHint` is given: Enter then keeps the field and says why. */
+export function NameInput({ initial, label, placeholder, emptyHint, maxLength = MAX_COLUMN_NAME, className = 'bname-input', onSave, onCancel }: {
   initial: string;
   label: string;
+  placeholder?: string;
+  emptyHint?: string;
   maxLength?: number;
   className?: string;
   onSave: (name: string, via: Via) => void;
   onCancel: (via: Via) => void;
 }) {
   const [value, setValue] = useState(initial);
+  const [hinted, setHinted] = useState(false);
+  const id = useId();
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useEffect(() => {
@@ -29,8 +33,12 @@ export function NameInput({ initial, label, maxLength = MAX_COLUMN_NAME, classNa
   }, []);
   const finish = (save: boolean, text: string, via: Via) => {
     if (done.current) return;
-    done.current = true;
     const name = text.trim();
+    if (save && name === '' && emptyHint && via === 'key') {
+      setHinted(true);
+      return;
+    }
+    done.current = true;
     if (save && name !== '') onSave(name, via);
     else onCancel(via);
   };
@@ -43,17 +51,25 @@ export function NameInput({ initial, label, maxLength = MAX_COLUMN_NAME, classNa
     }
   };
   return (
-    <input
-      ref={ref}
-      className={className}
-      aria-label={label}
-      value={value}
-      maxLength={maxLength}
-      spellCheck={false}
-      onChange={(event) => setValue(event.currentTarget.value)}
-      onKeyDown={onKeyDown}
-      onBlur={(event) => finish(true, event.currentTarget.value, 'blur')}
-    />
+    <>
+      <input
+        ref={ref}
+        className={className}
+        aria-label={label}
+        aria-describedby={hinted ? `${id}-hint` : undefined}
+        placeholder={placeholder}
+        value={value}
+        maxLength={maxLength}
+        spellCheck={false}
+        onChange={(event) => {
+          setValue(event.currentTarget.value);
+          setHinted(false);
+        }}
+        onKeyDown={onKeyDown}
+        onBlur={(event) => finish(true, event.currentTarget.value, 'blur')}
+      />
+      {hinted && <span id={`${id}-hint`} className="bname-hint" role="alert">{emptyHint}</span>}
+    </>
   );
 }
 
@@ -165,11 +181,11 @@ export function ColumnHeader({ column, index, count, tone, columns, focusName, h
           onCancel={stopEditing}
         />
       ) : (
-        <h2 ref={title} className="bcol-name" tabIndex={0} title="Double-click to rename" aria-describedby={hintId} onDoubleClick={() => setEditing(true)} onKeyDown={onTitleKey}>
+        <h2 ref={title} className="bcol-name" tabIndex={0} title={column.name} aria-describedby={hintId} onDoubleClick={() => setEditing(true)} onKeyDown={onTitleKey}>
           {column.name}
         </h2>
       )}
-      <span className="bcol-count">{count}</span>
+      {!editing && <span className="bcol-count">{count}</span>}
       <div className="bcol-actions">
         <button
           ref={trigger}
@@ -222,6 +238,8 @@ export function AddColumn({ send }: { send: (message: BoardClientMessage) => voi
         <NameInput
           initial=""
           label="New column name"
+          placeholder="Column name"
+          emptyHint="Name the column"
           onSave={(name, via) => {
             send({ type: 'board.column.add', name });
             stop(via);

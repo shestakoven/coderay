@@ -11,9 +11,12 @@ const MAX_PROMPT_CHARS = 4000;
 process.on('uncaughtException', () => process.exit(0));
 process.on('unhandledRejection', () => process.exit(0));
 
+// The owner's command is not the board's: it never sees the card's token.
+const { CODERAY_MCP_TOKEN: _token, ...chainEnv } = process.env;
+
 const runChain = (chain, payload) =>
   new Promise((done) => {
-    const child = spawn(chain[0], [...chain.slice(1), payload], { stdio: 'ignore', timeout: CHAIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+    const child = spawn(chain[0], [...chain.slice(1), payload], { stdio: 'ignore', env: chainEnv, timeout: CHAIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
     child.on('error', done);
     child.on('close', done);
   });
