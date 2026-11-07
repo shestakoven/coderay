@@ -4,6 +4,8 @@ import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 export const PART_SIZE = { width: 232, height: 72 } as const;
 /** How narrow a part may get to fit the room before the scheme takes another shape. */
 export const MIN_PART_WIDTH = 200;
+// A plan with labels gives its parts up to this much more before it stands in one column: its labels need wider gaps.
+const MIN_LABELLED_PART_WIDTH = 176;
 const GAP = 48;
 /** Room around the parts for the pins that sit over their corners. */
 const PADDING = 12;
@@ -65,7 +67,7 @@ function textWidth(text: string): number {
       measure = (line) => context.measureText(line).width;
     }
   }
-  return measure === null ? text.length * 5.2 : measure(text);
+  return measure === null ? text.length * 5.6 : measure(text);
 }
 
 function labelSize(text: string): { width: number; height: number } {
@@ -275,6 +277,7 @@ export async function layoutScheme(paths: string[], links: Link[], fit?: number)
     return true;
   });
   const at = (shape: Shape, partWidth: number) => layoutOnce(paths, drawn, shape, partWidth);
+  const minWidth = drawn.some((link) => link.label) ? MIN_LABELLED_PART_WIDTH : MIN_PART_WIDTH;
   const natural = await at(PLAIN, PART_SIZE.width);
   if (natural !== null && (fit === undefined || natural.width <= fit)) return natural;
   if (fit === undefined) return columnOf(paths, drawn, PART_SIZE.width);
@@ -282,13 +285,13 @@ export async function layoutScheme(paths: string[], links: Link[], fit?: number)
   for (const shape of drawn.length === 0 ? [PLAIN] : [PLAIN, ...NARROWER]) {
     const wide = shape === PLAIN ? natural : await at(shape, PART_SIZE.width);
     if (wide !== null && wide.width <= fit) return wide;
-    const narrow = await at(shape, MIN_PART_WIDTH);
+    const narrow = await at(shape, minWidth);
     if (narrow === null) continue;
     if (narrow.width <= fit) {
       // Each column gives up the same width as its parts narrow: the widest parts that fit follow from the two layouts.
-      const columns = wide === null ? 0 : (wide.width - narrow.width) / (PART_SIZE.width - MIN_PART_WIDTH);
-      const partWidth = wide !== null && columns > 0 ? Math.floor(PART_SIZE.width - (wide.width - fit) / columns) : MIN_PART_WIDTH;
-      if (partWidth > MIN_PART_WIDTH) {
+      const columns = wide === null ? 0 : (wide.width - narrow.width) / (PART_SIZE.width - minWidth);
+      const partWidth = wide !== null && columns > 0 ? Math.floor(PART_SIZE.width - (wide.width - fit) / columns) : minWidth;
+      if (partWidth > minWidth) {
         const between = await at(shape, partWidth);
         if (between !== null && between.width <= fit) return between;
       }
