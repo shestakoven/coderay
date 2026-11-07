@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFile, cp, mkdir, mkdtemp, open, rename, rm, stat } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import type { AccountHome } from '../accounts/account-homes';
@@ -111,7 +111,32 @@ function opencodeRun(command: OpencodeCommand, home: AccountHome, cwd: string, a
   });
 }
 
-/** `opencode export` under `from` into a private file, then `opencode import` of it under `to`, both in `cwd`. */
+const messageKey = (message: { info?: { id?: unknown }; id?: unknown } | null): string => String(message?.info?.id ?? message?.id ?? JSON.stringify(message));
+
+function messageKeys(text: string): string[] | null {
+  try {
+    const { messages } = JSON.parse(text) as { messages?: unknown };
+    return Array.isArray(messages) ? messages.map(messageKey) : [];
+  } catch {
+    return null;
+  }
+}
+
+/** `opencode export` under `home` into `file`; false when that home holds no such session. */
+async function exportTo(command: OpencodeCommand, home: AccountHome, cwd: string, sessionId: string, file: string): Promise<boolean> {
+  const handle = await open(file, 'wx', PRIVATE_FILE_MODE);
+  try {
+    await opencodeRun(command, home, cwd, ['export', sessionId], handle.fd);
+    return true;
+  } catch (error) {
+    if (error instanceof CarryError) return false;
+    throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** `opencode export` under `from` into a private file, then `opencode import` of it under `to`, both in `cwd`; refused when `to` holds a session that is not an earlier part of the source. */
 export async function carryOpencode(command: OpencodeCommand, from: AccountHome, to: AccountHome, cwd: string, sessionId: string): Promise<void> {
   plainId(sessionId);
   const dir = await mkdtemp(join(tmpdir(), 'coderay-carry-'));
@@ -122,6 +147,12 @@ export async function carryOpencode(command: OpencodeCommand, from: AccountHome,
       await opencodeRun(command, from, cwd, ['export', sessionId], handle.fd);
     } finally {
       await handle.close();
+    }
+    const held = join(dir, 'held.json');
+    if (await exportTo(command, to, cwd, sessionId, held)) {
+      const have = messageKeys(await readFile(held, 'utf8'));
+      const want = messageKeys(await readFile(file, 'utf8'));
+      if (have === null || want === null || have.length > want.length || have.some((key, at) => key !== want[at])) throw new CarryError(NEWER_COPY);
     }
     await opencodeRun(command, to, cwd, ['import', file], 'ignore');
   } finally {

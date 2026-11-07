@@ -1,5 +1,7 @@
-import { sendBackText, type PlanAnswerInput, type PlanNote, type ReviewAnswerInput, type ReviewFileKind, type ReviewFileView } from '@ide/protocol';
+import { planAnswerText, sendBackText, type PlanAnswerInput, type ReviewAnswerInput, type ReviewFileKind, type ReviewFileView } from '@ide/protocol';
 import { BoardError } from './board-store';
+
+export { planAnswerText };
 
 // C0 controls but tab and newline, DEL and C1: an ESC would end the bracketed paste early, CR would submit half a message.
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
@@ -14,21 +16,6 @@ const ASK_WHY: Partial<Record<ReviewFileKind, (path: string) => string>> = {
 
 export function typeable(text: string): string {
   return text.replace(CONTROLS, '');
-}
-
-function noteLines(notes: PlanNote[]): string[] {
-  let pinned = 0;
-  return notes.map((note) => {
-    if (note.path === null) return `- ${note.text}`;
-    pinned += 1;
-    return `${pinned}. ${note.path}: ${note.text}`;
-  });
-}
-
-export function planAnswerText(answer: PlanAnswerInput): string {
-  if (answer.kind === 'notes') return ['Not approved yet. Notes on the plan:', ...noteLines(answer.notes), 'Revise the plan and propose it again.'].join('\n');
-  if (answer.notes.length === 0) return 'Plan approved. Go ahead.';
-  return ['Plan approved, with notes:', ...noteLines(answer.notes)].join('\n');
 }
 
 /** `file` is the review's file at the asked path, null when the review has none there. */

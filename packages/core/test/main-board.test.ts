@@ -128,6 +128,11 @@ const terminalText = (client: Client, id: string): string =>
 
 const errorsOf = (client: Client) => client.messages.flatMap((message) => (message.type === 'error' || message.type === 'board.error' ? [message] : []));
 
+const launchedAt = new Map<string, number>();
+
+// The core refuses a button answer until a launch's first startup check, 2 s in, has run.
+const startupChecked = (cardId: string): Promise<boolean> => waitFor(() => Date.now() - launchedAt.get(cardId)! > 2_000, 'the startup check of the session', 30_000);
+
 async function startCard(main: { client: Client }, requestId = 'new-1', fields: object = {}): Promise<string> {
   const board = await waitBoard(main.client, (b) => b.columns.length > 0, 'the board');
   main.client.send({ type: 'board.session.new', requestId, columnId: board.columns[0]!.id, engine: 'claude', accountId: null, model: null, cols: 100, rows: 30, ...fields });
@@ -137,6 +142,7 @@ async function startCard(main: { client: Client }, requestId = 'new-1', fields: 
     30_000,
   );
   if (started.type !== 'board.session.started') throw new Error(`the session did not start: ${JSON.stringify(started)}`);
+  launchedAt.set(started.cardId, Date.now());
   return started.cardId;
 }
 
@@ -411,6 +417,7 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     await waitFor(() => terminalText(main.client, cardId).includes("The plan is on the owner's screen"), 'the agent told to wait, its turn over', 30_000);
 
     const planId = board.cards[cardId]!.control.plan!.id;
+    await startupChecked(cardId);
     main.client.send({ type: 'board.plan.answer', requestId: 'answer-1', cardId, planId, revision: 1, answer: { kind: 'approve', notes: [] } });
     const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-1'), 'the answer to the plan answer', 30_000);
     expect(result).toMatchObject({ error: null });
@@ -453,6 +460,7 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     chmodSync(directory, 0o500);
     onTestFinished(() => chmodSync(directory, 0o700));
 
+    await startupChecked(cardId);
     main.client.send({ type: 'board.plan.answer', requestId: 'answer-1', cardId, planId: board.cards[cardId]!.control.plan!.id, revision: 1, answer: { kind: 'approve', notes: [] } });
 
     const result = await waitFor(() => main.client.messages.find((message) => message.type === 'board.control.result' && message.requestId === 'answer-1'), 'the answer to the plan answer', 30_000);
@@ -479,6 +487,7 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     main.client.send({ type: 'board.review.diff', requestId: 'diff-2', cardId, path: 'nope.txt' });
     expect(await resultOf(main.client, 'diff-2')).toEqual({ type: 'board.review.result', requestId: 'diff-2', error: 'Could not read the diff: That file is not in this review.' });
 
+    await startupChecked(cardId);
     main.client.send({ type: 'board.review.answer', requestId: 'answer-1', cardId, reviewId, answer: { kind: 'accept' } });
     expect(await resultOf(main.client, 'answer-1')).toEqual({ type: 'board.control.result', requestId: 'answer-1', error: null });
     await waitFor(() => terminalText(main.client, cardId).includes('fake answer to: Changes accepted.'), 'the agent got the owner message', 30_000);
@@ -505,6 +514,7 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     chmodSync(directory, 0o500);
     onTestFinished(() => chmodSync(directory, 0o700));
 
+    await startupChecked(cardId);
     main.client.send({ type: 'board.review.answer', requestId: 'answer-1', cardId, reviewId: board.cards[cardId]!.control.review!.id, answer: { kind: 'accept' } });
 
     expect(await resultOf(main.client, 'answer-1')).toMatchObject({ type: 'board.control.result', error: 'Something went wrong. Try again.' });

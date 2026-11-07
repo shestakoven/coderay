@@ -14,7 +14,7 @@ const hookPaths = (runDir: string, cardId: string) => ({
   claudeMcpPath: join(runDir, `board-${cardId}.mcp.json`),
 });
 
-/** Where a claude card's coderay server config goes; card-launch writes it with the token of each launch. */
+/** Where a claude card's coderay server config goes; it is rewritten with the token of each launch. */
 export const boardMcpConfigPath = (runDir: string, cardId: string): string => hookPaths(runDir, cardId).claudeMcpPath;
 
 /** The files a card's agent reports through: claude's settings, and the config both agents' scripts read; codex takes its notify command as an argument. `chain` is the owner's own codex notify, which the card's one replaces. */

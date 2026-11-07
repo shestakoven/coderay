@@ -420,7 +420,7 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
   const undoKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => undefined);
   undoKey.current = (event) => {
     if (unsent.current === null || event.defaultPrevented || event.isComposing) return;
-    if (event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if (event.code !== 'KeyZ' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
     if ((event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]')) return;
     event.preventDefault();
     undoDelete();

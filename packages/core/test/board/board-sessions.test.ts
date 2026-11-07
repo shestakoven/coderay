@@ -329,6 +329,7 @@ describe('BoardSessions', () => {
     expect(statusOf(h, opencode)).toBe('unread');
     expect(h.changes.map((board) => board.cards[opencode]!.status)).toEqual(['working', 'unread']);
 
+    await type(h, codex, 'go');
     await type(h, codex, '\r');
     expect(statusOf(h, codex)).toBe('working');
     await type(h, claude, '\r');
@@ -369,6 +370,7 @@ describe('BoardSessions', () => {
     h.findSessionId.mockResolvedValueOnce('thread-2').mockResolvedValueOnce('ses_3');
     await send(h, searched, 'prompt', { prompt: 'x' });
     expect(h.changes.at(-1)!.cards[searched]!.engineSessionId).toBe('thread-2');
+    await type(h, opencode, 'go');
     await type(h, opencode, '\r');
     expect(h.findSessionId.mock.calls).toEqual([
       [expect.objectContaining({ id: searched, engine: 'codex' }), startedAt],
@@ -496,6 +498,7 @@ describe('BoardSessions', () => {
     const h = setup();
     const id = await startCard(h, 'opencode');
 
+    await type(h, id, 'go');
     await type(h, id, '\r');
     h.sessions.output(id, 'tick');
     await vi.advanceTimersByTimeAsync(3999);
@@ -603,6 +606,7 @@ describe('BoardSessions', () => {
     const h = setup({ quietMs: 50 });
     const claude = await startCard(h, 'claude');
     const opencode = await startCard(h, 'opencode');
+    await type(h, opencode, 'go');
     await type(h, opencode, '\r');
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     onTestFinished(() => {
@@ -818,6 +822,7 @@ describe('BoardSessions', () => {
     expect(both()).toEqual(['idle', 'idle']);
     h.sessions.output(trust, 'Not logged in · Run /login');
     expect(statusOf(h, trust)).toBe('needs-you');
+    await type(h, login, 'go');
     await type(h, login, '\r');
     expect(statusOf(h, login)).toBe('working');
   });

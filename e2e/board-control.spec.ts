@@ -47,12 +47,18 @@ async function open(page: Page, fixture = 'board-plan'): Promise<Core> {
   return core;
 }
 
+let launchedAt = 0;
+
+// The core refuses an answer typed from a button until a launch's first startup check, 2 s in.
+const afterStartupCheck = (): Promise<void> => expect.poll(() => Date.now() - launchedAt, { message: 'the startup check of the session' }).toBeGreaterThan(2_000);
+
 async function startSession(page: Page, engine: 'Claude' | 'Terminal' = 'Claude'): Promise<void> {
   await page.getByRole('group', { name: 'To do', exact: true }).getByRole('button', { name: 'New session' }).click();
   const dialog = page.getByRole('dialog', { name: 'New session' });
   await dialog.getByRole('radio', { name: engine, exact: true }).click();
   await expect(dialog.getByRole('radio', { name: engine, exact: true })).toBeChecked();
   await dialog.getByRole('button', { name: 'Start' }).click();
+  launchedAt = Date.now();
   await expect(screen(page)).toContainText(engine === 'Claude' ? 'FAKE CLAUDE INTERACTIVE' : /\S/, { timeout: 30_000 });
 }
 
@@ -98,6 +104,7 @@ test('a plan proposed by the agent shows on the card within two seconds and appr
   await pane(page).getByRole('button', { name: new RegExp(`^${GATE}/small-edit-budget\\.ts, new`) }).click();
   await pane(page).getByRole('textbox', { name: `Note on ${GATE}/small-edit-budget.ts` }).fill('name it after the rule');
   await page.keyboard.press('Enter');
+  await afterStartupCheck();
   await pane(page).getByRole('button', { name: 'Approve plan' }).click();
 
   await expect(screen(page)).toContainText('> Plan approved, with notes:');
@@ -111,6 +118,7 @@ test('a review from the agent counts the real diff', async ({ page }) => {
   await startSession(page);
   await propose(page, SCOPE_PLAN);
   await showPane(page);
+  await afterStartupCheck();
   await pane(page).getByRole('button', { name: 'Approve plan' }).click();
   await answered(page, 'fake answer to: Plan approved. Go ahead.');
 
@@ -137,6 +145,7 @@ test('a review from the agent counts the real diff', async ({ page }) => {
   await expect(pane(page).getByRole('button', { name: /new\.ts, new · \+1 · not in your review$/ })).toBeVisible();
 
   const row = pane(page).locator('.rscheme-row', { hasText: 'new.ts' });
+  await afterStartupCheck();
   await row.getByRole('button', { name: 'Ask why' }).click();
   await expect(screen(page)).toContainText('> packages/core/src/new.ts changed but was not in your review. Did you change it?');
   await expect(row.getByRole('button', { name: 'Asked' })).toBeVisible();
@@ -147,6 +156,7 @@ test('a review from the agent counts the real diff', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(pane(page).getByRole('region', { name: /^Diff of/ })).toHaveCount(0);
 
+  await afterStartupCheck();
   await pane(page).getByRole('button', { name: 'Accept changes' }).click();
   await expect(screen(page)).toContainText('> Changes accepted.');
 });

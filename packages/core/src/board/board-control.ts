@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
-import { EMPTY_CONTROL, MAX_REVIEW_FILES, MAX_TYPED } from '@ide/protocol';
+import { EMPTY_CONTROL, MAX_REVIEW_FILES, MAX_TYPED, planAnswerText, tooLongText } from '@ide/protocol';
 import type {
   CardControl, CardPlanStatus, CardPlanView, CardReviewView, FileDiff, FileEdge, PlanAnswerInput, PlanLinkView, ReviewAnswerInput, ReviewFileKind, ReviewFileView,
 } from '@ide/protocol';
@@ -10,7 +10,7 @@ import { projectPrefix } from '../gate/worktrees';
 import { createRun, type GitRun } from '../git/git-run';
 import type { ShadowRepo } from '../history/shadow';
 import { EMPTY_DIFF } from '../history/unified-diff';
-import { planAnswerText, reviewAnswerText, typedLength } from './answer-text';
+import { reviewAnswerText, typedLength } from './answer-text';
 import { PROPOSE_REPLY, proposeSchema, REVIEW_REPLY, reviewSchema, type CardTools } from './board-mcp';
 import type { BoardSessions } from './board-sessions';
 import { BoardError } from './board-store';
@@ -36,6 +36,8 @@ export interface BoardControlOptions {
   newId?: () => string;
   /** Keeps the content of the files dirty when a span starts; without it no span is recorded. */
   shadow?: () => Promise<ShadowRepo>;
+  /** Told to the owner when an answer they gave from the card could not be typed after all. */
+  notify?: (message: string) => void;
   /** How long after a turn end the card's changed files are counted; turn ends within it share one count. */
   debounceMs?: number;
 }
@@ -172,7 +174,7 @@ export class BoardControl {
     if (plan.status !== 'pending') throw new BoardError(ANSWERED);
     if (answer.kind === 'notes' && answer.notes.length === 0) throw new BoardError('Add a note first.');
     const length = typedLength(answer, null);
-    if (length > MAX_TYPED) throw new BoardError(`Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`);
+    if (length > MAX_TYPED) throw new BoardError(tooLongText(length));
     // Typed into an open permission prompt, the answer would approve a tool call the owner never saw.
     if (status === 'needs-you') throw new BoardError(ASKING);
     if (status === 'working') throw new BoardError(WORKING);
@@ -205,8 +207,9 @@ export class BoardControl {
       this.awaiting.delete(cardId);
       type();
     }).catch((error: unknown) => {
-      // The decision was undone: the card shows the plan waiting again.
+      // The decision was undone: the card shows the plan waiting again, and the owner is told why.
       this.emit(cardId);
+      this.options.notify?.(error instanceof BoardError ? error.message : 'Your answer could not be typed. Answer again.');
       console.error(`board: could not type the answer to the plan of card ${cardId}: ${String(error)}`);
     });
   }
@@ -224,7 +227,7 @@ export class BoardControl {
     if (answer.kind === 'send-back' && answer.notes.length === 0) throw new BoardError('Add a note first.');
     const file = answer.kind === 'ask-why' ? (review.files.find((entry) => entry.path === answer.path) ?? null) : null;
     const length = typedLength(answer, file);
-    if (length > MAX_TYPED) throw new BoardError(`Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`);
+    if (length > MAX_TYPED) throw new BoardError(tooLongText(length));
     if (status === 'needs-you') throw new BoardError(ASKING);
     if (status === 'working') throw new BoardError(WORKING);
     const text = reviewAnswerText(answer, file);
@@ -347,9 +350,9 @@ export class BoardControl {
     const { title, summary, parts, links = [] } = parsed.data;
     const { root } = this.options;
     const card = this.options.sessions.record(cardId);
+    const conversation = this.conversations.get(cardId) ?? 0;
     const workdir = (await workdirOf(root, card?.workTop ?? root, this.git)) ?? { top: root, relation: 'root' };
     const proposal: PlanProposal = { parts, links, workdir };
-    const conversation = this.conversations.get(cardId) ?? 0;
     const check = await this.check(proposal);
     if (this.removed.has(cardId)) throw new Error('This card is no longer on the board.');
     if ((this.conversations.get(cardId) ?? 0) !== conversation) throw new Error(EARLIER);

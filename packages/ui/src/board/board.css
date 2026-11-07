@@ -473,7 +473,7 @@
   width: 28px;
   height: 4px;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: var(--radius-control);
   background: var(--border-strong);
 }
 
@@ -744,7 +744,7 @@
   text-align: center;
   color: var(--fg-2);
   background: var(--raised);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
 }
 
 .bdialog-keys kbd + kbd { margin-left: var(--space-2); }

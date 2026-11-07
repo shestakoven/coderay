@@ -23,10 +23,12 @@ async function openApp(page: Page, width = 1400): Promise<void> {
 
 const settingsDialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Settings' });
 
-async function openSettings(page: Page): Promise<Locator> {
+// Settings open on Sessions, or on the last category shown; most tests are about Agent control, so this shows it unless told not to.
+async function openSettings(page: Page, category: string | null = 'Agent control'): Promise<Locator> {
   await page.keyboard.press('Control+,');
   const dialog = settingsDialog(page);
   await expect(dialog).toBeVisible();
+  if (category !== null) await showCategory(dialog, category);
   return dialog;
 }
 
@@ -80,8 +82,8 @@ test('opens from the gear and from the shortcut, and closes by Escape, the close
 
   await gear.click();
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Agent control');
-  await expect(dialog.getByRole('tab', { name: 'Agent control' })).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Sessions');
+  await expect(dialog.getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(gear).toBeFocused();
@@ -126,12 +128,12 @@ test('the category rail follows the arrow keys and the last category survives re
   await showCategory(dialog, 'Paths');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await openSettings(page);
+  await openSettings(page, null);
   await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Paths');
 
   await page.reload();
   await expect(connected(page)).toBeVisible();
-  await openSettings(page);
+  await openSettings(page, null);
   await expect(dialog.getByRole('heading', { level: 2 })).toHaveText('Paths');
   await expect(dialog.getByRole('tab', { name: 'Paths' })).toHaveAttribute('aria-selected', 'true');
 });
@@ -453,7 +455,7 @@ test('guarded paths accept valid patterns, refuse invalid and duplicate ones, an
   await saveWithButton(page);
   await page.reload();
   await expect(connected(page)).toBeVisible();
-  const reopened = await openSettings(page);
+  const reopened = await openSettings(page, null);
   const saved = setting(reopened, 'Guarded paths');
   await expect(chips(saved)).toHaveCount(defaults);
   for (const pattern of ['.env*', '.claude/', 'vault/']) await expect(saved.getByRole('button', { name: `Remove ${pattern}` })).toBeVisible();
@@ -690,7 +692,7 @@ test('appearance changes apply to the whole app at once and are restored after a
   await expect(page.locator('.tree-row').first()).toHaveCSS('min-height', '21px');
   await expect(page.locator('.react-flow__background')).toBeHidden();
 
-  const reopened = await openSettings(page);
+  const reopened = await openSettings(page, null);
   await expect(setting(reopened, 'Density').getByRole('radio', { name: 'Compact' })).toHaveAttribute('aria-checked', 'true');
   await setting(reopened, 'Density').getByRole('radio', { name: 'Comfortable' }).click();
   await setting(reopened, 'Text size').getByRole('radio', { name: 'Default' }).click();

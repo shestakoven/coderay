@@ -301,6 +301,7 @@ try {
     indexReady: () => snapshot !== undefined,
     // Cards start only on a client's request, once the runtime below exists.
     shadow: () => rt.shadow(),
+    notify: (message) => server?.broadcast({ type: 'board.error', requestId: null, message }),
   });
   // The board the clients were last sent; it names the cards whose terminals belong to the board.
   let board = boards.view();

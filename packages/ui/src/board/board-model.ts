@@ -58,10 +58,11 @@ const CHIP_TEXT: Record<CardView['status'], string> = { 'needs-you': 'Needs you'
 export function statusChip(card: CardView): { text: string; tone: ChipTone } {
   const { status, control: { plan, review } } = card;
   if (status === 'failed' || status === 'stopped') return { text: CHIP_TEXT[status], tone: status };
-  if (plan?.status === 'pending') {
+  const reviewWaits = review?.source === 'agent' && review.status === 'pending';
+  if (plan?.status === 'pending' && (!reviewWaits || plan.proposedAt >= review.computedAt)) {
     return plan.editedBeforeAnswer.length > 0 ? { text: 'Edited before your answer', tone: 'warn' } : { text: 'Plan ready · stops by instruction', tone: 'needs-you' };
   }
-  if (review?.source === 'agent' && review.status === 'pending') return { text: 'Review ready', tone: 'needs-you' };
+  if (reviewWaits) return { text: 'Review ready', tone: 'needs-you' };
   const approved = (plan?.status === 'approved' || plan?.status === 'answered') && (review === null || review.computedAt < plan.proposedAt);
   if (approved && (status === 'idle' || status === 'unread')) return { text: 'Plan approved', tone: 'plan' };
   return { text: CHIP_TEXT[status], tone: status };

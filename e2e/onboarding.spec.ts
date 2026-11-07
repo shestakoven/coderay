@@ -5,10 +5,11 @@ import { startCore, type Core } from './core';
 
 let core: Core | undefined;
 
-// With the background AI off the Overview says so, in place of the classic screen's chip.
+// With the background AI off the Overview tab is disabled and says why, in place of the classic screen's chip.
 async function expectAiOff(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Overview' }).click();
-  await expect(page.getByRole('heading', { name: 'No overview while the background AI is off' })).toBeVisible();
+  const overview = page.getByRole('tab', { name: 'Overview' });
+  await expect(overview).toHaveAttribute('aria-disabled', 'true');
+  await expect(overview).toHaveAttribute('title', 'Turn on background AI in Settings to see the overview');
 }
 
 test.afterEach(async () => {
@@ -34,8 +35,8 @@ test('the first project shows the engines found, keeps the focus inside, fits a 
   await buttons.first().focus();
   await page.keyboard.press('Shift+Tab');
   await expect(buttons.last()).toBeFocused();
-  // The project behind is inert: from the top bar, Tab goes into the screen.
-  await page.getByRole('button', { name: /^Settings/ }).focus();
+  // The project behind is inert: from the last control of the sidebar, Tab goes into the screen.
+  await page.getByRole('button', { name: 'Sidebar' }).focus();
   await page.keyboard.press('Tab');
   expect(await focusInside()).toBe(true);
 

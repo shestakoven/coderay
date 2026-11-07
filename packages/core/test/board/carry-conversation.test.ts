@@ -161,6 +161,7 @@ if (sub === 'export') process.stdout.write(${JSON.stringify(EXPORT)});
 
     expect(fake.records()).toEqual([
       { argv: ['export', SESSION], cwd, data: owner },
+      { argv: ['export', SESSION], cwd, data: join(toDir, 'data') },
       { argv: ['import', expect.any(String)], cwd, data: join(toDir, 'data'), content: EXPORT, mode: '600' },
     ]);
   });

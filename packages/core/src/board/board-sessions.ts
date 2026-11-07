@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { EMPTY_CONTROL, MAX_TYPED } from '@ide/protocol';
+import { EMPTY_CONTROL, MAX_TYPED, tooLongText } from '@ide/protocol';
 import type { BoardView, CardControl, CardEngine, CardRecord, CardStatus, CardView, EngineId } from '@ide/protocol';
 import { SYSTEM_HOME, type AccountHome } from '../accounts/account-homes';
 import type { AccountStore } from '../accounts/account-store';
@@ -66,6 +66,10 @@ interface Live {
   shellTitle: ShellTitle | undefined;
   failure: string | null;
   asking: NodeJS.Timeout | undefined;
+  // The first startup check has run: until then the screen may still hold a question that an answer typed by CodeRay would answer.
+  checked: boolean;
+  // Printable input since the last Enter: an Enter without it is no prompt.
+  line: boolean;
   // The process's coderay token, held in memory only, and whether its CLI connected: null until it does or its first turn ends.
   token: string | null;
   mcpConnected: boolean | null;
@@ -86,9 +90,13 @@ const ESC = '\x1b';
 // What xterm sends by itself: its replies to the CLI's queries, as CSI, OSC or DCS strings.
 const TERMINAL_REPLY = /^\x1b[[\]P]/;
 // Enter, Esc, Ctrl-C, Ctrl-D or a numbered choice; a letter can be the start of a typed key or name.
+// Text the owner types or pastes, not a key sequence or a terminal reply.
+const PRINTABLE = /^[^\x00-\x1f\x7f-\x9f]/;
+const BRACKETED_PASTE = /\x1b\[20[01]~/g;
 const ANSWER_KEYS = /^(?:[\r\x03\x04\x1b]|[1-9])$/;
 const NO_HOOK_FILES = { claudeSettingsPath: '', codexNotify: [] };
 const TOKEN_BYTES = 32;
+const STARTING = 'The session is starting. Try again in a moment.';
 const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
 // An Enter in the same write as the paste can land inside it for a CLI that reads the paste in more than one chunk.
@@ -354,8 +362,9 @@ export class BoardSessions {
     if (live === undefined || ended(live.status)) throw new BoardError('That session is not running.');
     // A shell would run the answer as a command.
     if (live.engine === 'shell') throw new BoardError('Answers can be typed only into an agent session.');
+    if (!live.checked) throw new BoardError(STARTING);
     const message = typeable(text);
-    if (message.length > MAX_TYPED) throw new BoardError(`Too long to type: ${message.length} of ${MAX_TYPED} characters.`);
+    if (message.length > MAX_TYPED) throw new BoardError(tooLongText(message.length));
     live.typed = true;
     const now = Date.now();
     live.echoes = [...recent(live.echoes, now), { text: message, at: now }];
@@ -379,7 +388,12 @@ export class BoardSessions {
         return;
       }
     }
-    if (data === '\r' && promptsOnEnter(live.engine)) this.entered(live, false);
+    if (data === '\r') {
+      // An Enter without a typed line confirms a prompt of the CLI's own or does nothing: it is no message to the agent.
+      const sent = live.line;
+      live.line = false;
+      if (sent && promptsOnEnter(live.engine)) this.entered(live, false);
+    } else if (PRINTABLE.test(data.replace(BRACKETED_PASTE, ''))) live.line = true;
   }
 
   output(cardId: string, data: string): void {
@@ -404,11 +418,14 @@ export class BoardSessions {
     terminals.open(card.id, cols, rows, cardLaunch({ card, resume, root, commands, home, claudeSettingsPath, codexNotify, mcp }));
     const live: Live = {
       id: card.id, engine: card.engine, status: nextStatus('stopped', 'start'), workdir: null, startedAt: Date.now(), searched: false, quiet: undefined,
-      screen: new ScreenTail(), prompted: false, typed: false, shellTitle: card.engine === 'shell' && card.titleSource === 'default' ? new ShellTitle() : undefined, failure: null, asking: undefined, token, mcpConnected: null,
+      screen: new ScreenTail(), prompted: false, typed: false, shellTitle: card.engine === 'shell' && card.titleSource === 'default' ? new ShellTitle() : undefined, failure: null, asking: undefined, checked: false, line: false, token, mcpConnected: null,
       place: null, follows: 0, followed: 0, outbox: [], typing: undefined, echoes: [],
     };
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
-    live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
+    live.asking = setTimeout(() => {
+      live.checked = true;
+      this.ask(live);
+    }, STARTUP_QUESTION_MS);
     this.live.set(card.id, live);
   }
 

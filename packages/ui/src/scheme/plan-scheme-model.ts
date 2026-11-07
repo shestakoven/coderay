@@ -1,4 +1,4 @@
-import { MAX_NOTE, MAX_NOTES, MAX_TYPED, type CardPlanView, type PlanAnswerInput, type PlanNote, type PlanPartView } from '@ide/protocol';
+import { MAX_NOTE, MAX_NOTES, MAX_TYPED, planAnswerText, tooLongText, type CardPlanView, type PlanAnswerInput, type PlanNote, type PlanPartView } from '@ide/protocol';
 
 /** The counter of the typed length shows from this length on. */
 export const COUNT_FROM = 6000;
@@ -59,22 +59,7 @@ export function noteList(notes: PlanNote[], parts: PlanPartView[]): ListedNote[]
 // What the core types for an answer, without the controls it strips (C0 but tab and newline, DEL, C1).
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
-function noteLines(notes: PlanNote[]): string[] {
-  let pinned = 0;
-  return notes.map((note) => {
-    if (note.path === null) return `- ${note.text}`;
-    pinned += 1;
-    return `${pinned}. ${note.path}: ${note.text}`;
-  });
-}
-
-function answerText(answer: PlanAnswerInput): string {
-  if (answer.kind === 'notes') return ['Not approved yet. Notes on the plan:', ...noteLines(answer.notes), 'Revise the plan and propose it again.'].join('\n');
-  if (answer.notes.length === 0) return 'Plan approved. Go ahead.';
-  return ['Plan approved, with notes:', ...noteLines(answer.notes)].join('\n');
-}
-
-export const typedLength = (answer: PlanAnswerInput): number => answerText(answer).replace(CONTROLS, '').length;
+export const typedLength = (answer: PlanAnswerInput): number => planAnswerText(answer).replace(CONTROLS, '').length;
 
 export const notesLength = (notes: PlanNote[]): number => typedLength({ kind: 'approve', notes });
 
@@ -84,6 +69,6 @@ export function answerLimit(answer: PlanAnswerInput): string | null {
   if (notes.length > MAX_NOTES) return `At most ${MAX_NOTES} notes go with one answer. Remove ${plural(notes.length - MAX_NOTES, 'note', 'notes')}.`;
   if (notes.some((note) => note.text.length > MAX_NOTE)) return `A note is longer than ${MAX_NOTE} characters. Shorten it to send.`;
   const length = typedLength(answer);
-  if (length > MAX_TYPED) return `Too long to type into the terminal: ${length} of ${MAX_TYPED} characters. Shorten the notes.`;
+  if (length > MAX_TYPED) return tooLongText(length);
   return null;
 }

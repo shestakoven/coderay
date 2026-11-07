@@ -492,7 +492,7 @@ describe('BoardScreen QA findings', () => {
       return { ...mounted, deletes };
     };
     const press = (init: Record<string, unknown>) => dispatch('keydown', {
-      key: 'z', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, defaultPrevented: false, target: { closest: () => null, tagName: 'DIV' },
+      key: 'z', code: 'KeyZ', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, defaultPrevented: false, target: { closest: () => null, tagName: 'DIV' },
       preventDefault: noop, stopPropagation: noop, ...init,
     });
 

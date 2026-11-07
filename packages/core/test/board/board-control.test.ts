@@ -180,6 +180,7 @@ function slowGit() {
 async function restart(h: Harness, id: string): Promise<void> {
   await h.sessions.stop(id);
   await h.sessions.restart(id, 100, 30);
+  await vi.advanceTimersByTimeAsync(2_000);
   h.sessions.connected(id);
 }
 
@@ -477,6 +478,7 @@ describe('BoardControl', () => {
     h.clock.now = 9_000;
 
     await send(h, claude, 'prompt', { prompt: 'Looks fine, but keep it small' });
+    h.sessions.input(codex, 'go');
     h.sessions.input(codex, '\r');
     await settle();
 
@@ -558,6 +560,7 @@ describe('BoardControl', () => {
 
     await h.sessions.resume(resumed, 100, 30);
     await h.sessions.restart(restarted, 100, 30);
+    await vi.advanceTimersByTimeAsync(2_000);
 
     expect(h.control.pending(restarted)).toBe(false);
     expect(h.control.control(restarted).plan?.status).not.toBe('pending');
@@ -1085,6 +1088,7 @@ describe('BoardControl reviews', () => {
     h.clock.now = 9_000;
 
     await send(h, claude, 'prompt', { prompt: 'Looks fine, but rename it' });
+    h.sessions.input(codex, 'go');
     h.sessions.input(codex, '\r');
     await settle();
 
@@ -1400,6 +1404,7 @@ describe('BoardControl reviews', () => {
 
     await h.sessions.resume(resumed, 100, 30);
     await h.sessions.restart(restarted, 100, 30);
+    await vi.advanceTimersByTimeAsync(2_000);
 
     expect(h.control.pending(restarted)).toBe(false);
     expect(h.control.control(restarted).review?.status).not.toBe('pending');

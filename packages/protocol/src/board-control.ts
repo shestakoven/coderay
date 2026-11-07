@@ -100,6 +100,25 @@ export function sendBackText(notes: string[]): string {
   return ['Changes sent back. Notes:', ...notes.map((note) => `- ${note}`), 'Fix these and show the review again.'].join('\n');
 }
 
+function noteLines(notes: PlanNote[]): string[] {
+  let pinned = 0;
+  return notes.map((note) => {
+    if (note.path === null) return `- ${note.text}`;
+    pinned += 1;
+    return `${pinned}. ${note.path}: ${note.text}`;
+  });
+}
+
+/** What the core types for a plan answer: the UI measures its notes against the same text. */
+export function planAnswerText(answer: PlanAnswerInput): string {
+  if (answer.kind === 'notes') return ['Not approved yet. Notes on the plan:', ...noteLines(answer.notes), 'Revise the plan and propose it again.'].join('\n');
+  if (answer.notes.length === 0) return 'Plan approved. Go ahead.';
+  return ['Plan approved, with notes:', ...noteLines(answer.notes)].join('\n');
+}
+
+/** The one refusal for an answer longer than the terminal takes. */
+export const tooLongText = (length: number): string => `Your notes are too long to type: ${length} of ${MAX_TYPED} characters.`;
+
 export type BoardControlClientMessage =
   | { type: 'board.plan.answer'; requestId: string; cardId: string; planId: string; revision: number; answer: PlanAnswerInput }
   | { type: 'board.review.answer'; requestId: string; cardId: string; reviewId: string; answer: ReviewAnswerInput }
