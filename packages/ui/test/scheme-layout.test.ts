@@ -135,7 +135,7 @@ describe('scheme layout', () => {
 
 // Contract for link labels: a link may carry a `label` (at most 60 characters). The layout reserves room for it and hands back `labelBox`
 // ({ x, y, width, height }, in canvas pixels) on that laid-out link, and null (or nothing) on a link without a label. The box lies within the
-// canvas, never over a part or another label, never crossed by another link's line (at least 8 px from it, where a spot that far exists: here it does), and at its link: touching the route or within 24 px of it. This holds at the natural width, when the
+// canvas, never over a part or another label, never crossed by another link's line (at least 8 px from it, where a spot that far exists: here it does), and at least 4 px from any arrowhead tip, and at its link: touching the route or within 24 px of it. This holds at the natural width, when the
 // scheme wraps into rows and in the single column the narrowest room falls back to.
 describe('link labels', () => {
   const LONG = 'asks the budget how many files this task may still touch now';
@@ -172,6 +172,7 @@ describe('link labels', () => {
       expect(parts.some((entry) => overlap(box, entry)), `${name} lies over a part`).toBe(false);
       expect(boxed.slice(index + 1).some((other) => overlap(box, other.box)), `${name} lies over another label`).toBe(false);
       expect(gapToRoute(box, link.points), `${name} is away from its link`).toBeLessThanOrEqual(24);
+      for (const target of laid.links) expect(gap(box, target.points[target.points.length - 1]!), `${name} is within 4 px of the arrowhead of ${target.from}>${target.to}`).toBeGreaterThanOrEqual(4);
       for (const other of laid.links) {
         if (other === link) continue;
         expect(gapToRoute(box, other.points), `${name} is crossed by the link ${other.from}>${other.to}`).toBeGreaterThan(0);
@@ -206,6 +207,20 @@ describe('link labels', () => {
       for (const other of laid.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= laid.partWidth || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
     }
     expectLabelsClear(laid, a2, 'room 531', 8);
+  });
+
+  it('in the single column every label keeps 8 px from every other link and 4 px from every arrowhead', async () => {
+    // A hub fanning out past the part under it: the drops are straight, the two skipping links run in lanes at the side.
+    const hub = [
+      { from: ENTRY, to: ROUTE },
+      { from: ENTRY, to: GATE, label: 'asks the budget' },
+      { from: ENTRY, to: SCOPE, label: 'reports touched files' },
+    ];
+
+    const laid = await layoutScheme([ENTRY, ROUTE, GATE, SCOPE], hub, 420);
+
+    expect(new Set(laid.parts.map((entry) => entry.x)).size).toBe(1);
+    expectLabelsClear(laid, hub, 'room 420', 8);
   });
 });
 
