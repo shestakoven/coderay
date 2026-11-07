@@ -64,10 +64,10 @@ export function ProjectPalette({ projects, labels, recent, recency, mac, session
   return (
     <>
       <div className="pscrim" onMouseDown={onClose} />
-      <div className="ppal" role="dialog" aria-modal="true" aria-label="Switch project" onKeyDown={onKeyDown}>
+      <div className="ppal" role="dialog" aria-modal="true" aria-label="Switch project or find a session" onKeyDown={onKeyDown}>
         <div className="ppal-in">
           <Icon name="search" size={18} />
-          <input ref={input} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} placeholder="Switch project, find a session, open a folder…" spellCheck={false} autoComplete="off" aria-label="Project" />
+          <input ref={input} value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} placeholder="Switch project, find a session, open a folder…" spellCheck={false} autoComplete="off" aria-label="Project or session" />
         </div>
         <div className="ppal-list" ref={list} role="listbox">
           {groups.map((group) => (

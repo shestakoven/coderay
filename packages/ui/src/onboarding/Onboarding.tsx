@@ -27,7 +27,8 @@ export function Onboarding({ view, onUseFound, onChoose, onWithoutAi, onSkip }: 
   const touched = useRef(false);
   const known = view.options.every((option) => option.status !== null);
   const offerFound = known && view.options.some((option) => option.status?.state === 'ready');
-  const inUse = view.status.state === 'ready' ? view.status.engine : null;
+  // Auto resolves to an engine on its own: only a choice the owner made is "in use".
+  const inUse = view.choice.mode !== 'auto' && view.status.state === 'ready' ? view.status.engine : null;
   useEffect(() => {
     const node = root.current;
     if (!node) return;

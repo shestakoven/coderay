@@ -928,12 +928,17 @@
   white-space: nowrap;
 }
 
+/* The context and the branch come after the header is drawn; their slots keep their width, and give way first when the window is narrow, so nothing else moves. */
+.bsess-slot { display: inline-flex; flex: 0 100 auto; align-items: center; min-width: 0; overflow: hidden; }
+.bsess-slot-context { width: 100px; }
+.bsess-slot-branch { width: 14ch; }
+
 .bsess-branch {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
-  max-width: 28ch;
+  max-width: 100%;
 }
 
 .bsess-permission {

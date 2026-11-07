@@ -355,6 +355,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     lastOpenRequest.current = openRequest.seq;
     if (openRequest.projectId !== project.id) return;
     setSettingsOpen(false);
+    setView('board');
     setOpenId(openRequest.cardId);
   }, [openRequest, project.id]);
   const status = statusFrom(connection, cards);
@@ -490,49 +491,47 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   return (
     <div className={`pboard${active ? '' : ' away'}`} inert={!active}>
       <div className="pboard-body" inert={onboarding}>
-        {!sessionShown && (
-          <header className={shownView === 'board' ? 'pb-head on-board' : 'pb-head'}>
-            <div className="pb-title">
-              <h1 className="pb-name" title={project.root}>{name}</h1>
-              {branch && (
-                <span className="pb-branch" title={gitStatus?.detached ? `Detached at ${branch}` : branch}>
-                  <BranchIcon />
-                  <span className="pb-mono">{branch}</span>
-                </span>
-              )}
-            </div>
-            {views.length > 1 && (
-              <div className="pb-views" role="tablist" aria-label="Project view">
-                {views.map((entry) => (
-                  <button
-                    key={entry}
-                    id={tabId(entry)}
-                    type="button"
-                    role="tab"
-                    aria-controls={entry === 'board' || entry === shownView ? paneId(entry) : undefined}
-                    className="pb-view"
-                    aria-selected={shownView === entry}
-                    aria-disabled={unavailable(entry) || undefined}
-                    title={unavailable(entry) ? 'Turn on background AI in Settings to see the overview' : undefined}
-                    tabIndex={shownView === entry ? 0 : -1}
-                    onClick={() => { if (!unavailable(entry)) setView(entry); }}
-                    onKeyDown={(event) => {
-                      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-                      if (step === 0) return;
-                      event.preventDefault();
-                      const next = available[(available.indexOf(entry) + step + available.length) % available.length]!;
-                      setView(next);
-                      (event.currentTarget.parentElement?.children[views.indexOf(next)] as HTMLElement | undefined)?.focus();
-                    }}
-                  >
-                    {VIEW_LABELS[entry]}
-                  </button>
-                ))}
-              </div>
+        <header className={shownView === 'board' ? 'pb-head on-board' : 'pb-head'} hidden={sessionShown}>
+          <div className="pb-title">
+            <h1 className="pb-name" title={project.root}>{name}</h1>
+            {branch && (
+              <span className="pb-branch" title={gitStatus?.detached ? `Detached at ${branch}` : branch}>
+                <BranchIcon />
+                <span className="pb-mono">{branch}</span>
+              </span>
             )}
-            {conn}
-          </header>
-        )}
+          </div>
+          {views.length > 1 && (
+            <div className="pb-views" role="tablist" aria-label="Project view">
+              {views.map((entry) => (
+                <button
+                  key={entry}
+                  id={tabId(entry)}
+                  type="button"
+                  role="tab"
+                  aria-controls={entry === 'board' || entry === shownView ? paneId(entry) : undefined}
+                  className="pb-view"
+                  aria-selected={shownView === entry}
+                  aria-disabled={unavailable(entry) || undefined}
+                  title={unavailable(entry) ? 'Turn on background AI in Settings to see the overview' : undefined}
+                  tabIndex={shownView === entry ? 0 : -1}
+                  onClick={() => { if (!unavailable(entry)) setView(entry); }}
+                  onKeyDown={(event) => {
+                    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+                    if (step === 0) return;
+                    event.preventDefault();
+                    const next = available[(available.indexOf(entry) + step + available.length) % available.length]!;
+                    setView(next);
+                    (event.currentTarget.parentElement?.children[views.indexOf(next)] as HTMLElement | undefined)?.focus();
+                  }}
+                >
+                  {VIEW_LABELS[entry]}
+                </button>
+              ))}
+            </div>
+          )}
+          {conn}
+        </header>
         <div className="pb-main">
           <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (

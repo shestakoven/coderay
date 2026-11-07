@@ -568,12 +568,16 @@ export function SessionView({
                 {switching ? <span className="bsess-account-spin" aria-hidden="true" /> : <ChevronIcon />}
               </button>
             )}
-            {context !== null && <ContextUse context={context} />}
+            {(agent || context !== null) && <span className="bsess-slot bsess-slot-context">{context !== null && <ContextUse context={context} />}</span>}
             {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
-            {branch && (
-              <span className="bsess-branch" title={branch}>
-                <BranchIcon />
-                <span className="bmono">{branch}</span>
+            {(agent || branch) && (
+              <span className="bsess-slot bsess-slot-branch">
+                {branch && (
+                  <span className="bsess-branch" title={branch}>
+                    <BranchIcon />
+                    <span className="bmono">{branch}</span>
+                  </span>
+                )}
               </span>
             )}
           </div>

@@ -84,6 +84,12 @@ export class TerminalHub {
   }
 
   opened(info: TerminalInfo): void {
+    const kept = this.entries.get(info.id);
+    // A card's session that ended leaves its screen; the one that replaces it starts a fresh one.
+    if (kept?.tab.exited) {
+      kept.term.dispose();
+      this.entries.delete(info.id);
+    }
     if (!this.entries.has(info.id)) this.add(info);
     this.changed();
   }
@@ -104,8 +110,13 @@ export class TerminalHub {
   closed(id: string): void {
     const entry = this.entries.get(id);
     if (!entry) return;
-    entry.term.dispose();
-    this.entries.delete(id);
+    // A board card outlives its session: the last screen stays, dimmed under the stopped bar, until the card starts again.
+    if (entry.tab.kind === 'board') {
+      entry.tab = { ...entry.tab, exited: true };
+    } else {
+      entry.term.dispose();
+      this.entries.delete(id);
+    }
     this.changed();
   }
 

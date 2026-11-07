@@ -416,6 +416,21 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
     if (heir) requestFocus('name', heir.id);
   };
 
+  // Cmd/Ctrl+Z takes back a column delete for as long as its toast shows, unless the owner is typing in a field.
+  const undoKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => undefined);
+  undoKey.current = (event) => {
+    if (unsent.current === null || event.defaultPrevented || event.isComposing) return;
+    if (event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if ((event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]')) return;
+    event.preventDefault();
+    undoDelete();
+  };
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => undoKey.current(event);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const undoDelete = () => {
     const columnId = unsent.current;
     window.clearTimeout(undoTimer.current);
