@@ -406,7 +406,7 @@ describe('plan scheme', () => {
     const view = await open(planOf({ parts: PARTS.map((entry) => (entry.path === HOOK_GATE ? { ...entry, why } : entry)) }));
     const whys = () => view.screen.all((host) => classesOf(host).includes('pf-detail-why'));
     const detailAround = (anchor: Host | undefined, what: string): Host => {
-      for (let node = anchor?.parent ?? null; node; node = node.parent) if (descendants(node).includes(view.button('Add note')!)) return node;
+      for (let node = anchor?.parent ?? null; node; node = node.parent) if (descendants(node).some((host) => host.path === view.button('Add note')?.path)) return node;
       throw new Error(`no detail with Add note around ${what}`);
     };
     expect([whys(), view.button('Add note')]).toEqual([[], undefined]);
@@ -416,7 +416,7 @@ describe('plan scheme', () => {
     const detail = detailAround(whys()[0], 'the why');
     expect(textOf(detail)).toContain(HOOK_GATE);
     expect(textOf(detail)).toContain('asks the budget first');
-    expect(descendants(detail)).toContain(view.noteField());
+    expect(descendants(detail).map((host) => host.path)).toContain(view.noteField()!.path);
     view.type(view.noteField(), 'Ask before the edit, not after.', 'the note field');
     view.click(view.button('Add note'), 'Add note');
     expect(view.onDrafts).toHaveBeenLastCalledWith([{ path: HOOK_GATE, text: 'Ask before the edit, not after.' }]);
