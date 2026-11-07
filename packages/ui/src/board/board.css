@@ -892,7 +892,7 @@
 .bsess .bsess-account .bico { flex: none; color: var(--muted); }
 /* The meta row clips its overflow in a narrow header: the ring is drawn inside the label. */
 .bsess .bsess-head .bsess-account:focus-visible { outline-offset: -2px; }
-.bsess .bsess-account.is-switching { justify-content: center; color: var(--muted); cursor: progress; }
+.bsess .bsess-account.is-switching { cursor: progress; }
 
 .bsess-account-name {
   min-width: 0;
@@ -904,6 +904,7 @@
   flex: none;
   width: 12px;
   height: 12px;
+  margin: 0 0.5px;
   border: 1.5px solid color-mix(in oklch, var(--muted) 35%, transparent);
   border-top-color: var(--fg-2);
   border-radius: 50%;

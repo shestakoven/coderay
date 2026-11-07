@@ -433,6 +433,7 @@ export function SessionView({
   const switchTo = (choice: AccountChoice) => {
     const requestId = crypto.randomUUID();
     setSwitching({ requestId, width: accountButton.current?.getBoundingClientRect().width ?? 0 });
+    setAnnounced((previous) => ({ text: 'Switching account…', count: previous.count + 1 }));
     focusAfter.current = attaches.current;
     send({ type: 'board.session.switch-account', requestId, cardId: id, accountId: choice.id, ...sizeOf(element.current) });
   };
@@ -556,24 +557,15 @@ export function SessionView({
                 aria-expanded={accountMenu !== null}
                 aria-busy={switching !== null}
                 data-menu-anchor=""
-                title={switching ? undefined : `Account: ${account}`}
+                title={switching ? 'Switching account…' : `Account: ${account}`}
                 style={switching && switching.width > 0 ? { minWidth: switching.width } : undefined}
                 onClick={(event) => {
                   if (switching) return;
                   setAccountMenu(accountMenu ? null : event.currentTarget);
                 }}
               >
-                {switching ? (
-                  <>
-                    <span className="bsess-account-spin" aria-hidden="true" />
-                    Switching account…
-                  </>
-                ) : (
-                  <>
-                    <span className="bsess-account-name">{account}</span>
-                    <ChevronIcon />
-                  </>
-                )}
+                <span className="bsess-account-name">{account}</span>
+                {switching ? <span className="bsess-account-spin" aria-hidden="true" /> : <ChevronIcon />}
               </button>
             )}
             {context !== null && <ContextUse context={context} />}

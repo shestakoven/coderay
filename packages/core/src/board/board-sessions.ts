@@ -256,7 +256,7 @@ export class BoardSessions {
       if (card.engine === 'shell') throw new BoardError('Terminal cards have no account.');
       const to = this.homeOfCard({ ...card, accountId });
       if (to === null) throw new BoardError('That account no longer exists.');
-      if (card.engineSessionId === null) throw new BoardError('Nothing to carry yet: send one prompt first.');
+      if (!this.resumable(card)) throw new BoardError('Nothing to carry yet: send one prompt first.');
       if (accountId === card.accountId) return;
       const from = this.homeOf(card.engine, card.accountId);
       await this.halt(cardId);
@@ -395,9 +395,8 @@ export class BoardSessions {
     this.signal(cardId, 'exit');
   }
 
-  // claude resumes only a conversation with a transcript; one never prompted starts again under its own id.
   private relaunch(card: CardRecord, cols: number, rows: number): void {
-    this.launch(card, card.engine !== 'claude' || this.resumable(card), cols, rows);
+    this.launch(card, true, cols, rows);
     if (this.record(card.id)?.accountId !== card.accountId) this.options.store.updateCard(card.id, { accountId: card.accountId });
     this.hear({ cardId: card.id, signal: 'start', resumed: true });
     this.emit();
