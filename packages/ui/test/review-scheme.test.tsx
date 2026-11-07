@@ -106,7 +106,7 @@ const TESTS = ['packages/core/test/claude-login.test.ts', 'packages/core/test/ac
 const file = (path: string, kind: ReviewFileKind, added: number, removed = 0, extra: Partial<ReviewFileView> = {}): ReviewFileView => ({
   path, op: '~', added, removed, binary: false, tooLarge: false, kind, alsoChangedBy: null, ...extra,
 });
-const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source });
+const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source, label: null });
 
 // The files of mockup A3 in the order the core sends them (off-plan, unreported, as-planned, no-plan, reported-unchanged, not-changed): one off the
 // plan, three as planned, four tests, one planned file that did not change.

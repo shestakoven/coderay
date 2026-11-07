@@ -3,7 +3,7 @@ import type { CardPlanView, PlanNote, PlanPartView } from '@ide/protocol';
 import { countLine, noteList, notesLength, splitPath, statusLine } from '../src/scheme/plan-scheme-model';
 
 const part = (path: string, kind: PlanPartView['kind'], role = '', extra: Partial<PlanPartView> = {}): PlanPartView => ({
-  path, role, kind, closest: null, alreadyExists: false, ...extra,
+  path, role, kind, closest: null, alreadyExists: false, why: null, ...extra,
 });
 
 const plan = (parts: PlanPartView[], extra: Partial<CardPlanView> = {}): CardPlanView => ({

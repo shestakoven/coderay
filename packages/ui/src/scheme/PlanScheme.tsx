@@ -61,8 +61,8 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
 
   // The layout: null while the code index is read.
   const paths = useMemo(() => plan.parts.map((part) => part.path), [plan.parts]);
-  const links = useMemo(() => plan.links.map(({ from, to }) => ({ from, to })), [plan.links]);
-  const layoutKey = JSON.stringify([paths, links.map(({ from, to }) => [from, to])]);
+  const links = useMemo(() => plan.links.map(({ from, to, label }) => ({ from, to, label: label ?? null })), [plan.links]);
+  const layoutKey = JSON.stringify([paths, links.map(({ from, to, label }) => [from, to, label])]);
   const [laid, setLaid] = useState<LaidOut | null>(() => (paths.length === 0 ? gridOf([]) : null));
   const [unlinked, setUnlinked] = useState(false);
 
@@ -250,6 +250,10 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
     if (parts.get(to)?.kind === 'missing' || parts.get(from)?.kind === 'missing') return 'missing';
     return plan.links.some((link) => link.from === from && link.to === to && link.source === 'agent') ? 'claim' : 'code';
   };
+  const editingPart = editing === null ? undefined : parts.get(editing.path);
+  const editingHasNote = editing !== null && drafts.some((note) => note.path === editing.path);
+  const blankNote = editing !== null && editing.text.trim() === '' && !editingHasNote;
+  const labelOf = (from: string, to: string): string | null => links.find((link) => link.from === from && link.to === to)?.label ?? null;
   const claims = laid !== null && laid.links.some((link) => tone(link.from, link.to) === 'claim');
 
   const renderPart = (path: string) => {
@@ -336,7 +340,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
               )}
             </ul>
             {unlinked && <p className="pscheme-meta">The links could not be laid out. The parts are listed in the plan's order.</p>}
-            <SchemeCanvas laid={laid} tone={tone} label={`Plan scheme, ${files(plan.parts.length)}`} renderPart={renderPart} />
+            <SchemeCanvas laid={laid} tone={tone} labelOf={labelOf} label={`Plan scheme, ${files(plan.parts.length)}`} renderPart={renderPart} />
           </>
         )}
 
@@ -349,6 +353,8 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
                   <Path path={editing.path} />
                   <span className="pscheme-keys">Enter saves · Shift+Enter for a new line · Esc cancels</span>
                 </div>
+                {editingPart !== undefined && editingPart.role.trim() !== '' && <p className="pscheme-detail-role">{editingPart.role}</p>}
+                {editingPart?.why && <p className="pf-detail-why">{editingPart.why}</p>}
                 <textarea
                   id={noteId}
                   className="pscheme-field"
@@ -361,7 +367,12 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
                   onChange={(event) => setEditing({ path: editing.path, text: event.target.value })}
                   onKeyDown={onEditorKey}
                 />
-                {editing.text.length > NOTE_COUNT_FROM && <span className="pscheme-count">{`${editing.text.length} of ${MAX_NOTE}`}</span>}
+                <div className="pscheme-editor-foot">
+                  {editing.text.length > NOTE_COUNT_FROM && <span className="pscheme-count">{`${editing.text.length} of ${MAX_NOTE}`}</span>}
+                  <button type="button" className="bsess-secondary pscheme-add" aria-disabled={blankNote || undefined} onClick={() => !blankNote && closeEditor(true)}>
+                    {editingHasNote ? 'Save note' : 'Add note'}
+                  </button>
+                </div>
               </div>
             )}
             {saved.length > 0 && (

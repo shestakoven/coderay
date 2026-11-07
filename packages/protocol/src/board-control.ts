@@ -8,12 +8,14 @@ export interface PlanPartView {
   kind: PlanPartKind;
   closest: string | null;
   alreadyExists: boolean;
+  why: string | null;
 }
 
 export interface PlanLinkView {
   from: string;
   to: string;
   source: 'code' | 'agent';
+  label: string | null;
 }
 
 export type CardPlanStatus = 'pending' | 'approved' | 'notes' | 'answered' | 'superseded';
@@ -83,6 +85,8 @@ export type ReviewAnswerInput = { kind: 'accept' } | { kind: 'send-back'; notes:
 export const MAX_PLAN_PARTS = 40;
 export const MAX_PLAN_LINKS = 80;
 export const MAX_PLAN_ROLE = 120;
+export const MAX_PART_WHY = 300;
+export const MAX_LINK_LABEL = 60;
 export const MAX_PLAN_TITLE = 80;
 export const MAX_PLAN_SUMMARY = 2000;
 export const MAX_REVIEW_FILES = 500;

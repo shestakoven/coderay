@@ -784,7 +784,7 @@ describe('scheme pane', () => {
 
   describe('map tabs', () => {
     const full: MapSnapshot = { ...demoSnapshot(), overview: { ...overview, groups: [group] }, c4: c4Of([container]) };
-    const part = { path: 'src/api/a.ts', role: 'entry', kind: 'change' as const, closest: null, alreadyExists: true };
+    const part = { path: 'src/api/a.ts', role: 'entry', kind: 'change' as const, closest: null, alreadyExists: true, why: null };
 
     /** The pane on its own, read through the markers the stand-ins leave. */
     function paneOn(view: CardView, props: Partial<ComponentProps<typeof SchemePane>>) {

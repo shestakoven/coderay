@@ -7,6 +7,8 @@ export type LinkTone = 'code' | 'claim' | 'missing';
 export interface SchemeCanvasProps {
   laid: LaidOut;
   tone: (from: string, to: string) => LinkTone;
+  /** The words a link carries, drawn in the box the layout keeps for them. */
+  labelOf?: (from: string, to: string) => string | null;
   /** Names the scheme for a screen reader. */
   label: string;
   renderPart: (path: string) => ReactNode;
@@ -30,7 +32,7 @@ function pathOf(points: { x: number; y: number }[]): string {
 }
 
 /** The parts where the layout put them and the links between them, in a box as big as the scheme; the box scrolls in its own frame. */
-export function SchemeCanvas({ laid, tone, label, renderPart }: SchemeCanvasProps) {
+export function SchemeCanvas({ laid, tone, labelOf, label, renderPart }: SchemeCanvasProps) {
   const id = useId().replace(/[^\w-]/g, '');
   const arrow = `${id}-arrow`;
   const missingArrow = `${id}-arrow-missing`;
@@ -49,11 +51,19 @@ export function SchemeCanvas({ laid, tone, label, renderPart }: SchemeCanvasProp
           {laid.links.map((link) => {
             const kind = tone(link.from, link.to);
             const d = pathOf(link.points);
+            const box = link.labelBox ?? null;
+            const words = box === null ? null : (labelOf?.(link.from, link.to) ?? null);
             return (
               <g key={`${link.from}\n${link.to}`} className={`slink ${kind}`}>
                 {kind !== 'code' && <title>agent's claim</title>}
                 {kind !== 'code' && <path className="slink-hit" d={d} />}
                 <path className="slink-line" d={d} markerEnd={`url(#${kind === 'missing' ? missingArrow : arrow})`} />
+                {box !== null && words !== null && (
+                  <g className="slabel">
+                    <rect x={box.x} y={box.y} width={box.width} height={box.height} rx={box.height / 2} />
+                    <text x={box.x + box.width / 2} y={box.y + box.height / 2}>{words}</text>
+                  </g>
+                )}
               </g>
             );
           })}

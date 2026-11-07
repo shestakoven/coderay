@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { MAX_LINK_LABEL, MAX_PART_WHY } from '@ide/protocol';
 import { mcpRoute, type McpRoute } from '../idecore/mcp-route';
 
 // Pending owner approval.
@@ -22,7 +23,7 @@ export interface BoardMcpOptions {
   onConnected: (cardId: string) => void;
 }
 
-const PROPOSE_DESCRIPTION = 'Show the owner an exact plan before a risky change: the files you will read, change or create, with a one-line role each, and the links between them. Returns at once; the owner answers in this terminal.';
+const PROPOSE_DESCRIPTION = 'Show the owner an exact plan before a risky change: the files you will read, change or create, with a one-line role each, and the links between them. Give each part a why: one or two sentences on why you read or change that file. Give each link a label: a few words on what passes along it, such as "asks the budget". Returns at once; the owner answers in this terminal.';
 const REVIEW_DESCRIPTION = 'Show the owner a review of what you changed: the files you edited and a one-line summary. Returns at once; the owner answers in this terminal.';
 const TITLE_DESCRIPTION = 'Name this session (the owner\'s own name wins).';
 const GONE = 'This card is no longer on the board.';
@@ -34,8 +35,9 @@ const proposeInput = {
     path: z.string(),
     role: z.string().max(120, 'Role: one line, at most 120 characters.'),
     kind: z.enum(['read', 'change', 'new']),
+    why: z.string().max(MAX_PART_WHY, `why: at most ${MAX_PART_WHY} characters`).optional(),
   })).min(1).max(40, 'At most 40 parts: split the plan or drop read-only parts.'),
-  links: z.array(z.object({ from: z.string(), to: z.string() })).max(80).optional(),
+  links: z.array(z.object({ from: z.string(), to: z.string(), label: z.string().max(MAX_LINK_LABEL, `label: at most ${MAX_LINK_LABEL} characters`).optional() })).max(80).optional(),
 };
 export const proposeSchema = z.object(proposeInput);
 const reviewInput = { summary: z.string().max(2000), files: z.array(z.string()).max(500, 'At most 500 files.') };

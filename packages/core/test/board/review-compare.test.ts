@@ -6,7 +6,7 @@ import type { SpanFile } from '../../src/board/review-span';
 const file = (path: string, over: Partial<SpanFile> = {}): SpanFile =>
   ({ path, op: '~', added: 1, removed: 0, binary: false, tooLarge: false, ...over }) as SpanFile;
 
-const part = (path: string, kind: PlanPartKind): PlanPartView => ({ path, role: 'does a thing', kind, closest: null, alreadyExists: kind !== 'new' });
+const part = (path: string, kind: PlanPartKind): PlanPartView => ({ path, role: 'does a thing', kind, closest: null, alreadyExists: kind !== 'new', why: null });
 
 const plan = (...parts: PlanPartView[]): CardPlanView => ({
   id: 'p1', revision: 1, title: 'Fix policy', summary: 'Move the check', parts, links: [], status: 'approved',

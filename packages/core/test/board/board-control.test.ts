@@ -215,12 +215,12 @@ describe('BoardControl', () => {
       title: PLAN.title,
       summary: PLAN.summary,
       parts: [
-        { path: 'src/a.ts', role: 'calls the check', kind: 'change', closest: null, alreadyExists: false },
-        { path: 'src/b.ts', role: 'the helper it uses', kind: 'read', closest: null, alreadyExists: false },
-        { path: 'src/gate/policy.ts', role: 'the check today', kind: 'missing', closest: 'src/policy/policy.ts', alreadyExists: false },
-        { path: 'src/c.ts', role: 'the new home', kind: 'new', closest: null, alreadyExists: false },
+        { path: 'src/a.ts', role: 'calls the check', kind: 'change', closest: null, alreadyExists: false, why: null },
+        { path: 'src/b.ts', role: 'the helper it uses', kind: 'read', closest: null, alreadyExists: false, why: null },
+        { path: 'src/gate/policy.ts', role: 'the check today', kind: 'missing', closest: 'src/policy/policy.ts', alreadyExists: false, why: null },
+        { path: 'src/c.ts', role: 'the new home', kind: 'new', closest: null, alreadyExists: false, why: null },
       ],
-      links: [{ from: 'src/a.ts', to: 'src/b.ts', source: 'agent' }],
+      links: [{ from: 'src/a.ts', to: 'src/b.ts', source: 'agent', label: null }],
       status: 'pending',
       editedBeforeAnswer: [],
       worktreeOutside: false,
@@ -538,8 +538,8 @@ describe('BoardControl', () => {
     h.index.edges = [{ from: 'src/a.ts', to: 'src/b.ts', kind: 'import' }];
     h.control.recheckPlans();
 
-    await vi.waitFor(() => expect(planOf(h, id).links).toEqual([{ from: 'src/a.ts', to: 'src/b.ts', source: 'code' }]), { timeout: 5000 });
-    expect(planOf(h, id)).toEqual({ ...before, indexReady: true, links: [{ from: 'src/a.ts', to: 'src/b.ts', source: 'code' }] });
+    await vi.waitFor(() => expect(planOf(h, id).links).toEqual([{ from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: null }]), { timeout: 5000 });
+    expect(planOf(h, id)).toEqual({ ...before, indexReady: true, links: [{ from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: null }] });
     expect(h.changes).toContain(id);
   });
 
@@ -894,7 +894,7 @@ describe('BoardControl reviews', () => {
     expect(reviewOf(h, id)).toEqual({
       id: expect.any(String), source: 'agent', summary: 'Moved the check.', status: 'pending', planId: plan.id, spanFrom: 5_000,
       computedAt: 6_000, decidedAt: null, worktreeOutside: false, gitless: false,
-      links: [{ from: 'src/a.ts', to: 'src/c.ts', source: 'code' }],
+      links: [{ from: 'src/a.ts', to: 'src/c.ts', source: 'code', label: null }],
       files: [
         view('src/policy/policy.ts', 'off-plan', '~', 1, 1),
         view('notes.txt', 'unreported', '+', 1, 0),

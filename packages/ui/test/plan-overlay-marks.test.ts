@@ -7,7 +7,7 @@ import { demoSnapshot } from './snapshot';
 // demoSnapshot: folder:src/api holds src/api/a.ts and b.ts, folder:src/db holds src/db/c.ts.
 const snapshot = demoSnapshot();
 
-const part = (path: string, kind: PlanPartKind): PlanPartView => ({ path, role: 'role', kind, closest: null, alreadyExists: kind === 'change' || kind === 'read' });
+const part = (path: string, kind: PlanPartKind): PlanPartView => ({ path, role: 'role', kind, closest: null, alreadyExists: kind === 'change' || kind === 'read', why: null });
 
 const planOf = (status: CardPlanStatus, parts: PlanPartView[] = [part('src/api/a.ts', 'change')]): CardPlanView => ({
   id: 'plan-1', revision: 1, title: 'Add retries', summary: 'Retry failed sends', parts, links: [], status, editedBeforeAnswer: [],

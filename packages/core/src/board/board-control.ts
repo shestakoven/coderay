@@ -429,7 +429,7 @@ export class BoardControl {
       const key = `${from}\n${to}`;
       if (from === to || !changed.has(from) || !changed.has(to) || seen.has(key)) return [];
       seen.add(key);
-      return [{ from, to, source: 'code' as const }];
+      return [{ from, to, source: 'code' as const, label: null }];
     });
   }
 

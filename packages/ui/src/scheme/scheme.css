@@ -305,6 +305,21 @@
 .slink-head path { fill: var(--slink); }
 .slink-head.missing path { fill: var(--missing); }
 
+/* A link's label: a pill beside the arrow, in the box the layout keeps clear of the parts. */
+.slabel rect {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.slabel text {
+  fill: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
 /* A wide, unseen stroke under a claimed link, so its tooltip is easy to hover. */
 .slink-hit {
   fill: none;
@@ -571,7 +586,37 @@
 }
 
 .pscheme-count.is-over { color: var(--missing-text); }
-.pscheme-editor .pscheme-count { align-self: flex-end; }
+.pscheme-editor .pscheme-count { margin-right: auto; }
+
+.pscheme-detail-role {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.pscheme-editor .pf-detail-why {
+  margin: 0;
+  max-width: 72ch;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+
+.pscheme-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.bsess .pscheme-add {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--fs-small);
+}
+
+.bsess .pscheme-add[aria-disabled='true'] { opacity: 0.5; cursor: default; }
+.bsess .pscheme-add[aria-disabled='true']:hover { background: none; color: var(--fg-2); }
 
 /* The answer bar: approve, send the notes, or the plan's state once it is answered. */
 .pscheme-bar {

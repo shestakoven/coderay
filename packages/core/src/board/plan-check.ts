@@ -8,12 +8,13 @@ export interface PlanPartInput {
   path: string;
   role: string;
   kind: 'read' | 'change' | 'new';
+  why?: string;
 }
 
 /** Paths in `indexed`, `tracked`, `edges` and the ones `exists` is asked about are relative to the project root. */
 export interface PlanCheckInput {
   parts: PlanPartInput[];
-  links: { from: string; to: string }[];
+  links: { from: string; to: string; label?: string }[];
   root: string;
   workdir: Workdir;
   indexed: ReadonlySet<string>;
@@ -41,6 +42,7 @@ export function normalizePlanPath(path: string, root: string, workdir: Workdir):
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const textOf = (text: string | undefined): string | null => text?.trim() || null;
 
 function* both(a: ReadonlySet<string>, b: Iterable<string>): Iterable<string> {
   yield* a;
@@ -66,25 +68,24 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     const rel = normalized.get(part.path) ?? null;
     const found = rel !== null && (indexed.has(rel) || tracked.has(rel) || exists(rel));
     existing.set(key, found);
-    if (rel === null) parts.push({ path: part.path, role: part.role, kind: 'missing', closest: null, alreadyExists: false });
-    else if (found) parts.push({ path: rel, role: part.role, kind: part.kind === 'new' ? 'change' : part.kind, closest: null, alreadyExists: part.kind === 'new' });
-    else if (part.kind === 'new') parts.push({ path: rel, role: part.role, kind: 'new', closest: null, alreadyExists: false });
-    else parts.push({ path: rel, role: part.role, kind: 'missing', closest: closestIn(rel, (known ??= indexPaths(both(indexed, tracked)))), alreadyExists: false });
+    const why = textOf(part.why);
+    if (rel === null) parts.push({ path: part.path, role: part.role, kind: 'missing', closest: null, alreadyExists: false, why });
+    else if (found) parts.push({ path: rel, role: part.role, kind: part.kind === 'new' ? 'change' : part.kind, closest: null, alreadyExists: part.kind === 'new', why });
+    else if (part.kind === 'new') parts.push({ path: rel, role: part.role, kind: 'new', closest: null, alreadyExists: false, why });
+    else parts.push({ path: rel, role: part.role, kind: 'missing', closest: closestIn(rel, (known ??= indexPaths(both(indexed, tracked)))), alreadyExists: false, why });
   }
 
-  const code = new Set<string>();
-  const codeLinks: PlanLinkView[] = [];
+  const code = new Map<string, PlanLinkView>();
   if (useIndex) {
     for (const { from, to } of input.edges) {
-      if (from === to || existing.get(from) !== true || existing.get(to) !== true) continue;
       const key = `${from}\n${to}`;
-      if (code.has(key)) continue;
-      code.add(key);
-      codeLinks.push({ from, to, source: 'code' });
+      if (from === to || existing.get(from) !== true || existing.get(to) !== true || code.has(key)) continue;
+      code.set(key, { from, to, source: 'code', label: null });
     }
   }
 
-  const links: PlanLinkView[] = [];
+  // A claim the code confirms is a code link that keeps the agent's label.
+  const claims: PlanLinkView[] = [];
   const claimed = new Set<string>();
   for (const link of input.links) {
     const from = keyOf(link.from);
@@ -92,11 +93,13 @@ export function checkPlan(input: PlanCheckInput): PlanCheck {
     const key = `${from}\n${to}`;
     if (from === to || !existing.has(from) || !existing.has(to) || claimed.has(key)) continue;
     claimed.add(key);
-    links.push({ from, to, source: code.has(key) ? 'code' : 'agent' });
+    const label = textOf(link.label);
+    const confirmed = code.get(key);
+    if (confirmed) confirmed.label = label;
+    else claims.push({ from, to, source: 'agent', label });
   }
-  const unclaimed = codeLinks.filter((link) => !claimed.has(`${link.from}\n${link.to}`));
-  unclaimed.sort((a, b) => (a.from === b.from ? compare(a.to, b.to) : compare(a.from, b.from)));
-  return { parts, links: [...links, ...unclaimed] };
+  const codeLinks = [...code.values()].sort((a, b) => (a.from === b.from ? compare(a.to, b.to) : compare(a.from, b.from)));
+  return { parts, links: [...claims, ...codeLinks] };
 }
 
 /** How many trailing directory segments two paths share; `aDir`/`bDir` are the lengths of their directory parts. */

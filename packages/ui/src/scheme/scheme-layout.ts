@@ -8,9 +8,16 @@ const GAP = 48;
 /** Room around the parts for the pins that sit over their corners. */
 const PADDING = 12;
 
+export interface LabelBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface LaidOut {
   parts: { path: string; x: number; y: number }[];
-  links: { from: string; to: string; points: { x: number; y: number }[] }[];
+  links: { from: string; to: string; points: { x: number; y: number }[]; labelBox?: LabelBox | null }[];
   width: number;
   height: number;
   /** The width every part is drawn at. */
@@ -39,7 +46,31 @@ const PLAIN: Shape = { direction: 'RIGHT' };
 // Calmest first: rows cut where one link crosses, widest rows first; then the layers top to bottom. A single column comes last.
 const NARROWER: Shape[] = [...[1.6, 1, 0.6, 0.3].map((ratio) => ({ direction: 'RIGHT' as const, wrap: { ratio } })), { direction: 'DOWN' }];
 
-type Link = { from: string; to: string };
+type Link = { from: string; to: string; label?: string | null };
+
+const LABEL_HEIGHT = 18;
+const LABEL_PAD = 7;
+// A label stands this far from its line, beside the vertical segments the layout draws itself.
+const LABEL_OFFSET = 6;
+
+let measure: ((text: string) => number) | null | undefined;
+
+function textWidth(text: string): number {
+  if (measure === undefined) {
+    const context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+    if (context === null) measure = null;
+    else {
+      const family = getComputedStyle(document.documentElement).getPropertyValue('--font-ui').trim() || 'system-ui, sans-serif';
+      context.font = `11px ${family}`;
+      measure = (line) => context.measureText(line).width;
+    }
+  }
+  return measure === null ? text.length * 6 : measure(text);
+}
+
+function labelSize(text: string): { width: number; height: number } {
+  return { width: Math.ceil(textWidth(text)) + 2 * LABEL_PAD, height: LABEL_HEIGHT };
+}
 
 // In a single column the links that skip a part run in lanes at its right, this far from the parts and from each other.
 const LANE_OFFSET = 14;
@@ -74,6 +105,17 @@ function columnOf(paths: string[], drawn: Link[], partWidth: number): LaidOut {
     lanes[lane]!.push([from, to]);
     laneOf.set(link, lane);
   }
+  // A label sits right of its line: a drop's in the gap below the part, a lane's halfway along it. Lanes keep clear of the labels at their left.
+  const size = new Map(drawn.flatMap((link) => (link.label ? [[link, labelSize(link.label)] as const] : [])));
+  const dropsEnd = Math.max(right, ...drawn.filter((link) => !laneOf.has(link) && size.has(link)).map((link) => middle + LABEL_OFFSET + size.get(link)!.width));
+  const laneX: number[] = [];
+  for (const [lane] of lanes.entries()) {
+    const inner = lane === 0 ? dropsEnd + LANE_OFFSET - LANE_GAP : laneX[lane - 1]!;
+    const widest = Math.max(0, ...skipping.filter((link) => laneOf.get(link) === lane - 1 && size.has(link)).map((link) => LABEL_OFFSET + size.get(link)!.width + LABEL_OFFSET));
+    laneX.push(inner + Math.max(LANE_GAP, widest));
+  }
+  const lastLane = lanes.length - 1;
+  const outer = lanes.length === 0 ? dropsEnd : laneX[lastLane]! + Math.max(0, ...skipping.filter((link) => laneOf.get(link) === lastLane && size.has(link)).map((link) => LABEL_OFFSET + size.get(link)!.width));
   // Each part spreads the lane links on its right edge along its height.
   const ends = new Map<string, Link[]>();
   for (const link of skipping) for (const path of [link.from, link.to]) ends.set(path, [...(ends.get(path) ?? []), link]);
@@ -82,16 +124,24 @@ function columnOf(paths: string[], drawn: Link[], partWidth: number): LaidOut {
     return top(path) + (PART_SIZE.height * (at.indexOf(link) + 1)) / (at.length + 1);
   };
 
+  const boxAt = (link: Link, x: number, y: number): LabelBox | null => {
+    const box = size.get(link);
+    return box === undefined ? null : { x: x + LABEL_OFFSET, y: Math.round(y - box.height / 2), ...box };
+  };
+
   return {
     parts: paths.map((path) => ({ path, x: PADDING, y: top(path) })),
     links: drawn.map((link) => {
-      if (!laneOf.has(link)) return { ...link, points: [{ x: middle, y: top(link.from) + PART_SIZE.height }, { x: middle, y: top(link.to) }] };
-      const x = right + LANE_OFFSET + laneOf.get(link)! * LANE_GAP;
+      if (!laneOf.has(link)) {
+        const end = top(link.to);
+        return { ...link, points: [{ x: middle, y: top(link.from) + PART_SIZE.height }, { x: middle, y: end }], labelBox: boxAt(link, middle, end - GAP / 2) };
+      }
+      const x = laneX[laneOf.get(link)!]!;
       const from = endY(link.from, link);
       const to = endY(link.to, link);
-      return { ...link, points: [{ x: right, y: from }, { x, y: from }, { x, y: to }, { x: right, y: to }] };
+      return { ...link, points: [{ x: right, y: from }, { x, y: from }, { x, y: to }, { x: right, y: to }], labelBox: boxAt(link, x, (from + to) / 2) };
     }),
-    width: right + (lanes.length === 0 ? 0 : LANE_OFFSET + (lanes.length - 1) * LANE_GAP) + PADDING,
+    width: outer + PADDING,
     height: PADDING * 2 + paths.length * PART_SIZE.height + (paths.length - 1) * GAP,
     partWidth,
   };
@@ -110,10 +160,17 @@ async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: S
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
       'elk.padding': `[top=${PADDING},left=${PADDING},bottom=${PADDING},right=${PADDING}]`,
+      'elk.edgeLabels.placement': 'CENTER',
+      'elk.spacing.edgeLabel': '3',
       ...(wrap === undefined ? {} : { 'elk.layered.wrapping.strategy': 'SINGLE_EDGE', 'elk.aspectRatio': String(wrap.ratio) }),
     },
     children: paths.map((path) => ({ id: path, width: partWidth, height: PART_SIZE.height })),
-    edges: drawn.map((link, index) => ({ id: `link-${index}`, sources: [link.from], targets: [link.to] })),
+    edges: drawn.map((link, index) => ({
+      id: `link-${index}`,
+      sources: [link.from],
+      targets: [link.to],
+      ...(link.label ? { labels: [{ id: `label-${index}`, text: link.label, ...labelSize(link.label) }] } : {}),
+    })),
   });
   const placed = new Map((result.children ?? []).map((child) => [child.id, { x: child.x ?? 0, y: child.y ?? 0 }]));
   return {
@@ -122,7 +179,9 @@ async function layoutOnce(paths: string[], drawn: Link[], { direction, wrap }: S
       const section = edge.sections?.[0];
       const link = drawn[Number(edge.id.slice('link-'.length))];
       if (section === undefined || link === undefined) return [];
-      return [{ ...link, points: [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(({ x, y }) => ({ x, y })) }];
+      const label = edge.labels?.[0];
+      const labelBox = link.label && label ? { x: label.x ?? 0, y: label.y ?? 0, width: label.width ?? 0, height: label.height ?? 0 } : null;
+      return [{ ...link, points: [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(({ x, y }) => ({ x, y })), labelBox }];
     }),
     width: result.width ?? 0,
     height: result.height ?? 0,
@@ -146,21 +205,25 @@ export async function layoutScheme(paths: string[], links: Link[], fit?: number)
     seen.add(key);
     return true;
   });
-  const at = (shape: Shape, partWidth: number) => layoutOnce(paths, drawn, shape, partWidth);
-  const natural = await at(PLAIN, PART_SIZE.width);
+  const labelled = drawn.some((link) => link.label);
+  // ELK refuses to wrap some schemes with edge labels: such a shape is passed over.
+  const at = (shape: Shape, partWidth: number) => layoutOnce(paths, drawn, shape, partWidth).catch((error: unknown) => (labelled && shape.wrap ? null : Promise.reject(error)));
+  const natural = (await at(PLAIN, PART_SIZE.width))!;
   if (fit === undefined || natural.width <= fit) return natural;
   let best: LaidOut | null = null;
   for (const shape of drawn.length === 0 ? [PLAIN] : [PLAIN, ...NARROWER]) {
     const wide = shape === PLAIN ? natural : await at(shape, PART_SIZE.width);
+    if (wide === null) continue;
     if (wide.width <= fit) return wide;
     const narrow = await at(shape, MIN_PART_WIDTH);
+    if (narrow === null) continue;
     if (narrow.width <= fit) {
       // Each column gives up the same width as its parts narrow: the widest parts that fit follow from the two layouts.
       const columns = (wide.width - narrow.width) / (PART_SIZE.width - MIN_PART_WIDTH);
       const partWidth = columns > 0 ? Math.floor(PART_SIZE.width - (wide.width - fit) / columns) : MIN_PART_WIDTH;
       if (partWidth > MIN_PART_WIDTH) {
         const between = await at(shape, partWidth);
-        if (between.width <= fit) return between;
+        if (between !== null && between.width <= fit) return between;
       }
       return narrow;
     }
