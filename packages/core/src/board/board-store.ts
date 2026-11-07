@@ -18,7 +18,7 @@ interface Options {
   newId?: () => string;
 }
 
-type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId' | 'workTop'>>;
+type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId' | 'workTop' | 'accountId'>>;
 
 const FILE_VERSION = 1;
 const PRIVATE_FILE_MODE = 0o600;
@@ -147,7 +147,8 @@ export class BoardStore {
       const title = patch.title === undefined ? card.title : cardTitle(patch.title, titleSource);
       const engineSessionId = patch.engineSessionId === undefined ? card.engineSessionId : patch.engineSessionId;
       const workTop = patch.workTop === undefined ? card.workTop : patch.workTop;
-      const updated = { ...card, title, titleSource, engineSessionId, workTop };
+      const accountId = patch.accountId === undefined ? card.accountId : patch.accountId;
+      const updated = { ...card, title, titleSource, engineSessionId, workTop, accountId };
       board.cards[cardId] = updated;
       return updated;
     });

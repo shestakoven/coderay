@@ -104,8 +104,7 @@ export type BoardControlClientMessage =
   | { type: 'board.plan.answer'; requestId: string; cardId: string; planId: string; revision: number; answer: PlanAnswerInput }
   | { type: 'board.review.answer'; requestId: string; cardId: string; reviewId: string; answer: ReviewAnswerInput }
   | { type: 'board.review.refresh'; requestId: string; cardId: string }
-  | { type: 'board.review.diff'; requestId: string; cardId: string; path: string }
-  | { type: 'board.session.switch-account'; requestId: string; cardId: string; accountId: string | null; cols: number; rows: number };
+  | { type: 'board.review.diff'; requestId: string; cardId: string; path: string };
 
 export type BoardControlServerMessage =
   /** Answers plan.answer, review.answer and review.refresh. */

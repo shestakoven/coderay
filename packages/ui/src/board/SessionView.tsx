@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  MAX_CARD_TITLE, type BackgroundAiStatus, type BoardClientMessage, type CardView, type ClientMessage, type MapSnapshot, type ModelInfo, type PlanNote,
+  MAX_CARD_TITLE, type BackgroundAiStatus, type BoardClientMessage, type CardView, type ClientMessage, type EngineAccountsView, type MapSnapshot, type ModelInfo,
+  type PlanNote,
 } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
 import { storage } from '../layout/dom';
@@ -9,6 +10,7 @@ import {
   type AskedQuestion, type SchemeMemory, type SchemeResult, type SchemeTab,
 } from '../scheme/SchemePane';
 import type { TerminalHub, TerminalTab } from '../terminal/terminal-hub';
+import { accountName, AccountMenu, switchQuestion, type AccountChoice } from './AccountMenu';
 import { ContextUse } from './BoardCard';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { NameInput, type Via } from './ColumnHeader';
@@ -28,6 +30,8 @@ export interface SessionViewProps {
   tab?: TerminalTab | null;
   /** The latest board.error; the one answering this view's resume or restart ends its wait and shows in the stopped bar. */
   error?: { requestId: string | null; message: string } | null;
+  /** Each engine's accounts, for the header's account menu; without them the card can only name System. */
+  accounts?: EngineAccountsView[];
   /** The model catalog, so the header names the model; without it the model shows as its id. */
   models?: ModelInfo[];
   /** The project's code map: the scheme pane's Overview and C4 tabs come from it. */
@@ -61,6 +65,8 @@ const CELL_WIDTH = 7.6;
 const CELL_HEIGHT = 16;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
+// A switch waits for the CLI to exit and its conversation to be copied: opencode's export and import may take up to a minute each.
+const SWITCH_WAIT_MS = 150_000;
 const REVIEW_WAIT_MS = 15_000;
 // The title shrinks first in a narrow header, down to this many characters (fewer for a shorter title, so it leaves no gap).
 const TITLE_MIN_CH = 8;
@@ -70,6 +76,7 @@ type Relaunch = 'board.session.resume' | 'board.session.restart';
 const NO_RESULTS: ReadonlyMap<string, SchemeResult> = new Map();
 const NO_DRAFTS: PlanNote[] = [];
 const NO_QUESTIONS: AskedQuestion[] = [];
+const NO_ACCOUNTS: EngineAccountsView[] = [];
 const CHECKING: BackgroundAiStatus = { state: 'checking' };
 const noop = () => undefined;
 const notSent = () => false;
@@ -140,7 +147,7 @@ const BranchIcon = () => (
 );
 
 export function SessionView({
-  card, hub, visible, send, onBack, permissionLabel, tab, error, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
+  card, hub, visible, send, onBack, permissionLabel, tab, error, accounts = NO_ACCOUNTS, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
   onOpenSettings, onNotice, scheme, onScheme, schemeRequest,
 }: SessionViewProps) {
   const element = useRef<HTMLDivElement | null>(null);
@@ -159,6 +166,11 @@ export function SessionView({
   const [renaming, setRenaming] = useState(false);
   const refocusTitle = useRef(false);
   const [confirming, setConfirming] = useState(false);
+  // The account menu, the switch it asks about first, and the switch waiting for the core with the label's width when it was sent.
+  const accountButton = useRef<HTMLButtonElement>(null);
+  const [accountMenu, setAccountMenu] = useState<HTMLElement | null>(null);
+  const [switchAsk, setSwitchAsk] = useState<{ choice: AccountChoice; title: string; body: string } | null>(null);
+  const [switching, setSwitching] = useState<{ requestId: string; width: number } | null>(null);
   const resumable = card.resumable ?? card.engineSessionId !== null;
   const { id } = card;
   const stopped = !isLive(card);
@@ -403,6 +415,43 @@ export function SessionView({
     return () => clearTimeout(timer);
   }, [pending]);
 
+  // A switch ends when the card runs under the new account, or with the refusal that answers it; the toast tells why.
+  useEffect(() => {
+    setSwitching(null);
+  }, [card.accountId, id]);
+
+  useEffect(() => {
+    if (switching !== null && error?.requestId === switching.requestId) setSwitching(null);
+  }, [error, switching]);
+
+  useEffect(() => {
+    if (switching === null) return;
+    const timer = setTimeout(() => setSwitching(null), SWITCH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [switching]);
+
+  const switchTo = (choice: AccountChoice) => {
+    const requestId = crypto.randomUUID();
+    setSwitching({ requestId, width: accountButton.current?.getBoundingClientRect().width ?? 0 });
+    focusAfter.current = attaches.current;
+    send({ type: 'board.session.switch-account', requestId, cardId: id, accountId: choice.id, ...sizeOf(element.current) });
+  };
+
+  const pickAccount = (choice: AccountChoice) => {
+    if (choice.id === card.accountId || switching !== null) {
+      accountButton.current?.focus();
+      return;
+    }
+    const question = switchQuestion(card, choice);
+    if (question) setSwitchAsk({ choice, ...question });
+    else switchTo(choice);
+  };
+
+  const closeAccountMenu = (reason: MenuClose) => {
+    setAccountMenu(null);
+    if (reason === 'escape' || reason === 'tab') accountButton.current?.focus();
+  };
+
   const relaunch = (type: Relaunch) => () => {
     if (pending !== null) return;
     const requestId = crypto.randomUUID();
@@ -452,6 +501,8 @@ export function SessionView({
   const branch = card.workdir?.branch ?? null;
   const engine = ENGINE_NAMES[card.engine];
   const keys = shortcutLabel();
+  const account = accountName(card, accounts);
+  const switchable = card.engine !== 'shell' && (accounts.find((entry) => entry.engine === card.engine)?.accounts.length ?? 0) > 0;
 
   return (
     <div className="bsess">
@@ -497,6 +548,35 @@ export function SessionView({
         <div className="bsess-right">
           <div className="bsess-meta">
             <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
+            {card.engine !== 'shell' && (
+              <button
+                ref={accountButton}
+                type="button"
+                className={switching ? 'bsess-account is-switching' : 'bsess-account'}
+                aria-haspopup="menu"
+                aria-expanded={accountMenu !== null}
+                aria-busy={switching !== null}
+                data-menu-anchor=""
+                title={switching ? undefined : `Account: ${account}`}
+                style={switching && switching.width > 0 ? { minWidth: switching.width } : undefined}
+                onClick={(event) => {
+                  if (switching) return;
+                  setAccountMenu(accountMenu ? null : event.currentTarget);
+                }}
+              >
+                {switching ? (
+                  <>
+                    <span className="bsess-account-spin" aria-hidden="true" />
+                    Switching account…
+                  </>
+                ) : (
+                  <>
+                    <span className="bsess-account-name">{account}</span>
+                    <ChevronIcon />
+                  </>
+                )}
+              </button>
+            )}
             {context !== null && <ContextUse context={context} />}
             {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
             {branch && (
@@ -533,7 +613,7 @@ export function SessionView({
           <div className="bsess-screen">
             <div key={id} ref={hostRef} className="bsess-host" onMouseDown={() => hub.focus(id)} />
           </div>
-          {stopped && (
+          {stopped && switching === null && (
             <div className="bsess-stopped">
               <div className="bsess-stopped-text">
                 <span className="bsess-stopped-title">{card.status === 'failed' ? 'Failed to start' : 'Stopped'}</span>
@@ -594,8 +674,25 @@ export function SessionView({
             send({ type: 'board.session.stop', cardId: id });
             titleButton.current?.focus();
           }}
+          onSwitchAccount={switchable ? () => setAccountMenu(accountButton.current) : undefined}
           onDelete={() => setConfirming(true)}
           onClose={closeMenu}
+        />
+      )}
+      {accountMenu && <AccountMenu card={card} accounts={accounts} anchor={accountMenu} onPick={pickAccount} onClose={closeAccountMenu} />}
+      {switchAsk && (
+        <ConfirmDialog
+          title={switchAsk.title}
+          body={switchAsk.body}
+          confirm="Switch"
+          onConfirm={() => {
+            setSwitchAsk(null);
+            switchTo(switchAsk.choice);
+          }}
+          onCancel={() => {
+            setSwitchAsk(null);
+            accountButton.current?.focus();
+          }}
         />
       )}
       {confirming && (

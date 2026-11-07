@@ -140,8 +140,8 @@ export class BoardControl {
   private readonly contextTimers = new Map<string, NodeJS.Timeout>();
   // Numbers each card's context reads as they start: a slow one that ends after a newer one is dropped.
   private readonly contextRuns = new Map<string, number>();
-  // The rollout each codex card's session was found in: the sessions tree is walked again only for a new session or a file gone.
-  private readonly rollouts = new Map<string, { sessionId: string; path: string }>();
+  // The rollout each codex card's session was found in: the sessions tree is walked again only for a new session, a new home or a file gone.
+  private readonly rollouts = new Map<string, { sessionId: string; home: string; path: string }>();
   private readonly debounceMs: number;
 
   constructor(options: BoardControlOptions) {
@@ -526,10 +526,10 @@ export class BoardControl {
 
   private async rolloutOf(cardId: string, codexHome: string, sessionId: string): Promise<string | null> {
     const known = this.rollouts.get(cardId);
-    if (known?.sessionId === sessionId && (await isFile(known.path))) return known.path;
+    if (known?.sessionId === sessionId && known.home === codexHome && (await isFile(known.path))) return known.path;
     const path = await rolloutPath(codexHome, sessionId);
     if (path === null) this.rollouts.delete(cardId);
-    else if (!this.removed.has(cardId)) this.rollouts.set(cardId, { sessionId, path });
+    else if (!this.removed.has(cardId)) this.rollouts.set(cardId, { sessionId, home: codexHome, path });
     return path;
   }
 

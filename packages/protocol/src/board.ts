@@ -77,6 +77,8 @@ export type BoardClientMessage =
   | { type: 'board.session.new'; requestId: string; columnId: string; engine: CardEngine; accountId: string | null; model: string | null; cols: number; rows: number }
   | { type: 'board.session.resume'; requestId: string; cardId: string; cols: number; rows: number }
   | { type: 'board.session.restart'; requestId: string; cardId: string; cols: number; rows: number }
+  /** Answered as a resume is: board.session.started, or board.error with the reason it stayed under its account. */
+  | { type: 'board.session.switch-account'; requestId: string; cardId: string; accountId: string | null; cols: number; rows: number }
   | { type: 'board.session.stop'; cardId: string }
   | { type: 'launch.settings.save'; requestId: string; level: 'ide' | 'project'; settings: LaunchSettings };
 

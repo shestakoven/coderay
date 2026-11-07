@@ -872,6 +872,62 @@
   text-overflow: ellipsis;
 }
 
+/* The account a session runs under, and the menu that moves its conversation to another. */
+.bsess .bsess-account {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 28ch;
+  height: 24px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .bsess-account:hover:not(.is-switching), .bsess .bsess-account[aria-expanded='true'] { background: var(--raised); }
+.bsess .bsess-account .bico { flex: none; color: var(--muted); }
+/* The meta row clips its overflow in a narrow header: the ring is drawn inside the label. */
+.bsess .bsess-head .bsess-account:focus-visible { outline-offset: -2px; }
+.bsess .bsess-account.is-switching { justify-content: center; color: var(--muted); cursor: progress; }
+
+.bsess-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bsess-account-spin {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid color-mix(in oklch, var(--muted) 35%, transparent);
+  border-top-color: var(--fg-2);
+  border-radius: 50%;
+  animation: bspin 0.7s linear infinite;
+}
+
+.bmenu.baccount-menu { min-width: 224px; max-width: min(360px, calc(100vw - 16px)); }
+
+.bmenu-caption {
+  padding: 6px var(--space-2) 4px;
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+.baccount-menu .bmenu-item { gap: var(--space-2); }
+.baccount-check { display: inline-flex; flex: none; width: 13px; color: var(--fg); }
+
+.baccount-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bsess-project {
   flex: none;
   max-width: 24ch;
@@ -1079,4 +1135,6 @@
   .bdialog .bengine, .bdialog .bdbtn, .bsess .bsess-back, .bsess .bsess-primary, .bsess .bsess-secondary, .bsess .bsess-title-btn, .bsess .bsess-toggle,
   .bsess .bsess-small { transition-property: opacity; }
   .bspin { animation: none; border-color: var(--primary-fg); opacity: 0.6; }
+  .bsess-account-spin { animation: none; border-color: var(--muted); }
+  .bsess .bsess-account { transition-property: opacity; }
 }

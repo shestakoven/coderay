@@ -1,8 +1,8 @@
 import { ReactFlowProvider } from '@xyflow/react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
-  BackgroundAiChoice, BackgroundAiStatus, BoardClientMessage, BoardView, CardView, ClientMessage, EngineStatus, GitStatus, HubProject, LaunchSettingsView,
-  LimitWindow, MapSnapshot, McpServerState, ModelInfo, PermissionChoice, PlanNote, SettingsView,
+  BackgroundAiChoice, BackgroundAiStatus, BoardClientMessage, BoardView, CardView, ClientMessage, EngineAccountsView, EngineStatus, GitStatus, HubProject,
+  LaunchSettingsView, LimitWindow, MapSnapshot, McpServerState, ModelInfo, PermissionChoice, PlanNote, SettingsView,
 } from '@ide/protocol';
 import { BoardScreen } from '../board/BoardScreen';
 import { loadLastPick, NewSessionDialog, saveLastPick, type SessionPick } from '../board/NewSessionDialog';
@@ -51,6 +51,7 @@ const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permi
 const NO_LIMITS: LimitWindow[] = [];
 const NO_NOTES: PlanNote[] = [];
 const NO_QUESTIONS: AskedQuestion[] = [];
+const NO_ACCOUNTS: EngineAccountsView[] = [];
 const CHECKING: BackgroundAiStatus = { state: 'checking' };
 // The answers the scheme pane waits on are looked up by request id; older ones are dropped past this many.
 const MAX_RESULTS = 100;
@@ -128,6 +129,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
   const starts = useRef(new Set<string>());
   // Launch settings saves sent from the settings panel, which shows their errors itself.
   const saves = useRef(new Set<string>());
+  // Account switches this window asked for: a failed one leaves the session running, so it is told in the toast, not the stopped bar.
+  const switches = useRef(new Set<string>());
   const live = useRef({ active, openId, settingsOpen, dialogOpen: newIn !== null });
   live.current = { active, openId, settingsOpen, dialogOpen: newIn !== null };
   const boardRef = useRef<HTMLDivElement>(null);
@@ -139,6 +142,10 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     setError(next);
     const id = next.requestId;
     if (id !== null && saves.current.delete(id) && live.current.settingsOpen) return;
+    if (id !== null && switches.current.delete(id)) {
+      setNotice(next.message);
+      return;
+    }
     const mine = id !== null && starts.current.has(id);
     if (id !== null) starts.current.delete(id);
     // A resume's or restart's failure belongs to the open session's stopped bar; the rest show over the board.
@@ -160,6 +167,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
           setLaunch(message.view);
           break;
         case 'board.session.started':
+          switches.current.delete(message.requestId);
           if (starts.current.delete(message.requestId)) {
             setOpenId(message.cardId);
             setView('board');
@@ -251,7 +259,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
     return false;
   };
   const sendBoard = (message: BoardClientMessage): void => {
-    send(message);
+    if (message.type === 'board.session.switch-account') switches.current.add(message.requestId);
+    if (!send(message) && message.type === 'board.session.switch-account') switches.current.delete(message.requestId);
   };
   // The settings panel shows its own failures: the board's toast sits under its backdrop.
   const sendSettings = (message: BoardClientMessage): boolean => {
@@ -513,6 +522,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, onB
                 permissionLabel={permissionLabel(openCard.permission)}
                 tab={tabs.find((entry) => entry.id === openCard.id) ?? null}
                 error={error}
+                accounts={settings?.accounts.engines ?? NO_ACCOUNTS}
                 models={models}
                 snapshot={snapshot}
                 sendAny={send}

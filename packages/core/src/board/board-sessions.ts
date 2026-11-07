@@ -12,8 +12,10 @@ import { typeable } from './answer-text';
 import { boardMcpConfigPath, removeBoardHookFiles, writeBoardHookFiles } from './board-hooks';
 import { gitBranch, sessionIdFinder, type FindSessionId } from './board-session-ids';
 import { BoardError, type BoardStore } from './board-store';
+import { carryClaude, carryCodex, carryOpencode, CarryError } from './carry-conversation';
 import { cardLaunch, LaunchError, type CardCommands, type CardMcp } from './card-launch';
 import { nextStatus, type BoardEvent, type StatusSignal } from './card-status';
+import { engineHome } from './engine-home';
 import type { LaunchSettingsStore } from './launch-settings';
 import { asksAtStartup, failureLine, ScreenTail } from './startup-question';
 import { workdirOf } from './workdir';
@@ -240,9 +242,37 @@ export class BoardSessions {
   }
 
   stop(cardId: string): Promise<void> {
+    return this.serial(cardId, () => this.halt(cardId));
+  }
+
+  /**
+   * The same conversation under another account: the process stops, the conversation is copied into the account's home and resumed there.
+   * One that cannot be copied resumes under the account it had, and the refusal says why.
+   */
+  switchAccount(cardId: string, accountId: string | null, cols: number, rows: number): Promise<void> {
     return this.serial(cardId, async () => {
-      await this.options.terminals.close(cardId);
-      this.signal(cardId, 'exit');
+      const card = this.cardOf(cardId);
+      if (card.engine === 'shell') throw new BoardError('Terminal cards have no account.');
+      const to = this.homeOfCard({ ...card, accountId });
+      if (to === null) throw new BoardError('That account no longer exists.');
+      if (card.engineSessionId === null) throw new BoardError('Nothing to carry yet: send one prompt first.');
+      if (accountId === card.accountId) return;
+      const from = this.homeOf(card.engine, card.accountId);
+      await this.halt(cardId);
+      try {
+        await this.carry(card, from, to);
+      } catch (error) {
+        if (!(error instanceof CarryError)) console.error(`board: could not carry the conversation of card ${cardId}: ${String(error)}`);
+        const reason = error instanceof CarryError ? error.message : 'Its files could not be copied.';
+        const message = `Could not carry the conversation to ${this.accountName(card.engine, accountId)}: ${reason}`;
+        try {
+          this.relaunch(card, cols, rows);
+        } catch (failure) {
+          throw new BoardError(`${message} It did not start again: ${failure instanceof Error ? failure.message : String(failure)}`);
+        }
+        throw new BoardError(message);
+      }
+      this.relaunch({ ...card, accountId }, cols, rows);
     });
   }
 
@@ -356,6 +386,32 @@ export class BoardSessions {
     // A CLI draws its first screen within the first seconds; one still asking something then waits on the owner.
     live.asking = setTimeout(() => this.ask(live), STARTUP_QUESTION_MS);
     this.live.set(card.id, live);
+  }
+
+  private async halt(cardId: string): Promise<void> {
+    await this.options.terminals.close(cardId);
+    this.signal(cardId, 'exit');
+  }
+
+  // claude resumes only a conversation with a transcript; one never prompted starts again under its own id.
+  private relaunch(card: CardRecord, cols: number, rows: number): void {
+    this.launch(card, card.engine !== 'claude' || this.resumable(card), cols, rows);
+    if (this.record(card.id)?.accountId !== card.accountId) this.options.store.updateCard(card.id, { accountId: card.accountId });
+    this.hear({ cardId: card.id, signal: 'start', resumed: true });
+    this.emit();
+  }
+
+  private carry(card: CardRecord, from: AccountHome, to: AccountHome): Promise<void> {
+    const sessionId = card.engineSessionId!;
+    if (card.engine === 'claude') return carryClaude(engineHome('claude', from), engineHome('claude', to), this.options.root, sessionId);
+    if (card.engine === 'codex') return carryCodex(engineHome('codex', from), engineHome('codex', to), sessionId);
+    const { opencode } = this.options.commands;
+    if (opencode === undefined) throw new CarryError('opencode is not installed.');
+    return carryOpencode(opencode, from, to, this.options.root, sessionId);
+  }
+
+  private accountName(engine: EngineId, accountId: string | null): string {
+    return this.options.accounts[engine]?.label(accountId) ?? 'System';
   }
 
   private control(cardId: string): CardView['control'] {
@@ -551,7 +607,7 @@ export class BoardSessions {
     return true;
   }
 
-  // stop, delete, resume and restart of one card run one after another: none acts while another still waits for the process to go.
+  // stop, delete, resume, restart and an account switch of one card run one after another: none acts while another still waits for the process to go.
   private async serial(cardId: string, task: () => Promise<void>): Promise<void> {
     this.cardOf(cardId);
     const run = (this.busy.get(cardId) ?? Promise.resolve()).then(task);

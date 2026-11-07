@@ -11,7 +11,7 @@ const EDGE = 8;
 const GAP = 4;
 
 /** Where the menu sits: under its anchor, right edges aligned, or at the pointer; flipped and clamped to stay inside the window. */
-function placeMenu(anchor: DOMRect, menu: { width: number; height: number }, point: { x: number; y: number } | undefined): CSSProperties {
+export function placeMenu(anchor: DOMRect, menu: { width: number; height: number }, point: { x: number; y: number } | undefined): CSSProperties {
   const width = window.innerWidth;
   const height = window.innerHeight;
   let left: number;

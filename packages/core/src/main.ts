@@ -635,6 +635,10 @@ try {
           await boards.restart(message.cardId, message.cols, message.rows);
           reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
           return;
+        case 'board.session.switch-account':
+          await boards.switchAccount(message.cardId, message.accountId, message.cols, message.rows);
+          reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
+          return;
         case 'board.session.stop':
           await boards.stop(message.cardId);
           return;
@@ -801,6 +805,7 @@ try {
       case 'board.session.new':
       case 'board.session.resume':
       case 'board.session.restart':
+      case 'board.session.switch-account':
       case 'board.session.stop':
       case 'launch.settings.save':
         await handleBoard(message, reply);
