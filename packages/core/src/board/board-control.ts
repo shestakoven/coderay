@@ -18,7 +18,7 @@ import type { BoardEvent } from './card-status';
 import type { CardControlRecord, CardControlStore, PlanProposal, ReviewBase, SpanBase } from './card-control-store';
 import { claudeContext, codexContext, opencodeContext, rolloutPath, transcriptPath, type ContextUse } from './context-use';
 import { editedSince, fingerprint } from './dirty-fingerprint';
-import { engineHome } from './engine-home';
+import { engineHome, opencodeModelsPath } from './engine-home';
 import { checkPlan, normalizePlanPath, type PlanCheck, type PlanPartInput } from './plan-check';
 import { compareReview, type OtherReport } from './review-compare';
 import { mergeSpans, recordSpan, spanDiff, spanFiles, type SpanEntry } from './review-span';
@@ -140,6 +140,8 @@ export class BoardControl {
   private readonly contextTimers = new Map<string, NodeJS.Timeout>();
   // Numbers each card's context reads as they start: a slow one that ends after a newer one is dropped.
   private readonly contextRuns = new Map<string, number>();
+  // The rollout each codex card's session was found in: the sessions tree is walked again only for a new session or a file gone.
+  private readonly rollouts = new Map<string, { sessionId: string; path: string }>();
   private readonly debounceMs: number;
 
   constructor(options: BoardControlOptions) {
@@ -335,6 +337,7 @@ export class BoardControl {
     this.contextTimers.delete(cardId);
     this.contexts.delete(cardId);
     this.contextRuns.delete(cardId);
+    this.rollouts.delete(cardId);
     this.options.store.remove(cardId);
   }
 
@@ -516,9 +519,18 @@ export class BoardControl {
     if (card === undefined || card.engine === 'shell' || home === null || card.engineSessionId === null) return null;
     const dir = engineHome(card.engine, home);
     if (card.engine === 'claude') return claudeContext(transcriptPath(dir, this.options.root, card.engineSessionId), card.model);
-    if (card.engine === 'opencode') return opencodeContext(join(dir, 'opencode.db'), card.engineSessionId);
-    const rollout = await rolloutPath(dir, card.engineSessionId);
+    if (card.engine === 'opencode') return opencodeContext(join(dir, 'opencode.db'), card.engineSessionId, opencodeModelsPath(home));
+    const rollout = await this.rolloutOf(cardId, dir, card.engineSessionId);
     return rollout === null ? null : codexContext(rollout);
+  }
+
+  private async rolloutOf(cardId: string, codexHome: string, sessionId: string): Promise<string | null> {
+    const known = this.rollouts.get(cardId);
+    if (known?.sessionId === sessionId && (await isFile(known.path))) return known.path;
+    const path = await rolloutPath(codexHome, sessionId);
+    if (path === null) this.rollouts.delete(cardId);
+    else if (!this.removed.has(cardId)) this.rollouts.set(cardId, { sessionId, path });
+    return path;
   }
 
   private sessionOf(cardId: string): AnsweredIn {

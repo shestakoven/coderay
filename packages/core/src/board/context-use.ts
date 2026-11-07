@@ -1,5 +1,6 @@
-import { open, readdir, stat } from 'node:fs/promises';
+import { access, open, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isRecord, parseJson } from '../json';
 import { DatabaseSync } from '../store/sqlite';
 
@@ -93,32 +94,94 @@ export function codexContext(rolloutPath: string): Promise<ContextUse | null> {
   return lastEntry(rolloutPath, 'token_count', codexUse);
 }
 
+interface OpencodeReply { used: number; model: string | null }
+
+const modelKey = (provider: string, model: string): string => `${provider}\n${model}`;
+
 // A message still being written has no tokens yet.
-function opencodeUsed(entry: unknown): number | null {
+function opencodeReply(entry: unknown): OpencodeReply | null {
   if (!isRecord(entry) || entry.role !== 'assistant' || !isRecord(entry.tokens)) return null;
   const { total, input, cache } = entry.tokens;
   const used = tokens(total) || tokens(input) + (isRecord(cache) ? tokens(cache.read) : 0);
-  return used > 0 ? used : null;
+  const model = typeof entry.providerID === 'string' && typeof entry.modelID === 'string' ? modelKey(entry.providerID, entry.modelID) : null;
+  return used > 0 ? { used, model } : null;
 }
 
-/** Read only and without waiting: a db another process holds busy gives null rather than block. */
-export function opencodeContext(dbPath: string, sessionId: string): ContextUse | null {
-  let db: InstanceType<typeof DatabaseSync> | undefined;
+// The catalog runs to megabytes: each file's context limits are parsed once per modification time.
+const catalogs = new Map<string, { mtimeMs: number; limits: ReadonlyMap<string, number> }>();
+
+function contextLimits(catalog: unknown): Map<string, number> {
+  const limits = new Map<string, number>();
+  if (!isRecord(catalog)) return limits;
+  for (const [provider, entry] of Object.entries(catalog)) {
+    if (!isRecord(entry) || !isRecord(entry.models)) continue;
+    for (const [model, info] of Object.entries(entry.models)) {
+      const limit = isRecord(info) && isRecord(info.limit) ? tokens(info.limit.context) : 0;
+      if (limit > 0) limits.set(modelKey(provider, model), limit);
+    }
+  }
+  return limits;
+}
+
+async function modelWindow(modelsPath: string, model: string | null): Promise<number> {
+  if (model === null) return OPENCODE_WINDOW;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    const { mtimeMs } = await stat(modelsPath);
+    let cached = catalogs.get(modelsPath);
+    if (cached?.mtimeMs !== mtimeMs) {
+      cached = { mtimeMs, limits: contextLimits(parseJson(await readFile(modelsPath, 'utf8'))) };
+      catalogs.set(modelsPath, cached);
+    }
+    return cached.limits.get(model) ?? OPENCODE_WINDOW;
+  } catch {
+    return OPENCODE_WINDOW;
+  }
+}
+
+const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
+
+// A WAL database read without its -wal and -shm makes sqlite create both next to the owner's db; with neither there no
+// writer is running, so the file is read as unchanging. Any other db is opened read-only and keeps its locks.
+async function opencodeDb(dbPath: string): Promise<InstanceType<typeof DatabaseSync> | null> {
+  const file = await open(dbPath, 'r').catch(() => null);
+  if (file === null) return null;
+  const header = Buffer.alloc(20);
+  try {
+    await file.read(header, 0, header.length, 0);
+  } finally {
+    await file.close().catch(() => undefined);
+  }
+  const wal = header[18] === 2;
+  if (!wal || ((await exists(`${dbPath}-wal`)) && (await exists(`${dbPath}-shm`)))) return new DatabaseSync(dbPath, { readOnly: true });
+  const url = pathToFileURL(dbPath);
+  url.searchParams.set('immutable', '1');
+  return new DatabaseSync(url, { readOnly: true });
+}
+
+/**
+ * The session's last answer over its model's context limit in opencode's models cache (200k when the cache does not name one).
+ * Read only and without waiting: a db another process holds busy gives null rather than block.
+ */
+export async function opencodeContext(dbPath: string, sessionId: string, modelsPath: string): Promise<ContextUse | null> {
+  let reply: OpencodeReply | null = null;
+  let db: InstanceType<typeof DatabaseSync> | null = null;
+  try {
+    db = await opencodeDb(dbPath);
+    if (db === null) return null;
     const rows = db.prepare('SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC').iterate(sessionId);
     for (const row of rows) {
-      const used = typeof row.data === 'string' ? opencodeUsed(parseJson(row.data)) : null;
-      if (used === null) continue;
-      // The window of a model with a larger one is not known here: unknown rather than over 100%.
-      return used <= OPENCODE_WINDOW ? { used, window: OPENCODE_WINDOW } : null;
+      reply = typeof row.data === 'string' ? opencodeReply(parseJson(row.data)) : null;
+      if (reply !== null) break;
     }
-    return null;
   } catch {
     return null;
   } finally {
     db?.close();
   }
+  if (reply === null) return null;
+  const window = await modelWindow(modelsPath, reply.model);
+  // Over the window, the window is not the one the model ran with: unknown rather than over 100%.
+  return reply.used <= window ? { used: reply.used, window } : null;
 }
 
 /** claude names a project's folder after the directory it was started in, every character but letters and digits made a dash. */
