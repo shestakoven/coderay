@@ -20,6 +20,8 @@ const VALID: BoardClientMessage[] = [
   { type: 'board.session.new', requestId: 'req-1', columnId: COLUMN, engine: 'claude', accountId: ACCOUNT, model: 'sonnet', cols: 120, rows: 30 },
   { type: 'board.session.resume', requestId: 'req-2', cardId: CARD, cols: 120, rows: 30 },
   { type: 'board.session.restart', requestId: 'req-4', cardId: CARD, cols: 120, rows: 30 },
+  { type: 'board.session.switch-account', requestId: 'req-5', cardId: CARD, accountId: ACCOUNT, cols: 120, rows: 30 },
+  { type: 'board.session.switch-account', requestId: 'req-6', cardId: CARD, accountId: null, cols: 120, rows: 30 },
   { type: 'board.session.stop', cardId: CARD },
   { type: 'launch.settings.save', requestId: 'req-3', level: 'project', settings: { permission: 'edits', defaultAccounts: { claude: ACCOUNT, codex: null } } },
 ];
@@ -58,6 +60,9 @@ describe('parseClientMessage board messages', () => {
     ['zero columns for a new session', { ...NEW_SESSION, cols: 0 }],
     ['zero rows for a new session', { ...NEW_SESSION, rows: 0 }],
     ['zero columns for a resume', { type: 'board.session.resume', requestId: 'req-2', cardId: CARD, cols: 0, rows: 30 }],
+    ['an account id that is not an account id for a switch', { type: 'board.session.switch-account', requestId: 'req-5', cardId: CARD, accountId: 'not-an-account', cols: 120, rows: 30 }],
+    ['no account field for a switch', { type: 'board.session.switch-account', requestId: 'req-5', cardId: CARD, cols: 120, rows: 30 }],
+    ['zero rows for a switch', { type: 'board.session.switch-account', requestId: 'req-5', cardId: CARD, accountId: null, cols: 120, rows: 0 }],
     ['an unknown launch settings level', { type: 'launch.settings.save', requestId: 'req-3', level: 'user', settings: {} }],
     ['an unknown permission in the launch settings', { type: 'launch.settings.save', requestId: 'req-3', level: 'ide', settings: { permission: 'sudo' } }],
   ];

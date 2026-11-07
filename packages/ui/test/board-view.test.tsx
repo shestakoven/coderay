@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardClientMessage, BoardView, CardView, ModelInfo } from '@ide/protocol';
+import type { BoardClientMessage, BoardView, CardView, EngineAccountsView, ModelInfo } from '@ide/protocol';
 import { BoardScreen } from '../src/board/BoardScreen';
 import { board, card as cardView } from './board-fixtures';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
@@ -50,11 +50,11 @@ function boardWith(...cards: CardView[]): BoardView {
   return view;
 }
 
-function mountBoard(options: { view?: BoardView; models?: ModelInfo[] } = {}) {
+function mountBoard(options: { view?: BoardView; models?: ModelInfo[]; accounts?: EngineAccountsView[] } = {}) {
   const send = vi.fn<(message: BoardClientMessage) => void>();
   const onOpen = vi.fn<(cardId: string) => void>();
   const onNewSession = vi.fn<(columnId: string) => void>();
-  const screen = mountTree(<BoardScreen board={options.view ?? board()} models={options.models ?? []} send={send} onOpen={onOpen} onNewSession={onNewSession} />);
+  const screen = mountTree(<BoardScreen board={options.view ?? board()} models={options.models ?? []} send={send} onOpen={onOpen} onNewSession={onNewSession} accounts={options.accounts} />);
   const column = (id: string): Host => screen.find((host) => host.props['data-column-id'] === id)!;
   const card = (id: string): Host => screen.find((host) => host.props['data-card-id'] === id)!;
   return { screen, send, onOpen, onNewSession, column, card };
@@ -184,14 +184,22 @@ describe('BoardScreen', () => {
 
 describe('BoardScreen cards', () => {
   /** A fresh board with the menu of one card open. */
-  function openCardMenu(cardId: string, view?: BoardView) {
-    const mounted = mountBoard({ view });
+  function openCardMenu(cardId: string, view?: BoardView, accounts?: EngineAccountsView[]) {
+    const mounted = mountBoard({ view, accounts });
     const trigger = descendants(mounted.card(cardId)).find(isMenuTrigger);
     expect(trigger, `card ${cardId} has a menu button`).toBeDefined();
     mounted.screen.fire(trigger!, 'onClick');
     const items = () => mounted.screen.all((host) => host.props.role === 'menuitem');
     return { ...mounted, items, labels: () => items().map(labelOf) };
   }
+
+  it('offers Switch account… in the menu of an agent card whose engine has accounts', () => {
+    const accounts: EngineAccountsView[] = [{ engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }] }];
+    const view = boardWith(cardView('k1', 'idle', { engine: 'claude' }), cardView('k2', 'working', { engine: 'codex' }), cardView('k3', 'idle', { engine: 'shell' }));
+    const offered = (id: string, known?: EngineAccountsView[]) => openCardMenu(id, view, known).labels().includes('Switch account…');
+
+    expect([offered('k1', accounts), offered('k1'), offered('k2', accounts), offered('k3', accounts)]).toEqual([true, false, false, false]);
+  });
 
   it('renames a card from its menu', () => {
     const { screen, send, onOpen, card, items } = openCardMenu('t2');

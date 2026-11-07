@@ -211,3 +211,31 @@ describe('ProjectBoard and the scheme pane', () => {
     expect(asks().map((host) => textOf(host).trim())).toEqual(['Asked']);
   });
 });
+
+describe('ProjectBoard and an account switch', () => {
+  it("tells a refused switch in the toast while the session stays open, and no other request's error", () => {
+    const board = mountBoard(card('p1', 'idle', { engine: 'claude', accountId: null, engineSessionId: 'sess-1' }));
+    link.onMessage!({
+      type: 'settings.snapshot',
+      settings: {
+        servers: [], externalEdits: { ideServers: false, trust: false, trustApproves: [] }, policy: { externalEdits: { ide: false, project: false } },
+        backgroundAi: { onboarded: true },
+        accounts: { engines: [{ engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }] }] },
+      },
+    });
+    board.open('p1');
+    const toast = () => board.screen.find((host) => String(host.props.className ?? '').split(' ').includes('pb-toast'));
+    const trigger = board.screen.all((host) => host.props['aria-haspopup'] === 'menu').find((host) => textOf(host).includes('System'))!;
+    board.screen.fire(trigger, 'onClick');
+    board.screen.fire(board.screen.all((host) => String(host.props.role).startsWith('menuitem')).find((host) => textOf(host).includes('ann@x.test'))!, 'onClick');
+    const ask = board.sent().find((message) => message.type === 'board.session.switch-account') as { requestId: string } | undefined;
+    expect(ask).toMatchObject({ type: 'board.session.switch-account', cardId: 'p1', accountId: 'a1' });
+
+    link.onMessage!({ type: 'board.error', requestId: 'someone-else', message: 'Another failure' });
+    expect([toast(), board.session() !== undefined]).toEqual([undefined, true]);
+    link.onMessage!({ type: 'board.error', requestId: ask!.requestId, message: 'Could not carry the conversation to ann@x.test: No transcript for this session.' });
+    expect([toast() && textOf(toast()!), board.session() !== undefined]).toEqual([
+      ['Could not carry the conversation to ann@x.test: No transcript for this session.'].join(''), true,
+    ]);
+  });
+});

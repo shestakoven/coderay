@@ -35,6 +35,7 @@ interface Rig {
   control: BoardControl;
   accounts: AccountStore;
   opencodeAccounts: AccountStore;
+  codexAccounts: AccountStore;
   columnId: string;
   root: string;
   /** What the owner's own homes are for this test: System cards read here. */
@@ -53,9 +54,10 @@ async function rig(): Promise<Rig> {
   const board = new BoardStore({ path: join(home, 'board.json') });
   const accounts = new AccountStore({ home, engine: 'claude', logout: async () => {} });
   const opencodeAccounts = new AccountStore({ home, engine: 'opencode', logout: async () => {} });
+  const codexAccounts = new AccountStore({ home, engine: 'codex', logout: async () => {} });
   let control!: BoardControl;
   const sessions = new BoardSessions({
-    root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: { claude: accounts, opencode: opencodeAccounts }, commands: COMMANDS, runDir: join(home, 'run'),
+    root, store: board, settings: new LaunchSettingsStore({ home, root }), terminals, accounts: { claude: accounts, codex: codexAccounts, opencode: opencodeAccounts }, commands: COMMANDS, runDir: join(home, 'run'),
     hookTarget: { url: 'http://127.0.0.1:1/board-event', secret: 'secret' }, findSessionId: async () => null, branchOf: async () => 'main',
     mcpUrl: () => 'http://127.0.0.1:4321/board-mcp', control: (cardId) => control.control(cardId), pending: (cardId) => control.pending(cardId),
   });
@@ -63,7 +65,7 @@ async function rig(): Promise<Rig> {
     root, store: new CardControlStore({ path: join(home, 'board-control.json') }), sessions, indexed: () => new Set(['src/a.ts']), edges: () => [], indexReady: () => true,
     now: () => 1_000,
   });
-  return { sessions, control, accounts, opencodeAccounts, columnId: board.read().columns[0]!.id, root, system };
+  return { sessions, control, accounts, opencodeAccounts, codexAccounts, columnId: board.read().columns[0]!.id, root, system };
 }
 
 async function settle(): Promise<void> {
@@ -246,6 +248,32 @@ describe('context use of a card', () => {
     write(rollout('07', 'cx-2'), [count(33_000)]);
     await turnEnd('cx-2');
     await shown(33_000);
+  });
+
+  it("looks a codex card's rollout up again in the new home after an account switch", async () => {
+    const r = await rig();
+    const account = randomUUID();
+    r.codexAccounts.add({ id: account, email: 'work@example.test', createdAt: 1 });
+    const codex = await startCard(r, 'codex');
+    const count = (total: number) => ({ type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: total }, model_context_window: 258_400 }, rate_limits: null } });
+    const name = 'rollout-2026-11-06T10-00-00-cx-1.jsonl';
+    const day = (home: string) => join(home, 'sessions', '2026', '11', '06', name);
+    const shown = (total: number) => vi.waitFor(() => expect(contextOf(r, codex)).toEqual({ used: total, window: 258_400 }), { timeout: 5000 });
+    const turnEnd = async () => {
+      await send(r, codex, 'turn-end', { sessionId: 'cx-1' });
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    write(day(r.system.codex), [count(60_000)]);
+    await turnEnd();
+    await shown(60_000);
+
+    await r.sessions.switchAccount(codex, account, 90, 20);
+
+    // The carried copy goes on in the new home; System's stays as it was and must no longer be read.
+    const carried = day(r.codexAccounts.home(account).dir!);
+    write(carried, [count(80_000)], true);
+    await turnEnd();
+    await shown(80_000);
   });
 });
 

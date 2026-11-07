@@ -203,13 +203,15 @@ describe('SessionView', () => {
     ]);
     expect([working.dialog(), textOf(working.trigger())]).toEqual([undefined, 'Switching account…']);
 
-    // Waiting for you asks too; a card at rest switches at once.
+    // Waiting for you asks too, in its own words; a card at rest switches at once.
     const asked = (status: CardStatus) => {
       const mounted = open(status);
       mounted.pick('bob@x.test');
-      return [mounted.dialog() !== undefined, mounted.switches().length];
+      const dialog = mounted.dialog();
+      const body = dialog ? textOf(dialog) : '';
+      return [dialog !== undefined, mounted.switches().length, body.includes('It is working now and will restart.'), body.includes('It is waiting for your answer and will restart.')];
     };
-    expect([asked('needs-you'), asked('idle')]).toEqual([[true, 0], [false, 1]]);
+    expect([asked('working'), asked('needs-you'), asked('idle')]).toEqual([[true, 0, true, false], [true, 0, false, true], [false, 1, false, false]]);
   });
 
   it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
