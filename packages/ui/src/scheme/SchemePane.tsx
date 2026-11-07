@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
 import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
 import { C4View } from '../c4/C4View';
 import { OverviewPending, OverviewView } from '../overview/OverviewView';
@@ -116,36 +116,6 @@ const NO_QUESTIONS: AskedQuestion[] = [];
 
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
-const REFIT_MS = 120;
-const C4_FIT = { padding: 0.08 };
-
-/** Fits the C4 map to its pane once the pane stops changing size; a splitter drag fits once, after it ends. */
-function FitsOnResize({ dragging, children }: { dragging: RefObject<boolean>; children: ReactNode }) {
-  const { fitView } = useReactFlow();
-  const [element, setElement] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!element) return;
-    let size = `${element.clientWidth}x${element.clientHeight}`;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => (dragging.current ? settle() : void fitView(C4_FIT)), REFIT_MS);
-    };
-    const observer = new ResizeObserver(([entry]) => {
-      const next = `${Math.round(entry!.contentRect.width)}x${Math.round(entry!.contentRect.height)}`;
-      if (next === size) return;
-      size = next;
-      settle();
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      clearTimeout(timer);
-    };
-  }, [element, fitView, dragging]);
-  return <div ref={setElement} className="scheme-map">{children}</div>;
-}
-
 export function SchemePane({
   card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, backgroundAi, onOpenSettings, reviewAsk,
   onDragStart, onDragEnd, onEscape, onResume,
@@ -181,9 +151,27 @@ export function SchemePane({
     else hub.focus(card.id);
   };
 
+  // The map tab whose view holds a selection: Esc goes on to the view, which clears it, before it leaves the pane.
+  const held = useRef<SchemeTab | null>(null);
+  const holds = useMemo(() => {
+    const hold = (map: SchemeTab) => (on: boolean) => {
+      if (on) held.current = map;
+      else if (held.current === map) held.current = null;
+    };
+    return { overview: hold('overview'), c4: hold('c4') };
+  }, []);
+
   // The first Esc anywhere in the pane hands the keyboard back to the terminal; fields inside stop their own Esc first.
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (held.current === shown) {
+      const pane = event.currentTarget;
+      // React Flow blurs a focused node on Esc: keep the keyboard in the pane for the Esc that leaves it.
+      window.requestAnimationFrame(() => {
+        if (!pane.contains(document.activeElement)) pane.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      });
+      return;
+    }
     event.stopPropagation();
     event.preventDefault();
     toWork();
@@ -260,24 +248,19 @@ export function SchemePane({
             onResume={onResume}
           />
         )}
-        {shown === 'overview' && snapshot?.overview && (
-          <ReactFlowProvider>
+        {map && snapshot && (
+          <ReactFlowProvider key={shown}>
             <div className="scheme-map">
-              {snapshot.overview.groups.length > 0 ? (
-                <OverviewView snapshot={snapshot} overview={snapshot.overview} onRebuild={rebuildOverview} />
+              {shown === 'c4' ? (
+                <PlanOverlayContext.Provider value={overlay}>
+                  <C4View snapshot={snapshot} model={snapshot.c4} dragging={dragging} onSelectionChange={holds.c4} />
+                </PlanOverlayContext.Provider>
+              ) : snapshot.overview && snapshot.overview.groups.length > 0 ? (
+                <OverviewView snapshot={snapshot} overview={snapshot.overview} onRebuild={rebuildOverview} onSelectionChange={holds.overview} />
               ) : (
                 <OverviewPending overview={snapshot.overview} backgroundAi={backgroundAi} onRebuild={rebuildOverview} onOpenSettings={onOpenSettings} />
               )}
             </div>
-          </ReactFlowProvider>
-        )}
-        {shown === 'c4' && snapshot && (
-          <ReactFlowProvider>
-            <FitsOnResize dragging={dragging}>
-              <PlanOverlayContext.Provider value={overlay}>
-                <C4View snapshot={snapshot} model={snapshot.c4} />
-              </PlanOverlayContext.Provider>
-            </FitsOnResize>
           </ReactFlowProvider>
         )}
         {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} questions={asked} onQuestions={onAsked} />}

@@ -24,8 +24,9 @@ export function planViewOf(plan: CardPlanView, snapshot: MapSnapshot): PlanView 
   };
 }
 
-/** What the C4 map marks for the card's plan: nothing without one or once it is superseded, and the rest dimmed while it waits for the owner. */
+/** What the C4 map marks for the card's plan: nothing without one or once it is superseded; while it waits for the owner the rest dims, if it marks anything. */
 export function overlayFor(plan: CardPlanView | null, snapshot: MapSnapshot): PlanOverlay {
   if (!plan || plan.status === 'superseded') return NO_PLAN_OVERLAY;
-  return { ...NO_PLAN_OVERLAY, marks: planMarks(planViewOf(plan, snapshot), snapshot), dimOthers: plan.status === 'pending' };
+  const marks = planMarks(planViewOf(plan, snapshot), snapshot);
+  return { ...NO_PLAN_OVERLAY, marks, dimOthers: plan.status === 'pending' && marks.components.size > 0 };
 }

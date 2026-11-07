@@ -110,7 +110,13 @@ const nodeTypes = { ovlane: LaneNode, ovgroup: GroupNode, ovcomponent: Component
 const QUIET_EDGES = 18;
 const LABELLED_EDGES = 6;
 
-export function OverviewView({ snapshot, overview, onRebuild }: { snapshot: MapSnapshot; overview: MapOverview; onRebuild: () => void }) {
+export function OverviewView({ snapshot, overview, onRebuild, onSelectionChange }: {
+  snapshot: MapSnapshot;
+  overview: MapOverview;
+  onRebuild: () => void;
+  /** Told whether the map holds a selection, so Esc can clear it before it leaves the map. */
+  onSelectionChange?: (held: boolean) => void;
+}) {
   const ai = snapshot.status.backgroundAi;
   const [groups, setGroups] = useState<Set<string>>(new Set());
   const [components, setComponents] = useState<Set<string>>(new Set());
@@ -218,6 +224,10 @@ export function OverviewView({ snapshot, overview, onRebuild }: { snapshot: MapS
     const noise = overview.groups.filter((group) => group.noise).reduce((sum, group) => sum + group.files, 0);
     return { components: overview.groups.reduce((sum, group) => sum + group.components.length, 0), noise: Math.round((noise / total) * 100) };
   }, [overview]);
+
+  const reportSelection = useRef(onSelectionChange);
+  reportSelection.current = onSelectionChange;
+  useEffect(() => reportSelection.current?.(selection !== null), [selection]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

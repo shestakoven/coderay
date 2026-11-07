@@ -10,9 +10,10 @@ import {
 } from '@xyflow/react';
 import ELK from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { C4Model, MapSnapshot } from '@ide/protocol';
 import type { NodeState } from '../history/history-state';
+import { c4FitOptions, resizeRefit, type ResizeRefit } from './c4-fit';
 import { OWN_COMPONENT_CARDS, c4Graph, c4RootGraph, layoutC4, type C4EdgeData, type C4FlowNode } from './c4-graph';
 import { focusOf, type Selection } from './focus';
 import { c4NodePlans, componentCard, locateComponent, type NodePlan } from '../plan/c4-marks';
@@ -97,11 +98,21 @@ const nodeTypes = { person: C4Card, container: C4Card, c4group: C4Card, external
 
 const expandable = (node: C4FlowNode) => node.type === 'c4group' || node.type === 'container';
 
-export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Model }) {
+const REFIT_MS = 120;
+
+export function C4View({ snapshot, model, dragging, onSelectionChange }: {
+  snapshot: MapSnapshot;
+  model: C4Model;
+  /** True while a splitter drag resizes the map: its refit waits for the end. */
+  dragging?: RefObject<boolean>;
+  /** Told whether the map holds a selection, so Esc can clear it before it leaves the map. */
+  onSelectionChange?: (held: boolean) => void;
+}) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [layout, setLayout] = useState<C4Layout>(() => loadC4Layout(window.localStorage));
   const changeLayout = (next: C4Layout) => {
     needFit.current = true;
+    refit.current?.rearm();
     moved.current.clear();
     setMovedCount(0);
     setLayout(next);
@@ -115,12 +126,15 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
   const moved = useRef(new Map<string, { x: number; y: number }>());
   const [movedCount, setMovedCount] = useState(0);
   const [resetKey, setResetKey] = useState(0);
-  const { fitBounds, fitView, setCenter, getZoom } = useReactFlow();
+  const { fitView, setCenter, getZoom } = useReactFlow();
+  const box = useRef<HTMLDivElement>(null);
+  const refit = useRef<ResizeRefit | null>(null);
   // Fit every new layout until the user moves, drags or opens something.
   const needFit = useRef(true);
   const graph = useMemo(() => (root ? c4RootGraph(snapshot, model, root, expanded) : c4Graph(snapshot, model, expanded)), [snapshot, model, expanded, root]);
   const openRoot = (id: string | null) => {
     needFit.current = true;
+    refit.current?.rearm();
     moved.current.clear();
     setMovedCount(0);
     setMenu(null);
@@ -162,10 +176,8 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
         setEdges(layout.edges);
         const top = layout.nodes.filter((n) => !n.parentId).map((n) => (moved.current.has(n.id) ? { ...n, position: moved.current.get(n.id)! } : n));
         if (needFit.current) {
-          const xs = top.flatMap((n) => [n.position.x, n.position.x + (n.width ?? 0)]);
-          const ys = top.flatMap((n) => [n.position.y, n.position.y + (n.height ?? 0)]);
-          const bounds = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
-          setTimeout(() => void fitBounds(bounds, { padding: 0.08 }), 30);
+          const options = c4FitOptions(layout.nodes.map((n) => n.id), c4NodePlans(layout.nodes, model, overlay.marks));
+          setTimeout(() => void fitView(options), 30);
         } else if (expanded) {
           const node = top.find((n) => n.id === expanded);
           if (node) {
@@ -184,10 +196,28 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
     return () => {
       cancelled = true;
     };
-  }, [signature, tallerKey, layout, resetKey, setNodes, setEdges, fitBounds, setCenter, getZoom]);
+  }, [signature, tallerKey, layout, resetKey, setNodes, setEdges, fitView, setCenter, getZoom]);
 
   const focus = useMemo(() => focusOf(selection, nodes, edges), [selection, nodes, edges]);
   const nodePlans = useMemo(() => c4NodePlans(nodes, model, overlay.marks), [nodes, model, overlay.marks]);
+  const fitMap = useRef(fitView);
+  fitMap.current = () => fitView(c4FitOptions(nodes.map((n) => n.id), nodePlans));
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const instance = resizeRefit({ width: element.clientWidth, height: element.clientHeight, fit: () => void fitMap.current(), holding: () => dragging?.current ?? false, settleMs: REFIT_MS });
+    refit.current = instance;
+    const observer = new ResizeObserver(([entry]) => instance.resized(Math.round(entry!.contentRect.width), Math.round(entry!.contentRect.height)));
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      instance.dispose();
+      refit.current = null;
+    };
+  }, [dragging]);
+  const reportSelection = useRef(onSelectionChange);
+  reportSelection.current = onSelectionChange;
+  useEffect(() => reportSelection.current?.(selection !== null), [selection]);
   const nodeIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
   const promptTargetId = overlay.prompt ? promptTarget(overlay.prompt)?.componentId ?? null : null;
   const promptNode = promptTargetId ? locateComponent(promptTargetId, model, { expanded: root ? null : expanded, root, nodeIds }).node : null;
@@ -243,12 +273,14 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
     const container = model.containers.find((candidate) => candidate.id === target.container);
     if (!container) return;
     needFit.current = false;
+    refit.current?.moved();
     setExpanded(container.id);
     setSelection({ type: 'node', id: componentCard(container, componentId) });
   }, [overlay.focus?.nonce]);
 
   const toggle = (id: string) => {
     needFit.current = false;
+    refit.current?.moved();
     setExpanded((current) => (current === id ? null : id));
   };
 
@@ -256,7 +288,7 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
     <NodePlansContext.Provider value={nodePlans}>
     <NodeChangesContext.Provider value={nodeChangeMarks}>
     <PendingCountsContext.Provider value={pendingCounts}>
-    <div className="map c4">
+    <div className="map c4" ref={box}>
       <ReactFlow
         nodes={shownNodes}
         edges={shownEdges}
@@ -283,6 +315,7 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
         }}
         onNodeDragStop={(_event, node) => {
           needFit.current = false;
+          refit.current?.moved();
           if (node.parentId) return;
           moved.current.set(node.id, node.position);
           setMovedCount(moved.current.size);
@@ -293,7 +326,9 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
           setMenu(null);
         }}
         onMoveStart={(event) => {
-          if (event) needFit.current = false;
+          if (!event) return;
+          needFit.current = false;
+          refit.current?.moved();
         }}
         zoomOnDoubleClick={false}
         panOnScroll
@@ -307,7 +342,12 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
         proOptions={{ hideAttribution: true }}
       >
         <MapBackground />
-        <MapControls onFit={() => void fitView({ padding: 0.08 })} />
+        <MapControls
+          onFit={() => {
+            refit.current?.rearm();
+            void fitMap.current();
+          }}
+        />
         <PromptPopover nodeId={promptNode} />
       </ReactFlow>
       <LayoutMenu settings={{ ...DEFAULT_LAYOUT, ...layout }} fields={C4_LAYOUT_FIELDS} onChange={(next) => changeLayout({ direction: next.direction, density: next.density, edgeStyle: next.edgeStyle })} />
@@ -327,6 +367,7 @@ export function C4View({ snapshot, model }: { snapshot: MapSnapshot; model: C4Mo
               moved.current.clear();
               setMovedCount(0);
               needFit.current = true;
+              refit.current?.rearm();
               setResetKey((k) => k + 1);
             }}
           >
