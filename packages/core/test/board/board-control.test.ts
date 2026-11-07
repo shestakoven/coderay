@@ -114,6 +114,7 @@ async function settle(): Promise<void> {
 async function startCard(h: Harness, engine: CardEngine = 'claude'): Promise<string> {
   const id = await h.sessions.start(h.columnId, { engine, accountId: null, model: null }, 100, 30);
   h.sessions.connected(id);
+  await vi.advanceTimersByTimeAsync(2_000);
   return id;
 }
 

@@ -1129,6 +1129,11 @@ describe('BoardSessions', () => {
   });
 
   describe('typeMessage', () => {
+    const startedCard = async (h: Harness, engine: CardEngine = 'claude'): Promise<string> => {
+      const id = await startCard(h, engine);
+      await vi.advanceTimersByTimeAsync(2_000);
+      return id;
+    };
     const PASTE = (text: string): string => `\x1b[200~${text}\x1b[201~`;
     const written = (pty: FakePty): string => pty.writes.join('');
     const thrown = (run: () => void): unknown => {
@@ -1142,9 +1147,9 @@ describe('BoardSessions', () => {
 
     it('pastes then submits', async () => {
       const h = setup();
-      const codex = await startCard(h, 'codex');
-      const claude = await startCard(h, 'claude');
-      const byHand = await startCard(h, 'codex');
+      const codex = await startedCard(h, 'codex');
+      const claude = await startedCard(h, 'claude');
+      const byHand = await startedCard(h, 'codex');
       const [codexPty, claudePty] = h.ptys;
       const prompts: [string, boolean | undefined][] = [];
       h.sessions.onSignal((cardId, event) => {
@@ -1163,13 +1168,14 @@ describe('BoardSessions', () => {
       expect(written(claudePty!)).toBe(`${PASTE(text)}\r`);
 
       expect(prompts).toEqual([[codex, true]]);
+      await type(h, byHand, 'go');
       await type(h, byHand, '\r');
       expect(prompts).toEqual([[codex, true], [byHand, false]]);
     });
 
-    it('strips controls and refuses over the limit', async () => {
+    it('strips controls and refuses over the limit with the one too-long copy (M3)', async () => {
       const h = setup();
-      const id = await startCard(h, 'claude');
+      const id = await startedCard(h, 'claude');
       const pty = h.ptys[0]!;
 
       h.sessions.typeMessage(id, 'a\x1b[201~b\x07c\r\nd\te\x00\x7f\x85\x9b');
@@ -1182,13 +1188,13 @@ describe('BoardSessions', () => {
       await vi.advanceTimersByTimeAsync(100);
 
       expect(error).toBeInstanceOf(BoardError);
-      expect((error as Error).message).toBe('Too long to type: 8001 of 8000 characters.');
+      expect((error as Error).message).toBe('Your notes are too long to type: 8001 of 8000 characters.');
       expect(written(pty)).toBe(`${cleaned}${PASTE('a'.repeat(MAX_TYPED))}\r`);
     });
 
     it('refuses a card that is not running', async () => {
       const h = setup();
-      const stopped = await startCard(h, 'claude');
+      const stopped = await startedCard(h, 'claude');
       const pty = h.ptys[0]!;
       h.sessions.exited(stopped, 0);
       const stored = h.store.addCard(h.columnId, {
@@ -1209,7 +1215,7 @@ describe('BoardSessions', () => {
 
     it('two answers sent together are pasted one after the other', async () => {
       const h = setup();
-      const id = await startCard(h, 'claude');
+      const id = await startedCard(h, 'claude');
       const pty = h.ptys[0]!;
 
       h.sessions.typeMessage(id, 'first');
@@ -1225,7 +1231,7 @@ describe('BoardSessions', () => {
 
     it('each typed message is matched by one hook prompt, whichever comes first', async () => {
       const h = setup();
-      const id = await startCard(h, 'claude');
+      const id = await startedCard(h, 'claude');
       const typed: (boolean | undefined)[] = [];
       h.sessions.onSignal((_cardId, event) => {
         if (event.signal === 'prompt') typed.push(event.typed);
@@ -1247,7 +1253,7 @@ describe('BoardSessions', () => {
 
     it('refuses a shell card', async () => {
       const h = setup();
-      const id = await startCard(h, 'shell');
+      const id = await startedCard(h, 'shell');
       const pty = h.ptys[0]!;
       const before = pty.writes.length;
 
@@ -1259,7 +1265,7 @@ describe('BoardSessions', () => {
 
     it('a claude hook prompt matching the typed text within 10 s is typed', async () => {
       const h = setup();
-      const id = await startCard(h, 'claude');
+      const id = await startedCard(h, 'claude');
       const typed: (boolean | undefined)[] = [];
       h.sessions.onSignal((_cardId, event) => {
         if (event.signal === 'prompt') typed.push(event.typed);
@@ -1520,5 +1526,52 @@ describe('BoardSessions QA findings', () => {
     h.store.updateCard(shell, { title: 'Release 2', titleSource: 'owner' });
     await type(h, shell, 'ls\r');
     expect(cardOf(h, shell)).toMatchObject({ title: 'Release 2', titleSource: 'owner' });
+  });
+});
+
+describe('BoardSessions final review fixes', () => {
+  it('I1 a button answer is refused, nothing typed, until the startup check has run, after a launch and after a Resume', async () => {
+    const h = setup();
+    const id = await startCard(h);
+    const STARTING = 'The session is starting. Try again in a moment.';
+    const attempt = (pty: FakePty): string | null => {
+      const before = pty.writes.length;
+      try {
+        h.sessions.typeMessage(id, 'Plan approved. Go ahead.');
+      } catch (error) {
+        return error instanceof BoardError && pty.writes.length === before ? error.message : 'typed or other error';
+      }
+      return null;
+    };
+
+    expect(attempt(h.ptys[0]!)).toBe(STARTING);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(attempt(h.ptys[0]!)).toBe(STARTING);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempt(h.ptys[0]!)).toBeNull();
+    expect(h.ptys[0]!.writes.join('')).toContain('Plan approved. Go ahead.');
+
+    h.ptys[0]!.exit(0);
+    h.sessions.exited(id, 0);
+    await h.sessions.resume(id, 90, 20);
+    expect(attempt(h.ptys[1]!)).toBe(STARTING);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(attempt(h.ptys[1]!)).toBeNull();
+  });
+
+  it('M5 codex and opencode: an Enter answers a plan only when the input is a real prompt', async () => {
+    const h = setup();
+    const prompts: [string, boolean | undefined][] = [];
+    h.sessions.onSignal((cardId, event) => {
+      if (event.signal === 'prompt') prompts.push([cardId, event.typed]);
+    });
+    for (const engine of ['codex', 'opencode'] as const) {
+      const id = await startCard(h, engine);
+      await type(h, id, '\r');
+      expect([engine, prompts.filter(([cardId]) => cardId === id)]).toEqual([engine, []]);
+      await type(h, id, 'go on');
+      await type(h, id, '\r');
+      expect([engine, prompts.filter(([cardId]) => cardId === id)]).toEqual([engine, [[id, false]]]);
+    }
   });
 });

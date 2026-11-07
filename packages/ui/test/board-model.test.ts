@@ -77,7 +77,6 @@ describe('statusChip', () => {
       ['stopped beats a pending review', cardWith('stopped', { review: reviewView('pending') }), { text: 'Stopped', tone: 'stopped' }],
       ['a pending plan with edits', cardWith('needs-you', { plan: planView('pending', ['src/a.ts']) }), { text: 'Edited before your answer', tone: 'warn' }],
       ['a pending plan names its guard', cardWith('needs-you', { plan: planView('pending') }), { text: 'Plan ready · stops by instruction', tone: 'needs-you' }],
-      ['a pending plan outranks a pending review', cardWith('needs-you', { plan: planView('pending'), review: reviewView('pending') }), { text: 'Plan ready · stops by instruction', tone: 'needs-you' }],
       ['a pending review', cardWith('needs-you', { review: reviewView('pending') }), { text: 'Review ready', tone: 'needs-you' }],
       ['needs you otherwise, even after an approval', cardWith('needs-you', { plan: planView('approved') }), { text: 'Needs you', tone: 'needs-you' }],
       ['working, even after an approval', cardWith('working', { plan: planView('approved') }), { text: 'Working', tone: 'working' }],
@@ -134,3 +133,9 @@ describe('withoutColumn', () => {
   });
 });
 
+describe('statusChip with a plan and a review both pending', () => {
+  it('M2 names the newer of the two, as the session header does', () => {
+    const both = (proposedAt: number) => cardWith('needs-you', { plan: planView('pending', [], proposedAt), review: reviewView('pending') });
+    expect([statusChip(both(1)).text, statusChip(both(2)).text, statusChip(both(3)).text]).toEqual(['Review ready', 'Plan ready · stops by instruction', 'Plan ready · stops by instruction']);
+  });
+});

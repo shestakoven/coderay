@@ -204,3 +204,27 @@ if (sub === 'export') process.stdout.write(${JSON.stringify(EXPORT)});
     expect([existsSync(join(to, 'projects')), existsSync(join(to, 'sessions')), fake.records()]).toEqual([false, false, []]);
   });
 });
+
+describe('carryOpencode newer copy', () => {
+  it('M9 refuses to import over a target that holds a newer copy', async () => {
+    const owner = tempDir('ide-carry-owner-');
+    vi.stubEnv('XDG_DATA_HOME', owner);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const toDir = tempDir('ide-carry-account-');
+    const to = accountHome('opencode', toDir);
+    const cwd = tempDir('ide-carry-cwd-');
+    const dir = tempDir('ide-carry-opencode-');
+    const script = join(dir, 'opencode.mjs');
+    const record = join(dir, 'record.txt');
+    const source = '{"info":{"id":"ses_1"},"messages":[]}';
+    const newer = '{"info":{"id":"ses_1"},"messages":[{"id":"m1"}]}';
+    writeFileSync(script, `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.FAKE_RECORD, process.argv[2] + '\\n'); if (process.argv[2] === 'export') process.stdout.write(process.env.XDG_DATA_HOME === ${JSON.stringify(join(toDir, 'data'))} ? ${JSON.stringify(newer)} : ${JSON.stringify(source)});`);
+
+    const refused = await failureOf(carryOpencode({ command: process.execPath, args: [script], env: { FAKE_RECORD: record } }, SYSTEM_HOME, to, cwd, SESSION));
+
+    expect([refused instanceof CarryError ? refused.message : refused, readFileSync(record, 'utf8').split('\n').filter(Boolean).includes('import')]).toEqual([NEWER, false]);
+  });
+});
+
