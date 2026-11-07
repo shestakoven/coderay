@@ -113,7 +113,7 @@ function columnOf(paths: string[], drawn: Link[], partWidth: number): LaidOut {
   const laneX: number[] = [];
   for (const [lane] of lanes.entries()) {
     const inner = lane === 0 ? dropsEnd + LANE_OFFSET - LANE_GAP : laneX[lane - 1]!;
-    const widest = Math.max(0, ...skipping.filter((link) => laneOf.get(link) === lane - 1 && size.has(link)).map((link) => LABEL_OFFSET + size.get(link)!.width + LABEL_OFFSET));
+    const widest = Math.max(0, ...skipping.filter((link) => laneOf.get(link) === lane - 1 && size.has(link)).map((link) => LABEL_OFFSET + size.get(link)!.width + LINE_CLEAR));
     laneX.push(inner + Math.max(LANE_GAP, widest));
   }
   const lastLane = lanes.length - 1;
@@ -193,6 +193,9 @@ async function elkOnce(paths: string[], drawn: Link[], { direction, wrap }: Shap
 const LABEL_CLEAR = 2;
 const LABEL_GAP = 3;
 const LINE_CLEAR = 8;
+// No label comes this close to an arrow's tip, and one that would sit at the arrow sits an arrowhead's length back from it.
+const TIP_CLEAR = 4;
+const ARROWHEAD = 8;
 
 type Point = { x: number; y: number };
 type Segment = readonly [Point, Point];
@@ -235,6 +238,7 @@ function placeLabels(laid: LaidOut, prefer: 'end' | 'middle', lineClear: number)
   const parts = laid.parts.map((part): LabelBox => ({ x: part.x, y: part.y, width: laid.partWidth, height: PART_SIZE.height }));
   const lines: Segment[][] = laid.links.map((link) => link.points.slice(1).map((end, index): Segment => [link.points[index]!, end]));
   const labelOf = (index: number) => (laid.links[index] as Link).label;
+  const tips = laid.links.map((link) => link.points[link.points.length - 1]!);
   const boxes: LabelBox[] = [];
   const placed = new Map<number, LabelBox>();
   const order = laid.links.map((_, index) => index).filter((index) => labelOf(index));
@@ -242,7 +246,11 @@ function placeLabels(laid: LaidOut, prefer: 'end' | 'middle', lineClear: number)
   for (const index of order) {
     const { width, height } = labelSize(labelOf(index)!);
     const points = laid.links[index]!.points;
-    const end = points[points.length - 1]!;
+    const tip = points[points.length - 1]!;
+    const before = points[points.length - 2]!;
+    const run = Math.hypot(tip.x - before.x, tip.y - before.y) || 1;
+    const back = Math.min(ARROWHEAD, run) / run;
+    const end = { x: tip.x + (before.x - tip.x) * back, y: tip.y + (before.y - tip.y) * back };
     const near = (box: LabelBox) => Math.hypot(box.x + width / 2 - end.x, box.y + height / 2 - end.y);
     const ranked = [...lines[index]!].sort(([a, b], [c, d]) => Math.hypot(d.x - c.x, d.y - c.y) - Math.hypot(b.x - a.x, b.y - a.y));
     const spots = ranked.flatMap((segment) => {
@@ -256,6 +264,7 @@ function placeLabels(laid: LaidOut, prefer: 'end' | 'middle', lineClear: number)
       box.x >= 0 && box.y >= 0 && box.x + width <= laid.width && box.y + height <= laid.height
       && !parts.some((part) => boxesMeet(box, part, LABEL_CLEAR))
       && !boxes.some((other) => boxesMeet(box, other, LABEL_CLEAR))
+      && !tips.some((point) => Math.hypot(Math.max(box.x - point.x, 0, point.x - box.x - width), Math.max(box.y - point.y, 0, point.y - box.y - height)) < TIP_CLEAR)
       && !lines.some((segments, other) => other !== index && segments.some((segment) => segmentMeets(segment, box, lineClear)));
     const found = spots.find(fits);
     if (found === undefined) return null;
@@ -274,14 +283,11 @@ async function layoutOnce(paths: string[], drawn: Link[], shape: Shape, partWidt
   if (!drawn.some((link) => link.label)) return plain;
   const widest = Math.max(...drawn.map((link) => (link.label ? labelSize(link.label).width : 0)));
   const between = widest + 2 * (LABEL_CLEAR + 1);
-  const apart = between <= GAP ? null : await elkOnce(paths, drawn, shape, partWidth, between);
-  for (const lineClear of [LINE_CLEAR, LABEL_CLEAR]) {
-    for (const laid of apart === null ? [plain] : [plain, apart]) {
-      const placed = placeLabels(laid, 'end', lineClear) ?? placeLabels(laid, 'middle', lineClear);
-      if (placed !== null) return placed;
-    }
-  }
-  return null;
+  const place = (laid: LaidOut, lineClear: number) => placeLabels(laid, 'end', lineClear) ?? placeLabels(laid, 'middle', lineClear);
+  const tight = place(plain, LINE_CLEAR);
+  if (tight !== null || between <= GAP) return tight ?? place(plain, LABEL_CLEAR);
+  const apart = await elkOnce(paths, drawn, shape, partWidth, between);
+  return place(apart, LINE_CLEAR) ?? place(plain, LABEL_CLEAR) ?? place(apart, LABEL_CLEAR);
 }
 
 /**
