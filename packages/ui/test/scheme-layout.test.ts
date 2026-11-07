@@ -159,26 +159,48 @@ describe('link labels', () => {
     return nearest;
   };
 
+  const expectLabelsClear = (laid: LaidOut, sent: { from: string; to: string; label?: string }[], where: string) => {
+    const parts = laid.parts.map((entry): Box => ({ x: entry.x, y: entry.y, width: laid.partWidth, height: HEIGHT }));
+    const boxed = laid.links.flatMap((link) => (link.labelBox === null || link.labelBox === undefined ? [] : [{ link, box: link.labelBox as Box }]));
+
+    expect(boxed.map(({ link }) => `${link.from}>${link.to}`).sort(), where).toEqual(sent.filter((link) => link.label !== undefined).map((link) => `${link.from}>${link.to}`).sort());
+    for (const [index, { link, box }] of boxed.entries()) {
+      const name = `${where}: label of ${link.from}>${link.to}`;
+      expect(box.width, name).toBeGreaterThan(0);
+      expect(box.height, name).toBeGreaterThan(0);
+      expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= laid.width && box.y + box.height <= laid.height, `${name} reaches past the canvas`).toBe(true);
+      expect(parts.some((entry) => overlap(box, entry)), `${name} lies over a part`).toBe(false);
+      expect(boxed.slice(index + 1).some((other) => overlap(box, other.box)), `${name} lies over another label`).toBe(false);
+      expect(gapToRoute(box, link.points), `${name} is away from its link`).toBeLessThanOrEqual(24);
+    }
+  };
+
   it('layout reserves space for link labels', async () => {
     expect(LONG).toHaveLength(60);
 
-    for (const room of [undefined, 600, 420]) {
-      const laid = await layoutScheme([ENTRY, ROUTE, GATE, SCOPE, BUDGET], links, room);
-      const where = `room ${room ?? 'natural'}`;
-      const parts = laid.parts.map((entry): Box => ({ x: entry.x, y: entry.y, width: laid.partWidth, height: HEIGHT }));
-      const boxed = laid.links.flatMap((link) => (link.labelBox === null || link.labelBox === undefined ? [] : [{ link, box: link.labelBox as Box }]));
+    for (const room of [undefined, 600, 420]) expectLabelsClear(await layoutScheme([ENTRY, ROUTE, GATE, SCOPE, BUDGET], links, room), links, `room ${room ?? 'natural'}`);
+  });
 
-      expect(boxed.map(({ link }) => `${link.from}>${link.to}`).sort(), where).toEqual(links.filter((link) => 'label' in link).map((link) => `${link.from}>${link.to}`).sort());
-      for (const [index, { link, box }] of boxed.entries()) {
-        const name = `${where}: label of ${link.from}>${link.to}`;
-        expect(box.width, name).toBeGreaterThan(0);
-        expect(box.height, name).toBeGreaterThan(0);
-        expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= laid.width && box.y + box.height <= laid.height, `${name} reaches past the canvas`).toBe(true);
-        expect(parts.some((entry) => overlap(box, entry)), `${name} lies over a part`).toBe(false);
-        expect(boxed.slice(index + 1).some((other) => overlap(box, other.box)), `${name} lies over another label`).toBe(false);
-        expect(gapToRoute(box, link.points), `${name} is away from its link`).toBeLessThanOrEqual(24);
-      }
+  it('a labelled plan still lays out in two columns when they fit the room', async () => {
+    // The A2 plan: six parts, a chain of three and the last one fanning out, a short label on every link, in the 531 px of the default pane.
+    const a2 = [
+      { from: ENTRY, to: ROUTE, label: 'asks the budget' },
+      { from: ROUTE, to: GATE, label: 'hands it on' },
+      { from: GATE, to: SCOPE, label: 'reports files' },
+      { from: GATE, to: BUDGET, label: 'reads the limit' },
+      { from: GATE, to: ALONE, label: 'checks policy' },
+    ];
+
+    const laid = await layoutScheme(PATHS, a2, 531);
+
+    expect(new Set(laid.parts.map((entry) => entry.x)).size).toBe(2);
+    expect(laid.width).toBeLessThanOrEqual(531);
+    expect(laid.partWidth).toBeGreaterThanOrEqual(200);
+    for (const [index, one] of laid.parts.entries()) {
+      expect(one.x + laid.partWidth, `${one.path} reaches past the canvas`).toBeLessThanOrEqual(laid.width);
+      for (const other of laid.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= laid.partWidth || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
     }
+    expectLabelsClear(laid, a2, 'room 531');
   });
 });
 
