@@ -76,8 +76,8 @@ const SCOPE = `${GATE}/scope.ts`;
 const POLICY = `${GATE}/policy.ts`;
 const CLOSEST = 'packages/core/src/policy/policy.ts';
 
-const part = (path: string, kind: PlanPartView['kind'], role = '', extra: Partial<PlanPartView> = {}): PlanPartView => ({ path, role, kind, closest: null, alreadyExists: false, ...extra });
-const link = (from: string, to: string, source: PlanLinkView['source'] = 'code'): PlanLinkView => ({ from, to, source });
+const part = (path: string, kind: PlanPartView['kind'], role = '', extra: Partial<PlanPartView> = {}): PlanPartView => ({ path, role, kind, closest: null, alreadyExists: false, why: null, ...extra });
+const link = (from: string, to: string, source: PlanLinkView['source'] = 'code', label: string | null = null): PlanLinkView => ({ from, to, source, label });
 
 const PARTS: PlanPartView[] = [
   part(ENTRY, 'read'),
@@ -376,6 +376,57 @@ describe('plan scheme', () => {
     // The part shows the closest real path in full, and the tooltip has the whole line for when the part has to cut it short.
     expect(textOf(view.partButton(POLICY)!)).toContain(`not in code → ${CLOSEST}`);
     expect(view.partButton(POLICY)!.props.title).toBe(`not in code → ${CLOSEST}`);
+  });
+
+  it('a labelled link shows its label at the arrow', async () => {
+    // Contract: a link's label goes to the layout on the link it is given (`label`), and the layout's `labelBox` is where the label is drawn, inside the
+    // link's <g class="slink">: a <g class="slabel"> holding a <rect> with the box's x, y, width and height (the pill) and the label as its text.
+    const box = { x: 240, y: 20, width: 44, height: 18 };
+    layout.layoutScheme.mockImplementation((paths: string[], links: { from: string; to: string; label?: string | null }[]) => {
+      const laid = grid(paths, links);
+      return Promise.resolve({ ...laid, links: laid.links.map((entry, index) => ({ ...entry, labelBox: links[index]!.label ? { ...box, x: box.x + index * 280 } : null })) });
+    });
+    const view = await open(planOf({ links: [link(ENTRY, ROUTE, 'code', 'asks the budget'), link(ROUTE, HOOK_GATE), link(HOOK_GATE, SCOPE, 'agent', 'reports touched files')] }));
+
+    const asked = layout.layoutScheme.mock.calls.at(-1)![1] as { from: string; to: string; label?: string | null }[];
+    const labelAsked = (from: string, to: string) => asked.find((entry) => entry.from === from && entry.to === to)?.label ?? null;
+    expect([labelAsked(ENTRY, ROUTE), labelAsked(ROUTE, HOOK_GATE), labelAsked(HOOK_GATE, SCOPE)]).toEqual(['asks the budget', null, 'reports touched files']);
+
+    const slinks = view.screen.all((host) => host.tag === 'g' && classesOf(host).includes('slink'));
+    const labels = slinks.map((host) => descendants(host).filter((inner) => inner.tag === 'g' && classesOf(inner).includes('slabel')));
+    expect(labels.map((found) => found.map((entry) => textOf(entry).trim()))).toEqual([['asks the budget'], [], ['reports touched files']]);
+    const pill = (entry: Host) => descendants(entry).find((inner) => inner.tag === 'rect')?.props;
+    expect(pill(labels[0]![0]!)).toMatchObject({ x: 240, y: 20, width: 44, height: 18 });
+    expect(pill(labels[2]![0]!)).toMatchObject({ x: 800, y: 20, width: 44, height: 18 });
+  });
+
+  it('selecting a part shows its role and why', async () => {
+    // Contract: the detail is the nearest element around the why (<p class="pf-detail-why">) that also holds the note field and the Add note button.
+    const why = 'The gate has to know the budget before it lets an edit through.';
+    const view = await open(planOf({ parts: PARTS.map((entry) => (entry.path === HOOK_GATE ? { ...entry, why } : entry)) }));
+    const whys = () => view.screen.all((host) => classesOf(host).includes('pf-detail-why'));
+    const detailAround = (anchor: Host | undefined, what: string): Host => {
+      for (let node = anchor?.parent ?? null; node; node = node.parent) if (descendants(node).includes(view.button('Add note')!)) return node;
+      throw new Error(`no detail with Add note around ${what}`);
+    };
+    expect([whys(), view.button('Add note')]).toEqual([[], undefined]);
+
+    view.click(view.partButton(HOOK_GATE), 'the hook-gate part');
+    expect(whys().map((host) => textOf(host).trim())).toEqual([why]);
+    const detail = detailAround(whys()[0], 'the why');
+    expect(textOf(detail)).toContain(HOOK_GATE);
+    expect(textOf(detail)).toContain('asks the budget first');
+    expect(descendants(detail)).toContain(view.noteField());
+    view.type(view.noteField(), 'Ask before the edit, not after.', 'the note field');
+    view.click(view.button('Add note'), 'Add note');
+    expect(view.onDrafts).toHaveBeenLastCalledWith([{ path: HOOK_GATE, text: 'Ask before the edit, not after.' }]);
+
+    // A part without a why shows its path and role, and no why line.
+    view.click(view.partButton(SCOPE), 'the scope part');
+    expect(whys()).toEqual([]);
+    const plain = detailAround(view.noteField(), 'the note field');
+    expect(textOf(plain)).toContain(SCOPE);
+    expect(textOf(plain)).toContain('reports touched files');
   });
 
   it('a stopped card offers resume instead of the bar', async () => {

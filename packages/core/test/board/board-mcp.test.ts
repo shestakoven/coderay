@@ -55,11 +55,14 @@ describe('boardMcpRoute', () => {
     expect(client.getServerVersion()).toMatchObject({ name: 'coderay', version: '1.0.0' });
     expect(RISK_RULE).not.toBe('');
     expect(client.getInstructions()).toBe(RISK_RULE);
-    expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.description]))).toEqual({
-      propose_plan: "Show the owner an exact plan before a risky change: the files you will read, change or create, with a one-line role each, and the links between them. Returns at once; the owner answers in this terminal.",
+    const descriptions = Object.fromEntries(tools.map((tool) => [tool.name, tool.description]));
+    expect(descriptions).toEqual({
+      propose_plan: expect.stringMatching(/^Show the owner an exact plan before a risky change.*Returns at once; the owner answers in this terminal\./s),
       show_review: 'Show the owner a review of what you changed: the files you edited and a one-line summary. Returns at once; the owner answers in this terminal.',
       set_chat_title: "Name this session (the owner's own name wins).",
     });
+    expect(descriptions.propose_plan).toMatch(/\bwhy\b/i);
+    expect(descriptions.propose_plan).toMatch(/\blabel/i);
   });
 
   it('routes a call to the card of its token', async () => {
@@ -111,5 +114,28 @@ describe('boardMcpRoute', () => {
       expect([name, result.isError, text(result)], message).toEqual([name, true, expect.stringContaining(message)]);
     }
     expect([cards[CARD_A].propose, cards[CARD_A].review].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it('propose_plan accepts why and label within limits and refuses longer text', async () => {
+    const { cards, connect } = await setup();
+    const client = await connect('tok-a');
+    const [part] = PLAN.parts;
+    const [link] = PLAN.links;
+    const fits = { ...PLAN, parts: [{ ...part, why: 'w'.repeat(300) }], links: [{ ...link, label: 'l'.repeat(60) }] };
+
+    const accepted = await client.callTool({ name: 'propose_plan', arguments: fits });
+
+    expect([accepted.isError ?? false, text(accepted)]).toEqual([false, PROPOSE_REPLY]);
+    expect(cards[CARD_A].propose.mock.calls).toEqual([[fits]]);
+
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ ...PLAN, parts: [{ ...part, why: 'w'.repeat(301) }] }, 'why: at most 300 characters'],
+      [{ ...PLAN, links: [{ ...link, label: 'l'.repeat(61) }] }, 'label: at most 60 characters'],
+    ];
+    for (const [args, message] of refusals) {
+      const result = await client.callTool({ name: 'propose_plan', arguments: args });
+      expect([result.isError, text(result)], message).toEqual([true, expect.stringContaining(message)]);
+    }
+    expect(cards[CARD_A].propose).toHaveBeenCalledTimes(1);
   });
 });

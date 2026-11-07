@@ -133,6 +133,55 @@ describe('scheme layout', () => {
   });
 });
 
+// Contract for link labels: a link may carry a `label` (at most 60 characters). The layout reserves room for it and hands back `labelBox`
+// ({ x, y, width, height }, in canvas pixels) on that laid-out link, and null (or nothing) on a link without a label. The box lies within the
+// canvas, never over a part or another label, and at its link: touching the route or within 24 px of it. This holds at the natural width, when the
+// scheme wraps into rows and in the single column the narrowest room falls back to.
+describe('link labels', () => {
+  const LONG = 'asks the budget how many files this task may still touch now';
+  const links = [
+    { from: ENTRY, to: ROUTE, label: 'asks the budget' },
+    { from: ROUTE, to: GATE, label: LONG },
+    { from: ROUTE, to: SCOPE },
+    { from: GATE, to: BUDGET, label: 'reads the limit' },
+    { from: SCOPE, to: BUDGET, label: 'reports touched files' },
+  ];
+  type Box = { x: number; y: number; width: number; height: number };
+  const overlap = (one: Box, other: Box) => one.x < other.x + other.width && other.x < one.x + one.width && one.y < other.y + other.height && other.y < one.y + one.height;
+  const gap = (box: Box, point: { x: number; y: number }) => Math.hypot(Math.max(box.x - point.x, 0, point.x - (box.x + box.width)), Math.max(box.y - point.y, 0, point.y - (box.y + box.height)));
+  const gapToRoute = (box: Box, points: { x: number; y: number }[]) => {
+    let nearest = Infinity;
+    for (const [index, end] of points.slice(1).entries()) {
+      const start = points[index]!;
+      const steps = Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.y - start.y)));
+      for (let step = 0; step <= steps; step++) nearest = Math.min(nearest, gap(box, { x: start.x + ((end.x - start.x) * step) / steps, y: start.y + ((end.y - start.y) * step) / steps }));
+    }
+    return nearest;
+  };
+
+  it('layout reserves space for link labels', async () => {
+    expect(LONG).toHaveLength(60);
+
+    for (const room of [undefined, 600, 420]) {
+      const laid = await layoutScheme([ENTRY, ROUTE, GATE, SCOPE, BUDGET], links, room);
+      const where = `room ${room ?? 'natural'}`;
+      const parts = laid.parts.map((entry): Box => ({ x: entry.x, y: entry.y, width: laid.partWidth, height: HEIGHT }));
+      const boxed = laid.links.flatMap((link) => (link.labelBox === null || link.labelBox === undefined ? [] : [{ link, box: link.labelBox as Box }]));
+
+      expect(boxed.map(({ link }) => `${link.from}>${link.to}`).sort(), where).toEqual(links.filter((link) => 'label' in link).map((link) => `${link.from}>${link.to}`).sort());
+      for (const [index, { link, box }] of boxed.entries()) {
+        const name = `${where}: label of ${link.from}>${link.to}`;
+        expect(box.width, name).toBeGreaterThan(0);
+        expect(box.height, name).toBeGreaterThan(0);
+        expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= laid.width && box.y + box.height <= laid.height, `${name} reaches past the canvas`).toBe(true);
+        expect(parts.some((entry) => overlap(box, entry)), `${name} lies over a part`).toBe(false);
+        expect(boxed.slice(index + 1).some((other) => overlap(box, other.box)), `${name} lies over another label`).toBe(false);
+        expect(gapToRoute(box, link.points), `${name} is away from its link`).toBeLessThanOrEqual(24);
+      }
+    }
+  });
+});
+
 // Contract of the review's own layout: parts nothing links to are a grid, row by row in the order they come (the core's), 16 px apart, as wide
 // as the room allows by the same rule as layoutScheme (232 px, down to 200); only the linked parts go through ELK, above the grid, and both
 // share one part width and one canvas width. A review with no links is the grid alone and is there at once, not as a promise.

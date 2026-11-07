@@ -25,7 +25,7 @@ describe('plan-check', () => {
     const { parts } = checkPlan(input(root, { workdir, exists, parts: [{ path: 'packages/core/a.ts', role: 'edit', kind: 'change' }] }));
 
     expect(exists).toHaveBeenCalledWith('packages/core/a.ts');
-    expect(parts).toEqual([{ path: 'packages/core/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false }]);
+    expect(parts).toEqual([{ path: 'packages/core/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false, why: null }]);
   });
 
   it('draws an existing indexed file as given', () => {
@@ -42,9 +42,9 @@ describe('plan-check', () => {
     }));
 
     expect(parts).toEqual([
-      { path: 'src/a.ts', role: 'entry', kind: 'read', closest: null, alreadyExists: false },
-      { path: 'src/b.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false },
-      { path: 'config/app.json', role: 'settings', kind: 'read', closest: null, alreadyExists: false },
+      { path: 'src/a.ts', role: 'entry', kind: 'read', closest: null, alreadyExists: false, why: null },
+      { path: 'src/b.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false, why: null },
+      { path: 'config/app.json', role: 'settings', kind: 'read', closest: null, alreadyExists: false, why: null },
     ]);
   });
 
@@ -61,10 +61,10 @@ describe('plan-check', () => {
     }));
 
     expect(parts).toEqual([
-      { path: 'src/old.ts', role: 'rewrite', kind: 'change', closest: null, alreadyExists: true },
-      { path: 'docs/draft.md', role: 'notes', kind: 'change', closest: null, alreadyExists: true },
-      { path: 'src/fresh.ts', role: 'helper', kind: 'new', closest: null, alreadyExists: false },
-      { path: 'src/policy/policy-check.ts', role: 'checks', kind: 'new', closest: null, alreadyExists: false },
+      { path: 'src/old.ts', role: 'rewrite', kind: 'change', closest: null, alreadyExists: true, why: null },
+      { path: 'docs/draft.md', role: 'notes', kind: 'change', closest: null, alreadyExists: true, why: null },
+      { path: 'src/fresh.ts', role: 'helper', kind: 'new', closest: null, alreadyExists: false, why: null },
+      { path: 'src/policy/policy-check.ts', role: 'checks', kind: 'new', closest: null, alreadyExists: false, why: null },
     ]);
   });
 
@@ -79,8 +79,8 @@ describe('plan-check', () => {
     }));
 
     expect(parts).toEqual([
-      { path: 'packages/core/src/gate/policy.ts', role: 'edit', kind: 'missing', closest: 'packages/core/src/policy/policy.ts', alreadyExists: false },
-      { path: 'config/settngs.json', role: 'read', kind: 'missing', closest: 'config/settings.json', alreadyExists: false },
+      { path: 'packages/core/src/gate/policy.ts', role: 'edit', kind: 'missing', closest: 'packages/core/src/policy/policy.ts', alreadyExists: false, why: null },
+      { path: 'config/settngs.json', role: 'read', kind: 'missing', closest: 'config/settings.json', alreadyExists: false, why: null },
     ]);
   });
 
@@ -90,7 +90,7 @@ describe('plan-check', () => {
       parts: [{ path: 'docs/unrelated/notes.md', role: 'edit', kind: 'change' }],
     }));
 
-    expect(parts).toEqual([{ path: 'docs/unrelated/notes.md', role: 'edit', kind: 'missing', closest: null, alreadyExists: false }]);
+    expect(parts).toEqual([{ path: 'docs/unrelated/notes.md', role: 'edit', kind: 'missing', closest: null, alreadyExists: false, why: null }]);
   });
 
   it('a path outside the project is missing without a closest', () => {
@@ -101,7 +101,7 @@ describe('plan-check', () => {
       parts: [{ path: join(elsewhere, 'src/a.ts'), role: 'edit', kind: 'change' }],
     }));
 
-    expect(parts).toEqual([{ path: join(elsewhere, 'src/a.ts'), role: 'edit', kind: 'missing', closest: null, alreadyExists: false }]);
+    expect(parts).toEqual([{ path: join(elsewhere, 'src/a.ts'), role: 'edit', kind: 'missing', closest: null, alreadyExists: false, why: null }]);
   });
 
   it('a repeated path keeps the first part', () => {
@@ -114,7 +114,7 @@ describe('plan-check', () => {
       ],
     }));
 
-    expect(parts).toEqual([{ path: 'src/a.ts', role: 'first', kind: 'change', closest: null, alreadyExists: false }]);
+    expect(parts).toEqual([{ path: 'src/a.ts', role: 'first', kind: 'change', closest: null, alreadyExists: false, why: null }]);
   });
 
   it('an untracked present file counts as existing without code links', () => {
@@ -129,8 +129,8 @@ describe('plan-check', () => {
       links: [{ from: 'src/a.ts', to: 'notes/todo.md' }],
     }));
 
-    expect(parts[1]).toEqual({ path: 'notes/todo.md', role: 'notes', kind: 'change', closest: null, alreadyExists: false });
-    expect(links).toEqual([{ from: 'src/a.ts', to: 'notes/todo.md', source: 'agent' }]);
+    expect(parts[1]).toEqual({ path: 'notes/todo.md', role: 'notes', kind: 'change', closest: null, alreadyExists: false, why: null });
+    expect(links).toEqual([{ from: 'src/a.ts', to: 'notes/todo.md', source: 'agent', label: null }]);
   });
 
   it('links come from the code, claims are marked, the claims come first and the code links after them in order', () => {
@@ -147,13 +147,36 @@ describe('plan-check', () => {
     }));
 
     expect(links).toEqual([
-      { from: 'src/c.ts', to: 'src/b.ts', source: 'agent' },
-      { from: 'src/a.ts', to: 'src/c.ts', source: 'agent' },
-      { from: 'src/a.ts', to: 'src/b.ts', source: 'code' },
-      { from: 'src/a.ts', to: 'src/d.ts', source: 'code' },
-      { from: 'src/b.ts', to: 'src/c.ts', source: 'code' },
-      { from: 'src/b.ts', to: 'src/d.ts', source: 'code' },
-      { from: 'src/d.ts', to: 'src/a.ts', source: 'code' },
+      { from: 'src/c.ts', to: 'src/b.ts', source: 'agent', label: null },
+      { from: 'src/a.ts', to: 'src/c.ts', source: 'agent', label: null },
+      { from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: null },
+      { from: 'src/a.ts', to: 'src/d.ts', source: 'code', label: null },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'code', label: null },
+      { from: 'src/b.ts', to: 'src/d.ts', source: 'code', label: null },
+      { from: 'src/d.ts', to: 'src/a.ts', source: 'code', label: null },
+    ]);
+  });
+
+  it('checkPlan carries why and label, a code-only link has no label', () => {
+    const { parts, links } = checkPlan(input(tempDir('plan-check-'), {
+      indexed: set('src/a.ts', 'src/b.ts', 'src/c.ts'),
+      edges: [edge('src/a.ts', 'src/b.ts'), edge('src/b.ts', 'src/c.ts')],
+      parts: [
+        { path: 'src/a.ts', role: 'entry', kind: 'read', why: '  Reads the budget before the edit.  ' },
+        { path: 'src/b.ts', role: 'edit', kind: 'change', why: '   ' },
+        { path: 'src/c.ts', role: 'edit', kind: 'change' },
+      ],
+      links: [
+        { from: 'src/a.ts', to: 'src/b.ts', label: 'asks the budget' },
+        { from: 'src/c.ts', to: 'src/a.ts', label: 'hands the result back' },
+      ],
+    }));
+
+    expect(parts.map((part) => [part.path, part.why])).toEqual([['src/a.ts', 'Reads the budget before the edit.'], ['src/b.ts', null], ['src/c.ts', null]]);
+    expect(links).toEqual([
+      { from: 'src/c.ts', to: 'src/a.ts', source: 'agent', label: 'hands the result back' },
+      { from: 'src/a.ts', to: 'src/b.ts', source: 'code', label: 'asks the budget' },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'code', label: null },
     ]);
   });
 
@@ -174,9 +197,9 @@ describe('plan-check', () => {
     }));
 
     expect(links).toEqual([
-      { from: 'src/a.ts', to: 'src/b.ts', source: 'agent' },
-      { from: 'src/c.ts', to: 'src/b.ts', source: 'agent' },
-      { from: 'src/b.ts', to: 'src/c.ts', source: 'agent' },
+      { from: 'src/a.ts', to: 'src/b.ts', source: 'agent', label: null },
+      { from: 'src/c.ts', to: 'src/b.ts', source: 'agent', label: null },
+      { from: 'src/b.ts', to: 'src/c.ts', source: 'agent', label: null },
     ]);
   });
 
@@ -191,7 +214,7 @@ describe('plan-check', () => {
       links: [{ from: 'src/a.ts', to: 'src/m.ts' }],
     }));
 
-    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/m.ts', source: 'agent' }]);
+    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/m.ts', source: 'agent', label: null }]);
   });
 
   it('a ../ path that escapes both the root and the worktree is missing without a closest', () => {
@@ -207,8 +230,8 @@ describe('plan-check', () => {
     }));
 
     expect(parts).toEqual([
-      { path: '../escape/src/a.ts', role: 'edit', kind: 'missing', closest: null, alreadyExists: false },
-      { path: 'src/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false },
+      { path: '../escape/src/a.ts', role: 'edit', kind: 'missing', closest: null, alreadyExists: false, why: null },
+      { path: 'src/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false, why: null },
     ]);
   });
 
@@ -232,11 +255,11 @@ describe('plan-check', () => {
     }));
 
     expect(parts).toEqual([
-      { path: 'src/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false },
-      { path: 'src/b.ts', role: 'edit', kind: 'missing', closest: null, alreadyExists: false },
-      { path: 'src/c.ts', role: 'read', kind: 'read', closest: null, alreadyExists: false },
+      { path: 'src/a.ts', role: 'edit', kind: 'change', closest: null, alreadyExists: false, why: null },
+      { path: 'src/b.ts', role: 'edit', kind: 'missing', closest: null, alreadyExists: false, why: null },
+      { path: 'src/c.ts', role: 'read', kind: 'read', closest: null, alreadyExists: false, why: null },
     ]);
-    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/c.ts', source: 'agent' }]);
+    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/c.ts', source: 'agent', label: null }]);
   });
 
   it('checks 40 missing parts against a 50k index within 500 ms', () => {
@@ -266,7 +289,7 @@ describe('plan-check', () => {
     }));
 
     expect(parts.map((part) => [part.path, part.kind])).toEqual([['src/a.ts', 'change'], ['src/b.ts', 'change'], ['src/c.ts', 'change'], ['src/gone.ts', 'missing']]);
-    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/b.ts', source: 'agent' }]);
+    expect(links).toEqual([{ from: 'src/a.ts', to: 'src/b.ts', source: 'agent', label: null }]);
   });
 });
 
