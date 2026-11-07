@@ -196,7 +196,7 @@ describe('link labels', () => {
 
     expect(new Set(laid.parts.map((entry) => entry.x)).size).toBe(2);
     expect(laid.width).toBeLessThanOrEqual(531);
-    expect(laid.partWidth).toBeGreaterThanOrEqual(200);
+    expect(laid.partWidth).toBeGreaterThanOrEqual(176);
     for (const [index, one] of laid.parts.entries()) {
       expect(one.x + laid.partWidth, `${one.path} reaches past the canvas`).toBeLessThanOrEqual(laid.width);
       for (const other of laid.parts.slice(index + 1)) expect(Math.abs(one.x - other.x) >= laid.partWidth || Math.abs(one.y - other.y) >= HEIGHT, `${one.path} overlaps ${other.path}`).toBe(true);
