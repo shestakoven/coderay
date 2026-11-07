@@ -1373,6 +1373,20 @@ describe('BoardSessions', () => {
       expect([statusOf(h, fresh), statusOf(h, known)]).toEqual(['idle', 'idle']);
     });
 
+    it("a switch to the card's current account leaves the running process alone", async () => {
+      const h = setup();
+      const { id } = await conversation(h);
+      const starts: BoardEvent[] = [];
+      h.sessions.onSignal((cardId, event) => {
+        if (cardId === id && event.signal === 'start') starts.push(event);
+      });
+
+      await h.sessions.switchAccount(id, null, 90, 20);
+
+      expect([h.ptys.length, h.ptys[0]!.kills, starts]).toEqual([1, [], []]);
+      expect(statusOf(h, id)).toBe('idle');
+    });
+
     it('two switches in a row do not deadlock', async () => {
       const h = setup();
       const { id, transcript } = await conversation(h);
