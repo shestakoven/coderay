@@ -179,6 +179,30 @@ describe('the interactive fake claude', () => {
     expect(quiet.screen()).not.toContain('Allow mcp__coderay');
   });
 
+  it('/clear moves to a new session id: SessionStart with source clear, then every hook and transcript line is the new session\'s', async () => {
+    const dir = tempDir('fake-tui-clear-');
+    const events = join(dir, 'events.jsonl');
+    const script = join(dir, 'record-hook.mjs');
+    writeFileSync(script, RECORD_HOOK);
+    const group = { hooks: [{ type: 'command', command: process.execPath, args: [script, events] }] };
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ hooks: { SessionStart: [group], UserPromptSubmit: [group], Stop: [group] } }));
+    const payloads = (): Record<string, unknown>[] => (existsSync(events) ? readFileSync(events, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>) : []);
+    const fake = startFake(['--session-id', 'tui-session', '--settings', settingsPath]);
+    await fake.until('the fake is ready', () => fake.screen().includes('FAKE CLAUDE INTERACTIVE'));
+
+    fake.type('/clear\r');
+    await fake.until('the clear on the screen', () => /cleared: session \S+/.test(fake.screen()));
+    const cleared = /cleared: session (\S+)/.exec(fake.screen())![1]!;
+    fake.type('hi\r');
+    await fake.until('the answer on the screen', () => fake.screen().includes('fake answer to: hi'));
+
+    expect(cleared).not.toBe('tui-session');
+    expect(payloads().map((payload) => [payload.hook_event_name, payload.session_id, payload.source])).toEqual([
+      ['SessionStart', 'tui-session', 'startup'], ['SessionStart', cleared, 'clear'], ['UserPromptSubmit', cleared, undefined], ['Stop', cleared, undefined],
+    ]);
+  });
+
   it('accepts a bracketed paste and echoes it as the typed message', async () => {
     const hooks = recordingHooks();
     const fake = startFake(['--session-id', 'tui-session', '--settings', hooks.settingsPath]);

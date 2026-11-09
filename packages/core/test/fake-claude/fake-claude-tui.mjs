@@ -3,14 +3,18 @@
 //   FAKE_CLAUDE_TUI_SLOW_MS every turn waits this long for Esc before it answers; Esc interrupts it.
 //   FAKE_CLAUDE_TUI_HOOK_SESSION the session id the turn hooks report, as another claude's would.
 //   FAKE_CLAUDE_NO_MCP=1    never connects to coderay, as a claude whose MCP is blocked by a managed setting
+//   FAKE_CLAUDE_TUI_USAGE   N: each answer is written with a model and usage of N tokens times the answers this session has given so far
 // With --mcp-config it connects to the coderay server at start, as claude does. Typed commands:
 //   /plan <json>    calls propose_plan with the JSON      /review <json>  calls show_review with the JSON
 //   /ask            runs Bash behind a permission question: PreToolUse, then "Allow Bash? (y/n)" (Notification hook, permission_prompt)
+//   /clear          moves to a new session id with a new, empty transcript: SessionStart with source "clear" under the new id, no UserPromptSubmit, no Stop;
+//                   every later hook and transcript line is the new session's. It prints "cleared: session <id>" after the hook has run.
 // A tool named mcp__<server>__<tool> asks the same question unless the --settings file allows mcp__<server> (or the tool) in permissions.allow.
 // Only y, n or a bare Enter (= yes) answer a question, every other key is ignored. A yes runs the tool (PostToolUse) and the turn ends with Stop;
 // a no ends the turn at once with "Interrupted" and no Stop, as claude does.
 // The answer is printed after the Stop hook: a test that sees it on screen knows CodeRay has seen the turn end. "/exit" quits.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,12 +26,15 @@ const flag = (name) => {
   const at = argv.indexOf(name);
   return at === -1 ? undefined : argv[at + 1];
 };
-const sessionId = flag('--resume') ?? flag('--session-id') ?? 'fake-session';
+let sessionId = flag('--resume') ?? flag('--session-id') ?? 'fake-session';
 const settings = flag('--settings') ? JSON.parse(readFileSync(flag('--settings'), 'utf8')) : null;
 const mcpConfig = flag('--mcp-config') ? JSON.parse(readFileSync(flag('--mcp-config'), 'utf8')) : null;
 const tool = process.env.FAKE_CLAUDE_TUI_TOOL ? JSON.parse(process.env.FAKE_CLAUDE_TUI_TOOL) : null;
 const slowMs = Number(process.env.FAKE_CLAUDE_TUI_SLOW_MS ?? 0);
-const transcript = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', realpathSync(process.cwd()).replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}.jsonl`);
+const usage = Number(process.env.FAKE_CLAUDE_TUI_USAGE ?? 0);
+const transcriptOf = (id) => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', realpathSync(process.cwd()).replace(/[^A-Za-z0-9]/g, '-'), `${id}.jsonl`);
+let transcript = transcriptOf(sessionId);
+let answers = 0;
 
 const say = (text) => process.stdout.write(`${text.replace(/\r?\n/g, '\r\n')}\r\n`);
 const record = (entry) => {
@@ -185,9 +192,20 @@ async function turn(prompt) {
   const command = await runCommand(prompt);
   if (command?.interrupted) return;
   const { text: answer, isError } = command ?? { text: `fake answer to: ${prompt}`, isError: false };
-  append({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } });
+  answers += 1;
+  const used = usage > 0 ? { model: 'claude-opus-5-5', usage: { input_tokens: usage * answers, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } : {};
+  append({ type: 'assistant', message: { role: 'assistant', ...used, content: [{ type: 'text', text: answer }] } });
   await fire('Stop', { last_assistant_message: answer, stop_hook_active: false });
   say(`${isError ? '✗' : '●'} ${answer}`);
+}
+
+async function clear() {
+  sessionId = randomUUID();
+  transcript = transcriptOf(sessionId);
+  answers = 0;
+  record({ cleared: sessionId });
+  await fire('SessionStart', { source: 'clear' });
+  say(`cleared: session ${sessionId}`);
 }
 
 const PASTE_START = '\x1b[200~';
@@ -210,6 +228,13 @@ function submit() {
   }
   if (prompt === '') return ask();
   busy = true;
+  if (prompt === '/clear') {
+    void clear().finally(() => {
+      busy = false;
+      ask();
+    });
+    return;
+  }
   void turn(prompt).finally(() => {
     busy = false;
     ask();

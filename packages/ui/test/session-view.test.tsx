@@ -327,6 +327,16 @@ describe('SessionView', () => {
     expect([context(114_600, 1_000_000), context(131_400, 200_000)]).toEqual([['114.6k of 1M tokens', '11% context'], ['131.4k of 200k tokens', '66% context']]);
   });
 
+  it('shows the raw tokens in the same header slot when the window is not known: no bar, no percent, the model id in the tooltip', () => {
+    const bare = card('k1', 'working', { engine: 'claude' });
+    const mounted = mountView({ ...bare, control: { ...bare.control, context: { used: 114_600, window: null, model: 'claude-opus-5-6' } } });
+    const shown = mounted.screen.find((host) => String(host.props.className ?? '').split(' ').includes('bctx'));
+
+    expect(shown).toBeDefined();
+    expect([textOf(shown!), shown!.props.title, String(shown!.parent!.props.className).split(' ').includes('bsess-slot-context')]).toEqual(['114.6k tokens', 'claude-opus-5-6 · window unknown', true]);
+    expect(mounted.screen.all((host) => String(host.props.className ?? '').split(' ').includes('bctx-bar'))).toEqual([]);
+  });
+
   it('shows the permission label in the header only when there is one, with no empty slot otherwise', () => {
     const header = (permissionLabel: string) => {
       const mounted = mountView(card('k1', 'working', { engine: 'claude' }), true, { permissionLabel });

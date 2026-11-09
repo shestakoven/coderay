@@ -13,8 +13,8 @@ function put(path: string, lines: unknown[]): string {
 
 describe('claude context', () => {
   let counter = 0;
-  const assistant = (usage: Record<string, number>, isSidechain = false) => ({
-    type: 'assistant', isSidechain, message: { id: `msg_${(counter += 1)}`, role: 'assistant', model: 'claude-sonnet-5-5', usage },
+  const assistant = (usage: Record<string, number>, isSidechain = false, model: string | null = 'claude-sonnet-5-5') => ({
+    type: 'assistant', isSidechain, message: { id: `msg_${(counter += 1)}`, role: 'assistant', ...(model === null ? {} : { model }), usage },
   });
 
   it('from the last assistant usage', async () => {
@@ -30,7 +30,6 @@ describe('claude context', () => {
     appendFileSync(path, '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":9');
     expect(await claudeContext(path, 'claude-sonnet-5-5')).toEqual({ used: 42_020, window: 1_000_000 });
     expect(await claudeContext(path, 'claude-sonnet-4-5')).toEqual({ used: 42_020, window: 200_000 });
-    expect(await claudeContext(path, null)).toEqual({ used: 42_020, window: null });
     expect(await claudeContext(path, 'claude-sonnet-4-6[1m]')).toEqual({ used: 42_020, window: 1_000_000 });
   });
 
@@ -64,9 +63,31 @@ describe('claude context', () => {
   it('is unknown, not a guess, for an alias, an id the docs do not list, or no model', async () => {
     const unknown = [null, 'opus', 'sonnet', 'haiku', 'fable', 'best', 'opusplan', 'default', 'haiku[1m]', 'claude-opus-5-6', 'claude-sonnet-6', 'claude-sonnet-4-5[1m]', 'anthropic.claude-sonnet-4-5-20250929-v1:0', 'gpt-5'];
     expect(unknown.map(claudeWindow)).toEqual(unknown.map(() => null));
-    const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant({ input_tokens: 600, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 110_000 })]);
-    expect(await claudeContext(path, 'claude-opus-5-6')).toEqual({ used: 114_600, window: null });
+    const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant({ input_tokens: 600, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 110_000 }, false, null)]);
+    expect(await claudeContext(path, 'claude-opus-5-6')).toEqual({ used: 114_600, window: null, model: 'claude-opus-5-6' });
     expect(await claudeContext(path, 'claude-opus-5-5')).toEqual({ used: 114_600, window: 1_000_000 });
+    expect(await claudeContext(path, null)).toEqual({ used: 114_600, window: null });
+  });
+
+  // A card on the default model has no model of its own; a transcript names the model that really answered, by its full id.
+  it("takes the window from the model the transcript's last answer names when the card names none or only an alias", async () => {
+    const usage = { input_tokens: 600, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 110_000 };
+    const opus = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant(usage, false, 'claude-opus-5-5')]);
+    const old = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant(usage, false, 'claude-sonnet-4-5-20250929')]);
+    const unknown = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant(usage, false, 'claude-opus-5-6')]);
+
+    expect(await Promise.all([null, 'opus', 'default'].map((card) => claudeContext(opus, card)))).toEqual(Array(3).fill({ used: 114_600, window: 1_000_000 }));
+    expect(await claudeContext(old, null)).toEqual({ used: 114_600, window: 200_000 });
+    expect(await claudeContext(unknown, 'opus')).toEqual({ used: 114_600, window: null, model: 'claude-opus-5-6' });
+  });
+
+  it('knows an id by its family, whatever dated suffix, bracket marker, provider prefix or case it comes in', () => {
+    const forms: [string, number | null][] = [
+      ['claude-opus-5-5-20261101', 1_000_000], ['claude-opus-5-5-20261101[1m]', 1_000_000], ['claude-opus-5-5[1M]', 1_000_000], ['CLAUDE-Opus-5-5', 1_000_000],
+      ['claude:claude-opus-5-5', 1_000_000], ['anthropic/claude-opus-5-5', 1_000_000], ['claude-sonnet-4-5[200k]', 200_000], ['claude-haiku-4-5-20251001[200k]', 200_000],
+      ['claude-3-7-sonnet-20250219', 200_000], ['claude-opus-5-6-20261101', null], ['claude-sonnet-4-5-20250929[1m]', null],
+    ];
+    expect(forms.map(([id]) => [id, claudeWindow(id)])).toEqual(forms);
   });
 
   it("is the last request's count when one answer ran several requests: their iterations are not added up", async () => {

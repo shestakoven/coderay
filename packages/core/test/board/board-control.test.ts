@@ -1419,6 +1419,36 @@ describe('BoardControl reviews', () => {
     expect(typedTexts(h)).toEqual(['Changes accepted.']);
   });
 
+  it('a session id the hook reports anew (/clear, /resume) is a new conversation: its pending plan and review close, the title stays, the same id closes nothing', async () => {
+    const h = await setup({ shadow: true });
+    const planned = await startSpanned(h);
+    const reviewed = await startSpanned(h);
+    const steady = await startSpanned(h);
+    await send(h, planned, 'prompt', { prompt: 'Fix login' });
+    await propose(h, planned);
+    await propose(h, steady);
+    await show(h, reviewed, []);
+    for (const id of [planned, reviewed, steady]) await send(h, id, 'turn-end');
+    const plan = planOf(h, planned);
+    const review = reviewOf(h, reviewed);
+    const kept = h.sessions.record(steady)!.engineSessionId!;
+
+    await send(h, steady, 'tool-done', { sessionId: kept });
+    await send(h, planned, 'prompt', { prompt: 'hi', sessionId: 'after-clear' });
+    await send(h, reviewed, 'tool-done', { sessionId: 'after-resume' });
+
+    expect([planned, reviewed].map((id) => h.control.pending(id))).toEqual([false, false]);
+    expect(planOf(h, planned).status).toBe('superseded');
+    expect(reviewOf(h, reviewed).status).not.toBe('pending');
+    refuses(() => answer(h, planned, plan), 'This plan was for an earlier conversation.');
+    refuses(() => respond(h, reviewed, ACCEPT, review), 'This review was for an earlier conversation.');
+    expect(typedTexts(h)).toEqual([]);
+    expect(h.sessions.record(planned)).toMatchObject({ title: 'Fix login', titleSource: 'prompt', engineSessionId: 'after-clear' });
+    expect(h.sessions.record(reviewed)!.engineSessionId).toBe('after-resume');
+    expect(h.control.pending(steady)).toBe(true);
+    expect(planOf(h, steady).status).toBe('pending');
+  });
+
   it('an answer is stored before it is typed', async () => {
     const h = await setup({ shadow: true });
     const id = await startSpanned(h);

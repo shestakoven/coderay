@@ -25,6 +25,7 @@ export interface FakeRecord {
   mcp?: { id: string; tool: string; text: string; isError: boolean };
   background?: { id: string; pid: number };
   mcpWrite?: { id: string; tool: string; written: string[] };
+  cleared?: string;
 }
 
 export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));

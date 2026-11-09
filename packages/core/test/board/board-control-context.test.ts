@@ -116,6 +116,16 @@ function modelsCache(cacheHome: string, context: number): void {
   writeFileSync(path, JSON.stringify({ p1: { models: { m1: { limit: { context } } } } }));
 }
 
+// A card on the owner's default model: it has no model of its own.
+async function startDefaultCard(r: Rig): Promise<string> {
+  const id = await r.sessions.start(r.columnId, { engine: 'claude', accountId: null, model: null }, 100, 30);
+  r.sessions.connected(id);
+  return id;
+}
+
+// One request of a model, the way a transcript names it.
+const requestOf = (total: number, model: string) => ({ ...request(total), message: { ...request(total).message, model } });
+
 const claudeFile = (r: Rig, id: string, dir = r.system.claude): string => transcriptPath(dir, r.root, sessionOf(r, id));
 
 beforeEach(() => {
@@ -171,6 +181,62 @@ describe('context use of a card', () => {
     await r.sessions.restart(id, 100, 30);
     await drainIo();
     expect(contextOf(r, id)).toBeNull();
+  });
+
+  it("takes the window of a card on the default model from the model its transcript names", async () => {
+    const r = await rig();
+    const id = await startDefaultCard(r);
+    expect(r.sessions.record(id)!.model).toBeNull();
+    write(claudeFile(r, id), [requestOf(114_600, 'claude-opus-5-5')]);
+
+    await send(r, id, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual({ used: 114_600, window: 1_000_000 }), { timeout: 5000 });
+  });
+
+  it('logs a model whose window it does not know once per card, with the model id', async () => {
+    const lines: string[] = [];
+    for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+    const r = await rig();
+    const first = await startDefaultCard(r);
+    const second = await startDefaultCard(r);
+    write(claudeFile(r, first), [requestOf(60_000, 'claude-opus-5-6')]);
+    write(claudeFile(r, second), [requestOf(70_000, 'claude-opus-5-6')]);
+
+    await send(r, first, 'turn-end');
+    await send(r, second, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect([contextOf(r, first), contextOf(r, second)]).toEqual([{ used: 60_000, window: null, model: 'claude-opus-5-6' }, { used: 70_000, window: null, model: 'claude-opus-5-6' }]), { timeout: 5000 });
+    write(claudeFile(r, first), [requestOf(65_000, 'claude-opus-5-6')], true);
+    await send(r, first, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(contextOf(r, first)).toMatchObject({ used: 65_000 }), { timeout: 5000 });
+    await drainIo();
+
+    const about = lines.filter((line) => line.includes('claude-opus-5-6'));
+    expect(about).toHaveLength(2);
+    expect(about.filter((line) => line.includes(first))).toHaveLength(1);
+    expect(about.filter((line) => line.includes(second))).toHaveLength(1);
+  });
+
+  it("follows the session id claude reports after /clear: the earlier conversation's use leaves at once, the new transcript is read", async () => {
+    const r = await rig();
+    const id = await startCard(r);
+    write(claudeFile(r, id), [request(90_000)]);
+    await send(r, id, 'turn-end');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual(used(90_000)), { timeout: 5000 });
+
+    await send(r, id, 'prompt', { sessionId: 'after-clear', prompt: 'hi' });
+    await drainIo();
+    expect(sessionOf(r, id)).toBe('after-clear');
+    expect(contextOf(r, id)).toBeNull();
+
+    write(transcriptPath(r.system.claude, r.root, 'after-clear'), [request(12_000)]);
+    await send(r, id, 'turn-end', { sessionId: 'after-clear' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(contextOf(r, id)).toEqual(used(12_000)), { timeout: 5000 });
   });
 
   it("reads the files of the card's engine under its own home: System's, or a signed account's", async () => {

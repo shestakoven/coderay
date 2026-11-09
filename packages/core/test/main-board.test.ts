@@ -200,6 +200,39 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     expect(errorsOf(main.client)).toEqual([]);
   });
 
+  it('follows a /clear inside the card: the conversation is new at once, its context is read from the new transcript, Resume resumes the new session', async () => {
+    const main = await startMain({ env: { FAKE_CLAUDE_TUI_USAGE: '10000' } });
+    const cardId = await startCard(main);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.control.mcpConnected === true, 'the card connected to coderay');
+    const plan = { title: 'Add the notes', summary: 'Notes go in a new file.', parts: [{ path: 'notes.txt', role: 'the notes today', kind: 'change' }] };
+    const board = (test: (card: BoardView['cards'][string]) => boolean, label: string) => waitBoard(main.client, (b) => b.cards[cardId] !== undefined && test(b.cards[cardId]), label);
+
+    prompt(main.client, cardId, 'one');
+    await board((card) => card.control.context?.used === 10_000, 'the context of the first answer');
+    prompt(main.client, cardId, `/plan ${JSON.stringify(plan)}`);
+    await board((card) => card.control.plan?.status === 'pending' && card.control.context?.used === 20_000, 'the plan pending, the context of the two answers');
+    const first = boardOf(main.client)!.cards[cardId]!.engineSessionId;
+
+    prompt(main.client, cardId, '/clear');
+    await waitFor(() => /cleared: session \S+/.test(terminalText(main.client, cardId)), 'the clear on the screen', 30_000);
+    const cleared = /cleared: session (\S+)/.exec(terminalText(main.client, cardId))![1]!;
+    expect(cleared).not.toBe(first);
+    const fresh = await board((card) => card.engineSessionId === cleared && card.control.context === null && card.control.plan?.status !== 'pending', 'the card on the new session, its plan closed, its context gone');
+    expect(fresh.cards[cardId]!.status).not.toBe('needs-you');
+
+    prompt(main.client, cardId, 'hi');
+    await board((card) => card.control.context?.used === 10_000, 'the context of the new transcript');
+    expect(boardOf(main.client)!.cards[cardId]).toMatchObject({ engineSessionId: cleared, titleSource: 'prompt' });
+
+    main.client.send({ type: 'board.session.stop', cardId });
+    await board((card) => card.status === 'stopped', 'the card stopped');
+    main.client.send({ type: 'board.session.resume', requestId: 'resume-1', cardId, cols: 100, rows: 30 });
+    await waitFor(() => readRecords(main.record).find((entry) => entry.argv?.includes('--resume')), 'the resumed claude', 30_000);
+    const argv = readRecords(main.record).find((entry) => entry.argv?.includes('--resume'))!.argv!;
+    expect(argv[argv.indexOf('--resume') + 1]).toBe(cleared);
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
   it('keeps the board across a core restart and resumes a stopped card', async () => {
     const first = await startMain();
     const cardId = await startCard(first);

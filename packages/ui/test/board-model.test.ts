@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_CONTROL, ENGINE_NAMES as PROTOCOL_ENGINE_NAMES, type BoardView, type CardControl, type CardPlanStatus, type CardPlanView, type CardReviewView, type CardStatus } from '@ide/protocol';
-import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, metaParts, statusChip, withoutColumn, type BoardFilter } from '../src/board/board-model';
+import { ENGINE_NAMES, filterCards, filterCounts, keyboardMove, metaItems, metaParts, statusChip, withoutColumn, type BoardFilter } from '../src/board/board-model';
 import { board, card } from './board-fixtures';
 import { THREE_ENGINES } from './model-fixtures';
 
@@ -102,6 +102,15 @@ describe('metaParts', () => {
     expect(metaParts(haiku({ mcpConnected: true }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5']);
     expect(metaParts(haiku({ context: { used: 84_000, window: 200_000 }, filesChanged: 3 }), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5', '42% context', '3 files changed']);
     expect(metaParts(haiku({ filesChanged: 3 }, 'feat/x'), THREE_ENGINES, 'Work')).toEqual(['Claude · Haiku 4.5', 'feat/x', 'Work', '3 files changed']);
+  });
+
+  it('shows the raw tokens in the context slot when the window is not known, the model id and the missing window in its tooltip', () => {
+    const context = (model?: string) => haiku({ context: { used: 114_600, window: null, ...(model === undefined ? {} : { model }) } });
+    expect(metaParts(context('claude-opus-5-6'), THREE_ENGINES, null)).toEqual(['Claude · Haiku 4.5', '114.6k tokens']);
+    expect(metaItems(context('claude-opus-5-6'), THREE_ENGINES, null)).toEqual([
+      { kind: 'engine', text: 'Claude · Haiku 4.5' }, { kind: 'context', text: '114.6k tokens', title: 'claude-opus-5-6 · window unknown' },
+    ]);
+    expect(metaItems(context(), THREE_ENGINES, null)[1]).toEqual({ kind: 'context', text: '114.6k tokens', title: 'window unknown' });
   });
 
   it('says whole percents, 1 at least and 100 at most, and files changed in the singular and not at all for none', () => {
