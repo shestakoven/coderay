@@ -1360,21 +1360,52 @@ describe('BoardSessions', () => {
       expect(h.terminals.snapshot()).toMatchObject([{ id, exited: false }]);
     });
 
-    it('refuses a claude card that was never prompted before touching its process', async () => {
+    it('restarts a claude card that was never prompted as a fresh session under the other account, carrying nothing', async () => {
       const h = setup();
       vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir('ide-board-claude-config-'));
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });
       const account = addAccount(h, 'claude');
+      const accountDir = h.accounts.claude.homeDir(account)!;
       const id = await startCard(h, 'claude');
+      const before = cardOf(h, id).engineSessionId!;
 
-      const failure = await refusal(h.sessions.switchAccount(id, account, 90, 20));
+      await h.sessions.switchAccount(id, account, 90, 20);
 
-      expect(failure).toBeInstanceOf(BoardError);
-      expect((failure as Error).message).toBe('Nothing to carry yet: send one prompt first.');
-      expect([h.ptys.length, h.ptys[0]!.kills, h.ptys[0]!.exited, statusOf(h, id)]).toEqual([1, [], false, 'idle']);
+      expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+      expect(h.ptys).toHaveLength(2);
+      expect(h.ptys[1]).toMatchObject({ file: '/fake/claude', options: { cols: 90, rows: 20, env: { CLAUDE_CONFIG_DIR: accountDir } } });
+      const [flag, fresh] = h.ptys[1]!.args;
+      expect([flag, fresh]).toEqual(['--session-id', expect.stringMatching(UUID)]);
+      expect(fresh).not.toBe(before);
+      expect(h.ptys[1]!.args).not.toContain('--resume');
+      expect(existsSync(join(accountDir, 'projects'))).toBe(false);
+      expect(h.store.read().cards[id]).toMatchObject({ accountId: account, engineSessionId: fresh });
+      expect(cardOf(h, id)).toMatchObject({ status: 'idle', accountId: account, engineSessionId: fresh });
+      expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
     });
+
+    it.each([['codex', 'resume'], ['opencode', '-s']] as const)(
+      'restarts a %s-engine card with no session id under the other account, without %s',
+      async (engine, resumeArg) => {
+        const h = setup();
+        const account = addAccount(h, engine);
+        const accountDir = h.accounts[engine].homeDir(account)!;
+        const id = await startCard(h, engine);
+        expect(cardOf(h, id).engineSessionId).toBeNull();
+
+        await h.sessions.switchAccount(id, account, 90, 20);
+
+        expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+        expect(h.ptys).toHaveLength(2);
+        expect(h.ptys[1]!.args).not.toContain(resumeArg);
+        expect(links()).toEqual([[engine, accountDir]]);
+        expect(h.store.read().cards[id]).toMatchObject({ accountId: account, engineSessionId: null });
+        expect(cardOf(h, id)).toMatchObject({ status: 'idle', accountId: account });
+        expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
+      },
+    );
 
     it('refuses a shell card', async () => {
       const h = setup();
@@ -1389,20 +1420,15 @@ describe('BoardSessions', () => {
       expect(h.ptys[0]!.kills).toEqual([]);
     });
 
-    it('refuses an unknown account and a card with nothing to carry before touching the process', async () => {
+    it('refuses an unknown account before touching the process', async () => {
       const h = setup();
-      const account = addAccount(h, 'codex');
-      const fresh = await startCard(h, 'codex');
-      const known = await startCard(h, 'claude');
+      const id = await startCard(h, 'claude');
 
-      const nothing = await refusal(h.sessions.switchAccount(fresh, account, 90, 20));
-      const gone = await refusal(h.sessions.switchAccount(known, randomUUID(), 90, 20));
+      const failure = await refusal(h.sessions.switchAccount(id, randomUUID(), 90, 20));
 
-      expect([nothing, gone].map((failure) => failure instanceof BoardError && failure.message)).toEqual([
-        'Nothing to carry yet: send one prompt first.', 'That account no longer exists.',
-      ]);
-      expect(h.ptys.map((pty) => [pty.kills, pty.exited])).toEqual([[[], false], [[], false]]);
-      expect([statusOf(h, fresh), statusOf(h, known)]).toEqual(['idle', 'idle']);
+      expect(failure).toBeInstanceOf(BoardError);
+      expect((failure as Error).message).toBe('That account no longer exists.');
+      expect([h.ptys.length, h.ptys[0]!.kills, h.ptys[0]!.exited, statusOf(h, id)]).toEqual([1, [], false, 'idle']);
     });
 
     it("a switch to the card's current account leaves the running process alone", async () => {

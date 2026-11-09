@@ -215,6 +215,33 @@ describe('SessionView', () => {
     expect([asked('working'), asked('needs-you'), asked('idle')]).toEqual([[true, 0, true, false], [true, 0, false, true], [false, 1, false, false]]);
   });
 
+  it('the account menu of a card with no conversation yet offers every account and switches at once', () => {
+    const accounts: EngineAccountsView[] = [
+      { engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }, { id: 'a2', email: 'bob@x.test', createdAt: 2 }] },
+      { engine: 'codex', activeId: null, accounts: [{ id: 'c1', email: 'cat@x.test', createdAt: 3 }] },
+    ];
+    const open = (view: CardView, picked: string) => {
+      const { screen, send } = mountView(view, false, { accounts });
+      const trigger = screen.all((host) => host.props['aria-haspopup'] === 'menu').find((host) => !textOf(host).includes(view.title))!;
+      screen.fire(trigger, 'onClick');
+      const items = screen.all((host) => String(host.props.role).startsWith('menuitem'));
+      const offered = items.map((host) => [textOf(host).trim(), Boolean(host.props.disabled)]);
+      const captions = screen.all((host) => String(host.props.className ?? '').split(' ').includes('bmenu-caption')).map(textOf).join(' ').toLowerCase();
+      screen.fire(items.find((host) => textOf(host).includes(picked))!, 'onClick');
+      const sent = send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.session.switch-account');
+      screen.unmount();
+      return { offered, explained: /nothing to carry|send one prompt/.test(captions), sent };
+    };
+    const switched = (cardId: string, accountId: string) => ({ type: 'board.session.switch-account', requestId: expect.any(String), cardId, accountId, cols: expect.any(Number), rows: expect.any(Number) });
+
+    // claude holds a session id from its start but no transcript until the first prompt; codex has no id yet.
+    const claude = open(card('n1', 'idle', { engine: 'claude', accountId: null, engineSessionId: 'sess-1', resumable: false }), 'bob@x.test');
+    const codex = open(card('n2', 'idle', { engine: 'codex', accountId: null, engineSessionId: null }), 'cat@x.test');
+
+    expect([claude.offered, claude.explained, claude.sent]).toEqual([[['System', false], ['ann@x.test', false], ['bob@x.test', false]], false, [switched('n1', 'a2')]]);
+    expect([codex.offered, codex.explained, codex.sent]).toEqual([[['System', false], ['cat@x.test', false]], false, [switched('n2', 'c1')]]);
+  });
+
   it('stops the Resume spinner on the error that answers it, or when nothing answers', () => {
     const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), false);
     const busy = () => button('Resume')!.props['aria-busy'] === true;
