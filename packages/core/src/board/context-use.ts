@@ -61,8 +61,11 @@ async function lastEntry<T>(path: string, hint: string, pick: (entry: unknown) =
   }
 }
 
+// claude's own /context reports 1M for the Opus 5 family without `[1m]` in the model id.
+const LONG_WINDOW_MODEL = /\[1m\]|^claude-opus-5-/;
+
 export function claudeWindow(model: string | null): number {
-  return model?.includes('[1m]') ? CLAUDE_LONG_WINDOW : CLAUDE_WINDOW;
+  return model !== null && LONG_WINDOW_MODEL.test(model) ? CLAUDE_LONG_WINDOW : CLAUDE_WINDOW;
 }
 
 const requestTokens = (usage: Record<string, unknown>): number => tokens(usage.input_tokens) + tokens(usage.cache_creation_input_tokens) + tokens(usage.cache_read_input_tokens);

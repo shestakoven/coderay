@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { MAX_CARD_TITLE, type CardView, type ModelInfo } from '@ide/protocol';
 import { levelOf } from '../chat/usage';
-import { contextPercent, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
+import { compactTokens, contextPercent, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
 import { NameInput, type Via } from './ColumnHeader';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
@@ -19,11 +19,11 @@ const BranchIcon = () => (
   </svg>
 );
 
-/** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the exact count is in the tooltip. */
+/** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the counts are in the tooltip. */
 export function ContextUse({ context }: { context: { used: number; window: number } }) {
   const percent = contextPercent(context);
   return (
-    <span className="bctx" title={`${context.used.toLocaleString('en-US')} of ${context.window.toLocaleString('en-US')} tokens`}>
+    <span className="bctx" title={`${compactTokens(context.used)} of ${compactTokens(context.window)} tokens`}>
       <span className={`bctx-bar ${levelOf(context.used / context.window)}`} aria-hidden="true">
         <span className="bctx-fill" style={{ width: `${percent}%` }} />
       </span>

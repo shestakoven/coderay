@@ -73,6 +73,13 @@ export type MetaKind = 'engine' | 'context' | 'branch' | 'account' | 'files' | '
 /** The context used, in whole percent of the window; a session that used anything shows at least 1%. */
 export const contextPercent = ({ used, window }: { used: number; window: number }): number => Math.min(100, Math.max(1, Math.round((used / window) * 100)));
 
+/** A token count the way claude's /context writes it: 114.6k, 200k, 1M. */
+export function compactTokens(count: number): string {
+  const trim = (value: number): string => String(Math.round(value * 10) / 10);
+  if (count >= 999_950) return `${trim(count / 1_000_000)}M`;
+  return count >= 1000 ? `${trim(count / 1000)}k` : String(count);
+}
+
 /** The context use worth showing: null when it is not known or the session has used nothing yet. */
 export function shownContext(card: CardView): { used: number; window: number } | null {
   const { context } = card.control;
