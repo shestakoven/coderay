@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync } from 'node:fs';
-import { DEFAULT_COLUMNS, MAX_CARD_TITLE, MAX_CARDS, MAX_COLUMN_NAME, MAX_COLUMNS } from '@ide/protocol';
+import { DEFAULT_COLUMNS, isTagColor, MAX_CARD_TITLE, MAX_CARDS, MAX_COLUMN_NAME, MAX_COLUMNS } from '@ide/protocol';
 import type { BoardColumn, CardRecord, TitleSource } from '@ide/protocol';
 import { isRecord, parseJson } from '../json';
 import { writeFileNoFollow } from '../mcp/config';
@@ -18,7 +18,7 @@ interface Options {
   newId?: () => string;
 }
 
-type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId' | 'workTop' | 'accountId'>>;
+type CardPatch = Partial<Pick<CardRecord, 'title' | 'titleSource' | 'engineSessionId' | 'workTop' | 'accountId' | 'color'>>;
 
 const FILE_VERSION = 1;
 const PRIVATE_FILE_MODE = 0o600;
@@ -33,8 +33,8 @@ function parseBoard(value: unknown): StoredBoard | null {
     isRecord(c) && typeof c.id === 'string' && typeof c.name === 'string' && Array.isArray(c.cardIds) && c.cardIds.every((id) => typeof id === 'string'));
   if (!sound || !Object.values(value.cards).every((c) => isRecord(c) && typeof c.id === 'string' && typeof c.title === 'string')) return null;
   const cards = Object.fromEntries(Object.entries(value.cards).map(([id, card]) => {
-    const stored = card as CardRecord;
-    return [id, { ...stored, workTop: typeof stored.workTop === 'string' ? stored.workTop : null }];
+    const { color, ...stored } = card as CardRecord;
+    return [id, { ...stored, workTop: typeof stored.workTop === 'string' ? stored.workTop : null, ...(isTagColor(color) ? { color } : {}) }];
   }));
   return { columns: columns as BoardColumn[], cards };
 }
@@ -148,7 +148,9 @@ export class BoardStore {
       const engineSessionId = patch.engineSessionId === undefined ? card.engineSessionId : patch.engineSessionId;
       const workTop = patch.workTop === undefined ? card.workTop : patch.workTop;
       const accountId = patch.accountId === undefined ? card.accountId : patch.accountId;
-      const updated = { ...card, title, titleSource, engineSessionId, workTop, accountId };
+      const updated: CardRecord = { ...card, title, titleSource, engineSessionId, workTop, accountId };
+      if (patch.color === null) delete updated.color;
+      else if (patch.color !== undefined) updated.color = patch.color;
       board.cards[cardId] = updated;
       return updated;
     });

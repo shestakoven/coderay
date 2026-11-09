@@ -121,6 +121,9 @@ export async function startHub(options: HubOptions): Promise<RunningHub> {
       case 'hub.order':
         supervisor.setOrder(message.ids);
         return;
+      case 'hub.color':
+        supervisor.setColor(message.id, message.color);
+        return;
       case 'hub.close':
         reply({ type: 'hub.close.result', requestId: message.requestId, error: await supervisor.close(message.id) });
         return;
@@ -155,7 +158,7 @@ export async function startHub(options: HubOptions): Promise<RunningHub> {
     running.broadcast({ type: 'hub.snapshot', hub: snapshot() });
     const projects = supervisor.list();
     const activeRoot = projects.find((project) => project.id === supervisor.activeId())?.root ?? null;
-    const text = serializeOpenProjects({ roots: projects.map((project) => project.root), activeRoot });
+    const text = serializeOpenProjects({ roots: projects.map((project) => project.root), activeRoot, colors: supervisor.colors() });
     if (text !== saved) {
       try {
         writeOpenProjects(options.home, text);
@@ -174,7 +177,10 @@ export async function startHub(options: HubOptions): Promise<RunningHub> {
   });
 
   // After the caller has printed the hub's address, so the project lines follow it.
-  setImmediate(() => reopen(supervisor, options.projects.length > 0 ? { roots: options.projects, activeRoot: null } : readOpenProjects(options.home)));
+  setImmediate(() => {
+    const saved = readOpenProjects(options.home);
+    reopen(supervisor, options.projects.length > 0 ? { ...saved, roots: options.projects, activeRoot: null } : saved);
+  });
 
   return {
     port: running.port,
@@ -190,7 +196,8 @@ export async function startHub(options: HubOptions): Promise<RunningHub> {
 
 // Opens in parallel: each open adds its tab before its first await, so the tabs keep the given order.
 // A project another core holds stays as a failed tab, so it is neither lost from the saved list nor silently missing.
-function reopen(supervisor: Supervisor, { roots, activeRoot }: OpenProjects): void {
+function reopen(supervisor: Supervisor, { roots, activeRoot, colors }: OpenProjects): void {
+  supervisor.loadColors(colors);
   const seen = new Set<string>();
   for (const path of roots) {
     const target = validateProjectPath(path);

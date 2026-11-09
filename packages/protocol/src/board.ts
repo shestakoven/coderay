@@ -1,5 +1,6 @@
 import type { CardControl } from './board-control';
 import type { EngineId } from './engines';
+import type { TagColor } from './tag-color';
 
 export type CardEngine = EngineId | 'shell';
 
@@ -21,6 +22,8 @@ export interface CardRecord {
   /** The repo top of the normalised workdir; null for a card that has none yet. */
   workTop: string | null;
   createdAt: number;
+  /** Absent means no colour tag, so boards stored before the tag existed stay valid. */
+  color?: TagColor | null;
 }
 
 export interface CardView extends CardRecord {
@@ -72,6 +75,7 @@ export type BoardClientMessage =
   | { type: 'board.column.delete'; columnId: string }
   | { type: 'board.card.move'; cardId: string; columnId: string; toIndex: number }
   | { type: 'board.card.rename'; cardId: string; title: string }
+  | { type: 'board.card.color'; cardId: string; color: TagColor | null }
   | { type: 'board.card.delete'; cardId: string }
   | { type: 'board.card.seen'; cardId: string }
   | { type: 'board.session.new'; requestId: string; columnId: string; engine: CardEngine; accountId: string | null; model: string | null; cols: number; rows: number }

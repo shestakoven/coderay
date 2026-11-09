@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
-import type { HubProject, HubProjectState } from '@ide/protocol';
+import type { HubProject, HubProjectState, TagColor } from '@ide/protocol';
 import { busyMessage } from '../project/switch';
 
 export const MAX_OPEN_PROJECTS = 10;
@@ -82,6 +82,7 @@ export function describeExit(exit: CoreExit, stderr: string): string {
 export class Supervisor {
   private entries: Entry[] = [];
   private active: string | null = null;
+  private tags: Record<string, TagColor> = {};
   private shuttingDown = false;
   private readonly listeners: (() => void)[] = [];
   private readonly limits: SupervisorLimits;
@@ -95,7 +96,25 @@ export class Supervisor {
   }
 
   list(): HubProject[] {
-    return this.entries.map(({ id, root, name, state, port, token, error }) => ({ id, root, name, state, port, token, error }));
+    return this.entries.map(({ id, root, name, state, port, token, error }) => ({ id, root, name, state, port, token, error, color: this.tags[root] ?? null }));
+  }
+
+  // Replaces what is known without a change event: the hub calls it before the saved projects reopen.
+  loadColors(colors: Record<string, TagColor>): void {
+    this.tags = { ...colors };
+  }
+
+  // Includes projects that are closed now, so reopening the folder gets its colour back.
+  colors(): Record<string, TagColor> {
+    return { ...this.tags };
+  }
+
+  setColor(id: string, color: TagColor | null): void {
+    const entry = this.find(id);
+    if (!entry || (this.tags[entry.root] ?? null) === color) return;
+    if (color === null) delete this.tags[entry.root];
+    else this.tags[entry.root] = color;
+    this.emit();
   }
 
   activeId(): string | null {

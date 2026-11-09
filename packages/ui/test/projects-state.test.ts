@@ -6,7 +6,7 @@ import {
 } from '../src/project/projects-state';
 
 const project = (id: string, over: Partial<HubProject> = {}): HubProject =>
-  ({ id, root: `/home/u/${id}`, name: id, state: 'running', port: 4100, token: `tok-${id}`, error: null, ...over });
+  ({ id, root: `/home/u/${id}`, name: id, state: 'running', port: 4100, token: `tok-${id}`, error: null, color: null, ...over });
 const recentItem = (name: string): RecentProject => ({ path: `/old/${name}`, name, openedAt: 1 });
 const snapshot = (projects: HubProject[], activeId: string | null, over: Partial<HubSnapshot> = {}): HubSnapshot =>
   ({ projects, activeId, home: '/home/u', recent: [], ...over });
@@ -94,7 +94,7 @@ describe('projectsReducer legacy', () => {
   it('shows the single legacy project as running and active', () => {
     const s = projectsReducer(initialProjects, { type: 'legacy', info });
     expect(s.mode).toBe('legacy');
-    expect(s.projects).toEqual([{ id: LEGACY_ID, root: '/w/shop', name: 'shop', state: 'running', port: null, token: null, error: null }]);
+    expect(s.projects).toEqual([{ id: LEGACY_ID, root: '/w/shop', name: 'shop', state: 'running', port: null, token: null, error: null, color: null }]);
     expect(s.activeId).toBe(LEGACY_ID);
     expect(LEGACY_ID).toBe('legacy');
     expect(activeProject(s)?.root).toBe('/w/shop');

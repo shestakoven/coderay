@@ -1,4 +1,5 @@
 import type { RecentProject } from './project';
+import type { TagColor } from './tag-color';
 
 export type HubProjectState = 'starting' | 'running' | 'failed';
 
@@ -11,6 +12,7 @@ export interface HubProject {
   port: number | null;
   token: string | null;
   error: string | null;
+  color: TagColor | null;
 }
 
 export interface HubSnapshot {
@@ -23,6 +25,7 @@ export interface HubSnapshot {
 export type HubClientMessage =
   | { type: 'hub.activate'; id: string }
   | { type: 'hub.order'; ids: string[] }
+  | { type: 'hub.color'; id: string; color: TagColor | null }
   | { type: 'hub.close'; requestId: string; id: string }
   | { type: 'hub.restart'; requestId: string; id: string };
 

@@ -672,6 +672,9 @@ try {
         case 'board.card.rename':
           boardStore.updateCard(message.cardId, { title: message.title, titleSource: 'owner' });
           break;
+        case 'board.card.color':
+          boardStore.updateCard(message.cardId, { color: message.color });
+          break;
       }
       publishBoard();
     } catch (error) {
@@ -801,6 +804,7 @@ try {
       case 'board.column.delete':
       case 'board.card.move':
       case 'board.card.rename':
+      case 'board.card.color':
       case 'board.card.delete':
       case 'board.card.seen':
       case 'board.session.new':

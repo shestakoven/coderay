@@ -48,7 +48,7 @@ export function projectsReducer(state: ProjectsState, action: ProjectsAction): P
     case 'legacy': {
       const project: HubProject[] = action.info.root === null
         ? []
-        : [{ id: LEGACY_ID, root: action.info.root, name: action.info.name, state: 'running', port: null, token: null, error: null }];
+        : [{ id: LEGACY_ID, root: action.info.root, name: action.info.name, state: 'running', port: null, token: null, error: null, color: null }];
       return settle({ ...state, mode: 'legacy', recent: action.info.recent, home: action.info.home }, project, project[0]?.id ?? null);
     }
     case 'activate':

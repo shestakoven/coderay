@@ -23,6 +23,7 @@ export * from './project-name';
 export * from './terminal';
 export * from './board';
 export * from './board-control';
+export * from './tag-color';
 
 export type Lang = 'typescript' | 'python' | 'c' | 'cpp' | 'csharp' | 'swift';
 

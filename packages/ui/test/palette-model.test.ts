@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { HubProject, RecentProject } from '@ide/protocol';
 import { initialRow, matches, paletteGroups, type PaletteGroup, type PaletteInput, type PaletteRow } from '../src/project/palette-model';
 
-const project = (id: string, name: string, root: string): HubProject => ({ id, root, name, state: 'running', port: 4100, token: 't', error: null });
+const project = (id: string, name: string, root: string): HubProject => ({ id, root, name, state: 'running', port: 4100, token: 't', error: null, color: null });
 const recent = (name: string, path: string): RecentProject => ({ name, path, openedAt: 1 });
 
 const shop = project('p1', 'Shop', '/code/storefront');

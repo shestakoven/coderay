@@ -1,7 +1,7 @@
 import {
-  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME, MAX_NOTE, MAX_NOTES,
+  AGENT_TERMINAL_ID, API_KEY_PATTERN, ENGINE_IDS, IMAGE_MEDIA_TYPES, isEffortFor, isEngineId, isTagColor, LOGIN_METHODS, MAX_CARD_TITLE, MAX_CHAT_IMAGES, MAX_COLUMN_NAME, MAX_NOTE, MAX_NOTES,
   MAX_REVIEW_GRAPH_FILES, parseModelId, type BackgroundAiChoice, type CardEngine, type ChatImage, type ClientMessage, type EngineId, type FileAnswer, type FileHashes, type McpEntry, type McpLevel, type PlanAnswer, type PlanAnswerInput, type LoginMethod, type Policy, type PromptAnswer,
-  type ReviewAnswerInput, type ReviewGraphFile, type ServerMessage, type WatchdogAnswer,
+  type ReviewAnswerInput, type ReviewGraphFile, type ServerMessage, type TagColor, type WatchdogAnswer,
 } from '@ide/protocol';
 import { isAccountId } from '../accounts/account-store';
 import { parseLaunchSettings } from '../board/launch-settings';
@@ -47,7 +47,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const {
     type, text, requestId, answer, level, name, entry, previousName, entryHash, fileHashes, policy, hashes, planId, version, promptId, eventId, path, before,
     after, revertId, changeIds, stepKey, confirm, id, ids, modelChoice, effort, cols, rows, kind, data, images, title, parent, url, code, paths, side, message, key, files,
-    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings, revision, reviewId,
+    engine, method, apiKey, providerID, choice, onboarded, columnId, cardId, toIndex, accountId, model, settings, revision, reviewId, color,
   } = value;
   switch (type) {
     case 'chat.send':
@@ -115,6 +115,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isBoundedString(id, MAX_ID_LENGTH) ? { type, id } : null;
     case 'hub.order':
       return Array.isArray(ids) && ids.length <= MAX_HUB_IDS && ids.every((item) => isBoundedString(item, MAX_ID_LENGTH)) ? { type, ids } : null;
+    case 'hub.color':
+      return isBoundedString(id, MAX_ID_LENGTH) && isColorChoice(color) ? { type, id, color } : null;
     case 'board.column.add':
       return isBoundedString(name, MAX_COLUMN_NAME) ? { type, name } : null;
     case 'board.column.rename':
@@ -127,6 +129,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isBoardId(cardId) && isBoardId(columnId) && isIndex(toIndex) ? { type, cardId, columnId, toIndex } : null;
     case 'board.card.rename':
       return isBoardId(cardId) && isBoundedString(title, MAX_CARD_TITLE) ? { type, cardId, title } : null;
+    case 'board.card.color':
+      return isBoardId(cardId) && isColorChoice(color) ? { type, cardId, color } : null;
     case 'board.card.delete':
     case 'board.card.seen':
     case 'board.session.stop':
@@ -355,6 +359,8 @@ const isBoardId = (value: unknown): value is string => isBoundedString(value, MA
 
 // A review names its files from the project root; a step out of it is never one of them.
 const isProjectPath = (value: unknown): value is string => isBoundedString(value, MAX_PATH_LENGTH) && !value.split(/[\\/]/).includes('..');
+
+const isColorChoice = (value: unknown): value is TagColor | null => value === null || isTagColor(value);
 
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
