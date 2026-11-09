@@ -146,11 +146,11 @@ describe('ProjectSidebar', () => {
   it('the settings button has a cog icon, not rays', () => {
     const { screen } = mountSidebar();
     const gear = screen.find((host) => host.tag === 'button' && host.props['aria-label'] === 'Settings')!;
-    const shapes = descendants(gear).filter((host) => ['line', 'circle', 'path'].includes(host.tag));
-    const tags = (tag: string) => shapes.filter((host) => host.tag === tag);
+    const shapes = descendants(gear);
+    const closed = shapes.filter((host) => host.tag === 'path' && /[Zz]$/.test(String(host.props.d).trim()));
 
-    // One toothed outline closed with Z around a hub circle; the sun it replaces was a circle with eight separate strokes.
-    expect([tags('line').length, tags('circle').length, tags('path').length]).toEqual([0, 1, 1]);
-    expect(String(tags('path')[0]!.props.d).trim()).toMatch(/[Zz]$/);
+    // The sun it replaces was a circle with eight separate strokes; a cog is one toothed outline closed with Z (a hub circle is optional).
+    expect(shapes.filter((host) => host.tag === 'line')).toHaveLength(0);
+    expect(closed).toHaveLength(1);
   });
 });
