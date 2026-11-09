@@ -87,7 +87,7 @@ describe('parseClientMessage board.card.color', () => {
     for (const color of ['purple', 'Red', '', 7, ['red'], undefined]) {
       expect(parse({ type: 'board.card.color', cardId: CARD, color })).toBeNull();
     }
-    expect(parse({ type: 'board.card.color', cardId: 'not-a-card-id', color: 'red' })).toBeNull();
+    for (const cardId of ['', 'x'.repeat(101), undefined]) expect(parse({ type: 'board.card.color', cardId, color: 'red' })).toBeNull();
   });
 });
 
