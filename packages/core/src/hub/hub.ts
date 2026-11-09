@@ -178,8 +178,8 @@ export async function startHub(options: HubOptions): Promise<RunningHub> {
 
   // After the caller has printed the hub's address, so the project lines follow it.
   setImmediate(() => {
-    const saved = readOpenProjects(options.home);
-    reopen(supervisor, options.projects.length > 0 ? { ...saved, roots: options.projects, activeRoot: null } : saved);
+    const last = readOpenProjects(options.home);
+    reopen(supervisor, options.projects.length > 0 ? { ...last, roots: options.projects, activeRoot: null } : last);
   });
 
   return {
