@@ -8,14 +8,16 @@ const nameOf = (color: TagColor | null): string => (color === null ? 'No colour'
 
 /** The colour tag of a project or a session: "No colour", then the eight colours, one tab stop for the group. */
 export function TagSwatches({ value, onPick, label, inMenu = false }: {
-  value: TagColor | null;
+  /** Undefined, from a core older than the tag, is no colour. */
+  value: TagColor | null | undefined;
   onPick: (color: TagColor | null) => void;
   /** Accessible name of the group, e.g. "Project colour". */
   label: string;
-  /** Inside a menu the up and down arrows belong to the menu, which treats the group as one item. */
+  /** Inside a menu the group is a plain group of menu items, and the up and down arrows belong to the menu, which treats it as one item. */
   inMenu?: boolean;
 }) {
-  const [stop, setStop] = useState(() => OPTIONS.indexOf(value));
+  const current = value ?? null;
+  const [stop, setStop] = useState(() => Math.max(0, OPTIONS.indexOf(current)));
   const swatches = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Moving focus never picks: a colour is chosen with Enter, Space or a click.
@@ -31,7 +33,7 @@ export function TagSwatches({ value, onPick, label, inMenu = false }: {
   };
 
   return (
-    <div className="tag-swatches" role="radiogroup" aria-label={label}>
+    <div className="tag-swatches" role={inMenu ? 'group' : 'radiogroup'} aria-label={label}>
       {OPTIONS.map((color, index) => {
         const name = nameOf(color);
         return (
@@ -40,8 +42,8 @@ export function TagSwatches({ value, onPick, label, inMenu = false }: {
             ref={(node) => { swatches.current[index] = node; }}
             type="button"
             className="tag-swatch"
-            role="radio"
-            aria-checked={color === value}
+            role={inMenu ? 'menuitemradio' : 'radio'}
+            aria-checked={color === current}
             aria-label={name}
             data-tip={name}
             data-tag={color ?? undefined}

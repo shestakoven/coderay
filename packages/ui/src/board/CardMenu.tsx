@@ -8,7 +8,7 @@ import './board.css';
 export type MenuClose = 'escape' | 'outside' | 'pick' | 'tab';
 
 // The colour row is one stop, the swatch that holds its tab stop.
-const MENU_ITEM = '[role="menuitem"]:not(:disabled), [role="radio"][tabindex="0"]';
+const MENU_ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"][tabindex="0"]';
 const EDGE = 8;
 const GAP = 4;
 

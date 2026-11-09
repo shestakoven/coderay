@@ -17,7 +17,7 @@ test.afterEach(async () => {
   for (const { pid } of launched) expect(isAlive(pid), `the session terminal ${pid} outlived the core`).toBe(false);
 });
 
-const swatch = (group: Locator, name: string): Locator => group.getByRole('radio', { name, exact: true });
+const swatch = (group: Locator, name: string): Locator => group.getByRole('menuitemradio', { name, exact: true });
 
 test('the project menu colour row is one stop for the arrow keys; Space and Enter pick, the row keeps the focus and the colour comes back after a reload', async ({ page }) => {
   hub = await startHub(['alpha', 'beta']);
@@ -26,7 +26,7 @@ test('the project menu colour row is one stop for the arrow keys; Space and Ente
   const alpha = sidebar.getByRole('button', { name: 'alpha', exact: true });
   const beta = sidebar.getByRole('button', { name: 'beta', exact: true });
   const menu = page.getByRole('menu');
-  const colours = menu.getByRole('radiogroup', { name: 'Project colour' });
+  const colours = menu.getByRole('group', { name: 'Project colour' });
   const close = menu.getByRole('menuitem', { name: /Close project/ });
   await expect(alpha).toBeVisible();
 
@@ -80,7 +80,7 @@ test('the card menu colour row is one stop for the arrow keys; Space picks and t
 
   const card = page.locator('[data-card-id]').first();
   const menu = page.getByRole('menu');
-  const colours = menu.getByRole('radiogroup', { name: 'Session colour' });
+  const colours = menu.getByRole('group', { name: 'Session colour' });
   await card.focus();
   await page.keyboard.press('Shift+F10');
   await expect(menu.getByRole('menuitem', { name: /^Rename/ })).toBeFocused();

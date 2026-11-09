@@ -9,7 +9,7 @@ import { memoryStorage } from './memory-storage';
 // No DOM here, so the sidebar's host elements are read and driven directly. Contract the sidebar keeps for that: every project is an element with
 // data-project-id that activates on click, its needs-you count is a descendant whose whole text is the number (nothing is rendered for 0),
 // and the settings gear is a button with aria-label="Settings". A project's menu opens on onContextMenu of its row as an element with role="menu"
-// whose colour row is a role="radiogroup" of role="radio" swatches named by aria-label ("Violet", "No colour").
+// whose colour row is a role="group" of role="menuitemradio" swatches named by aria-label ("Violet", "No colour").
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
@@ -128,11 +128,11 @@ describe('ProjectSidebar', () => {
     const projects = [PROJECTS[0]!, { ...PROJECTS[1]!, color: 'teal' as const }, PROJECTS[2]!];
     const { screen, item, onClose, onActivate } = mountSidebar({}, { projects, onColor });
     const menu = () => screen.find((host) => host.props.role === 'menu');
-    const radio = (name: string) => screen.all((host) => host.props.role === 'radio').find((host) => host.props['aria-label'] === name)!;
+    const radio = (name: string) => screen.all((host) => host.props.role === 'menuitemradio').find((host) => host.props['aria-label'] === name)!;
     const openFor = (id: string) => screen.fire(item(id), 'onContextMenu', { clientX: 40, clientY: 60 });
 
     openFor('p-beta');
-    const rows = descendants(menu()!).flatMap((host) => (host.props.role === 'radiogroup' ? [host.props['aria-label']] : host.props.role === 'menuitem' ? [textOf(host).startsWith('Close project') ? 'Close project' : textOf(host)] : []));
+    const rows = descendants(menu()!).flatMap((host) => (host.props.role === 'group' ? [host.props['aria-label']] : host.props.role === 'menuitem' ? [textOf(host).startsWith('Close project') ? 'Close project' : textOf(host)] : []));
     expect(rows).toEqual(['Project colour', 'Close project']);
     expect(String(radio('Teal').props['aria-checked'])).toBe('true');
     screen.fire(radio('Violet'), 'onClick');

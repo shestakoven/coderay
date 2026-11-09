@@ -82,7 +82,7 @@ const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.
 const FolderIcon = () => <Svg><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" /></Svg>;
 const SidebarIcon = () => <Svg><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></Svg>;
 const GearIcon = () => (
-  <Svg><circle cx="8" cy="8" r="2" /><path d="M6.83 2.93 7.01 1.37A6.7 6.7 0 0 1 8.99 1.37L9.17 2.93A5.2 5.2 0 0 1 10.76 3.59L11.99 2.61A6.7 6.7 0 0 1 13.39 4.01L12.41 5.24A5.2 5.2 0 0 1 13.07 6.83L14.63 7.01A6.7 6.7 0 0 1 14.63 8.99L13.07 9.17A5.2 5.2 0 0 1 12.41 10.76L13.39 11.99A6.7 6.7 0 0 1 11.99 13.39L10.76 12.41A5.2 5.2 0 0 1 9.17 13.07L8.99 14.63A6.7 6.7 0 0 1 7.01 14.63L6.83 13.07A5.2 5.2 0 0 1 5.24 12.41L4.01 13.39A6.7 6.7 0 0 1 2.61 11.99L3.59 10.76A5.2 5.2 0 0 1 2.93 9.17L1.37 8.99A6.7 6.7 0 0 1 1.37 7.01L2.93 6.83A5.2 5.2 0 0 1 3.59 5.24L2.61 4.01A6.7 6.7 0 0 1 4.01 2.61L5.24 3.59A5.2 5.2 0 0 1 6.83 2.93Z" /></Svg>
+  <Svg><circle cx="8" cy="8" r="1.9" /><path d="M6.99 3.62L7.11 2.07A6 6 0 0 1 8.89 2.07L9.01 3.62A4.5 4.5 0 0 1 10.38 4.18L11.57 3.18A6 6 0 0 1 12.82 4.43L11.82 5.62A4.5 4.5 0 0 1 12.38 6.99L13.93 7.11A6 6 0 0 1 13.93 8.89L12.38 9.01A4.5 4.5 0 0 1 11.82 10.38L12.82 11.57A6 6 0 0 1 11.57 12.82L10.38 11.82A4.5 4.5 0 0 1 9.01 12.38L8.89 13.93A6 6 0 0 1 7.11 13.93L6.99 12.38A4.5 4.5 0 0 1 5.62 11.82L4.43 12.82A6 6 0 0 1 3.18 11.57L4.18 10.38A4.5 4.5 0 0 1 3.62 9.01L2.07 8.89A6 6 0 0 1 2.07 7.11L3.62 6.99A4.5 4.5 0 0 1 4.18 5.62L3.18 4.43A6 6 0 0 1 4.43 3.18L5.62 4.18A4.5 4.5 0 0 1 6.99 3.62Z" /></Svg>
 );
 
 interface Drag {
@@ -258,7 +258,7 @@ export function ProjectSidebar({
           left={menu.left}
           top={menu.top}
           cmd={cmd}
-          color={menuProject.color}
+          color={menuProject.color ?? null}
           onColor={(color) => {
             setMenu(null);
             onColor(menuProject.id, color);
@@ -275,7 +275,7 @@ export function ProjectSidebar({
   );
 }
 
-const MENU_STOP = '[role="menuitem"], [role="radio"][tabindex="0"]';
+const MENU_STOP = '[role="menuitem"], [role="menuitemradio"][tabindex="0"]';
 
 // Mounted only while open: useDismiss takes every Escape and outside press for as long as it is mounted.
 function ProjectMenu({ label, left, top, cmd, color, onColor, onCloseProject, onDismiss }: {

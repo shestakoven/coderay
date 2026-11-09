@@ -632,6 +632,7 @@ svg.tag-disc {
   .bmenu { animation-name: bfade-in; }
   .board-toast { animation-name: bfade-in; }
   .bcard, .board .bfilter, .board .bbtn, .board .bicon, .board .bghost, .board .bcard-more { transition-property: opacity; }
+  .tag-disc { transition: none; }
 }
 
 /* New session dialog */
