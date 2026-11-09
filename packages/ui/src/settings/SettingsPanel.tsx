@@ -329,14 +329,19 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
     return () => document.removeEventListener('keydown', onDocumentKey);
   }, []);
 
+  // The control that asked for the move unmounts with its page, so focus follows to the rail item.
+  const goTo = (id: CategoryId): void => {
+    choose(id);
+    window.requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`#sw-tab-${id}`)?.focus());
+  };
+
   const onRailKey = (event: KeyboardEvent<HTMLElement>): void => {
     const index = rail.findIndex((item) => item.id === category);
     const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? rail.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
     const target = rail[(next + rail.length) % rail.length]!;
-    choose(target.id);
-    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`#sw-tab-${target.id}`)?.focus());
+    goTo(target.id);
   };
 
   const loading = settings === null;
@@ -438,8 +443,8 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
                         {renderBlocks(matched.filter((block) => block.category === item.id).map((block) => block.id))}
                       </div>
                     ))
-                  : visible.length === 0
-                    ? <p className="sw-empty">Every agent is hidden, so no accounts are listed. <button type="button" className="sw-link" onClick={() => choose('sessions')}>Choose agents in Sessions</button></p>
+                  : hiddenEngines.length > 0 && visible.length === 0
+                    ? <p className="sw-empty">Every agent is hidden, so no accounts are listed. <button type="button" className="sw-link" onClick={() => goTo('sessions')}>Choose agents in Sessions</button></p>
                     : renderBlocks(visible)}
               </div>
             )}
