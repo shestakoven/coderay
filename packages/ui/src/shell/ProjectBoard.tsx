@@ -54,7 +54,7 @@ type ProjectViewMode = 'board' | 'overview' | 'c4';
 type BoardError = { requestId: string | null; message: string };
 
 const VIEW_LABELS: Record<ProjectViewMode, string> = { board: 'Board', overview: 'Overview', c4: 'C4' };
-const permissionLabel = (choice: PermissionChoice): string => PERMISSIONS.find((option) => option.value === choice)?.label ?? choice;
+const permissionLabel = (choice: PermissionChoice): string => (choice === 'cli' ? '' : PERMISSIONS.find((option) => option.value === choice)?.label ?? choice);
 // Until a terminal has been fitted, a new session starts at about the size of a board session on a laptop screen.
 const START_SIZE = { cols: 120, rows: 32 };
 const NOTICE_MS = 10_000;

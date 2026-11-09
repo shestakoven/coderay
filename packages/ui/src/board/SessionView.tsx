@@ -24,7 +24,7 @@ export interface SessionViewProps {
   visible: boolean;
   send: (message: BoardClientMessage) => void;
   onBack: () => void;
-  /** How the session's permissions are set, in the Settings wording ("Use the CLI's own settings"); shown for agent cards. */
+  /** How the session's permissions are set, in the Settings wording; shown for agent cards, empty (nothing shown) when the CLI's own settings apply. */
   permissionLabel: string;
   /** The hub's tab for the card's terminal (its id is the card id); a new tab, as after a resume or a reconnect, is attached again. */
   tab?: TerminalTab | null;
@@ -569,7 +569,7 @@ export function SessionView({
               </button>
             )}
             {(agent || context !== null) && <span className="bsess-slot bsess-slot-context">{context !== null && <ContextUse context={context} />}</span>}
-            {agent && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
+            {agent && permissionLabel !== '' && <span className="bsess-permission" title={`Permissions: ${permissionLabel}`}>{permissionLabel}</span>}
             {(agent || branch) && (
               <span className="bsess-slot bsess-slot-branch">
                 {branch && (
