@@ -365,6 +365,11 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     await waitBoard(main.client, (b) => b.cards[cardId]?.title === 'Fix the login', 'the card renamed');
     expect(boardOf(main.client)!.cards[cardId]?.titleSource).toBe('owner');
 
+    main.client.send({ type: 'board.card.color', cardId, color: 'teal' });
+    await waitBoard(main.client, (b) => b.cards[cardId]?.color === 'teal', 'the card coloured');
+    main.client.send({ type: 'board.card.color', cardId, color: null });
+    await waitBoard(main.client, (b) => !b.cards[cardId]?.color, 'the card colour cleared');
+
     main.client.send({ type: 'board.card.move', cardId, columnId: review.id, toIndex: 0 });
     const moved = await waitBoard(main.client, (b) => columnNamed(b, 'Review').cardIds.includes(cardId), 'the card moved');
     expect(moved.columns.map((column) => column.cardIds)).toEqual([[], [], [cardId], []]);
