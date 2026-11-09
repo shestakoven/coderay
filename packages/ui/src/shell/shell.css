@@ -304,7 +304,7 @@
 /* On the board the filters row under the header closes it with its own rule. */
 .pb-head.on-board { padding-bottom: 0; border-bottom: 0; }
 .pb-head[hidden] { display: none; }
-.pb-head button { -webkit-app-region: no-drag; }
+.pb-head :where(button, input, a, [role='tab']) { -webkit-app-region: no-drag; }
 
 .pb-title {
   display: flex;

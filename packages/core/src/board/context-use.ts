@@ -65,12 +65,21 @@ export function claudeWindow(model: string | null): number {
   return model?.includes('[1m]') ? CLAUDE_LONG_WINDOW : CLAUDE_WINDOW;
 }
 
+const requestTokens = (usage: Record<string, unknown>): number => tokens(usage.input_tokens) + tokens(usage.cache_creation_input_tokens) + tokens(usage.cache_read_input_tokens);
+
+// An answer that ran several requests reports their sum at the top and each one under `iterations`: only the last request holds the context now.
+function lastRequest(usage: Record<string, unknown>): Record<string, unknown> {
+  const iterations: unknown[] = Array.isArray(usage.iterations) ? usage.iterations : [];
+  const requests = iterations.filter((one): one is Record<string, unknown> => isRecord(one) && (one.type === undefined || one.type === 'message') && requestTokens(one) > 0);
+  return requests.at(-1) ?? usage;
+}
+
 // A subagent's request and an interrupted turn's synthetic answer say nothing about the main conversation's context.
 function claudeUsed(entry: unknown): number | null {
   if (!isRecord(entry) || entry.type !== 'assistant' || entry.isSidechain === true || !isRecord(entry.message)) return null;
   const { usage, model } = entry.message;
   if (model === '<synthetic>' || !isRecord(usage)) return null;
-  const used = tokens(usage.input_tokens) + tokens(usage.cache_creation_input_tokens) + tokens(usage.cache_read_input_tokens);
+  const used = requestTokens(lastRequest(usage));
   return used > 0 ? used : null;
 }
 

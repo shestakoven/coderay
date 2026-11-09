@@ -459,18 +459,23 @@
   color: var(--border-strong);
 }
 
+.bctx, .bsess-slot-context {
+  --bctx-bar: 28px;
+  --bctx-gap: 6px;
+}
+
 .bctx {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: var(--bctx-gap);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .bctx-bar {
   flex: none;
-  width: 28px;
+  width: var(--bctx-bar);
   height: 4px;
   overflow: hidden;
   border-radius: var(--radius-control);
@@ -785,6 +790,8 @@
 /* Session view: slim header over the card's terminal */
 .bsess {
   container: bsess / inline-size;
+  /* The one gap between the header's items. */
+  --bsess-gap: var(--space-3);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -816,12 +823,16 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
+  gap: var(--space-2) var(--bsess-gap);
   min-height: 52px;
   padding: 10px var(--space-4);
   background: var(--sidebar);
   border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
 }
+
+/* :where keeps this below `.pboard.away *`, so a hidden project's header owns no region. */
+.bsess-head :where(button, input, a, [role='tab']) { -webkit-app-region: no-drag; }
 
 .bsess .bsess-back {
   display: inline-flex;
@@ -907,7 +918,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 14px;
+  gap: var(--bsess-gap);
   margin-left: auto;
 }
 
@@ -921,25 +932,34 @@
 .bsess-meta {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--bsess-gap);
   min-width: 0;
   font-size: var(--fs-small);
   color: var(--muted);
   white-space: nowrap;
 }
 
-/* The context and the branch come after the header is drawn; their slots keep their width, and give way first when the window is narrow, so nothing else moves. */
-.bsess-slot { display: inline-flex; flex: 0 100 auto; align-items: center; min-width: 0; overflow: hidden; }
-.bsess-slot-context { width: 100px; }
-.bsess-slot-branch { width: 14ch; }
+/*
+ * The context and the branch come after the header is drawn. A slot is as wide as the widest the item is likely to be (a hidden
+ * sample of it sits in the same grid cell), so nothing moves when it arrives and no space is left between neighbours; it gives
+ * way first when the window is narrow.
+ */
+.bsess-slot { display: inline-grid; flex: 0 100 auto; align-items: center; justify-items: end; min-width: 0; overflow: hidden; }
+.bsess-slot > *, .bsess-slot::after { grid-area: 1 / 1; }
+.bsess-slot::after { height: 0; overflow: hidden; white-space: nowrap; visibility: hidden; }
+.bsess-slot-context::after { content: '100% context' / ''; padding-inline-start: calc(var(--bctx-bar) + var(--bctx-gap)); font-variant-numeric: tabular-nums; }
+.bsess-slot-branch { --bsess-branch-icon: 12px; --bsess-branch-gap: 5px; max-width: 14ch; }
+.bsess-slot-branch::after { content: 'main' / ''; padding-inline-start: calc(var(--bsess-branch-icon) + var(--bsess-branch-gap)); font-family: var(--font-mono); }
 
 .bsess-branch {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--bsess-branch-gap);
   min-width: 0;
   max-width: 100%;
 }
+
+.bsess-branch .bico { width: var(--bsess-branch-icon); height: var(--bsess-branch-icon); }
 
 .bsess-permission {
   min-width: 0;
@@ -947,8 +967,10 @@
   text-overflow: ellipsis;
 }
 
-/* The account a session runs under, and the menu that moves its conversation to another. */
+/* The account a session runs under, and the menu that moves its conversation to another. Its hover fill reaches past its box, so its box is what is drawn and the gaps around it are the header's. */
 .bsess .bsess-account {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
@@ -956,17 +978,24 @@
   min-width: 0;
   max-width: 28ch;
   height: 24px;
-  margin: 0 -6px;
-  padding: 0 6px;
-  border-radius: var(--radius-control);
+  padding: 0;
   color: var(--fg-2);
+}
+
+.bsess .bsess-account::before {
+  content: '';
+  position: absolute;
+  inset: 0 -6px;
+  z-index: -1;
+  border-radius: var(--radius-control);
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 
-.bsess .bsess-account:hover:not(.is-switching), .bsess .bsess-account[aria-expanded='true'] { background: var(--raised); }
+.bsess .bsess-account:hover:not(.is-switching)::before, .bsess .bsess-account[aria-expanded='true']::before { background: var(--raised); }
 .bsess .bsess-account .bico { flex: none; color: var(--muted); }
-/* The meta row clips its overflow in a narrow header: the ring is drawn inside the label. */
-.bsess .bsess-head .bsess-account:focus-visible { outline-offset: -2px; }
+/* The meta row clips its overflow in a narrow header: the ring is drawn inside the fill. */
+.bsess .bsess-head .bsess-account:focus-visible { outline: none; }
+.bsess .bsess-head .bsess-account:focus-visible::before { outline: 2px solid var(--needs-you); outline-offset: -2px; }
 .bsess .bsess-account.is-switching { cursor: progress; }
 
 .bsess-account-name {
@@ -1212,5 +1241,5 @@
   .bsess .bsess-small { transition-property: opacity; }
   .bspin { animation: none; border-color: var(--primary-fg); opacity: 0.6; }
   .bsess-account-spin { animation: none; border-color: var(--muted); }
-  .bsess .bsess-account { transition-property: opacity; }
+  .bsess .bsess-account::before { transition-property: opacity; }
 }
