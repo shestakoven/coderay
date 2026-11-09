@@ -218,6 +218,19 @@ describe('BoardStore', () => {
       expect(open().read().cards[card.id]!.color ?? null).toBeNull();
     });
 
+    it('a card colour survives other card patches', () => {
+      const { path, open, store } = setup();
+      seed(path, ['a']);
+      const card = store.addCard('a', input('Fix login'));
+      store.updateCard(card.id, { color: 'violet' });
+
+      for (const patch of [{ title: 'Renamed', titleSource: 'owner' as const }, { engineSessionId: 'session-1' }, { workTop: '/w/top' }]) {
+        expect(store.updateCard(card.id, patch).color).toBe('violet');
+        expect(open().read().cards[card.id]!.color).toBe('violet');
+      }
+      expect(open().read().cards[card.id]).toMatchObject({ title: 'Renamed', engineSessionId: 'session-1', workTop: '/w/top', color: 'violet' });
+    });
+
     it('a board file with an unknown card colour loads the card without a colour', () => {
       const { path, open, store } = setup();
       seed(path, ['a']);
