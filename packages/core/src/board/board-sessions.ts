@@ -276,6 +276,7 @@ export class BoardSessions {
   /**
    * The same conversation under another account: the process stops, the conversation is copied into the account's home and resumed there.
    * One that cannot be copied resumes under the account it had, and the refusal says why.
+   * A card with no conversation yet has nothing to carry: it starts fresh under the account.
    */
   switchAccount(cardId: string, accountId: string | null, cols: number, rows: number): Promise<void> {
     return this.serial(cardId, async () => {
@@ -283,8 +284,16 @@ export class BoardSessions {
       if (card.engine === 'shell') throw new BoardError('Terminal cards have no account.');
       const to = this.homeOfCard({ ...card, accountId });
       if (to === null) throw new BoardError('That account no longer exists.');
-      if (!this.resumable(card)) throw new BoardError('Nothing to carry yet: send one prompt first.');
       if (accountId === card.accountId) return;
+      if (!this.resumable(card)) {
+        await this.halt(cardId);
+        const engineSessionId = card.engine === 'claude' ? randomUUID() : null;
+        this.launch({ ...card, accountId, engineSessionId }, false, cols, rows);
+        this.options.store.updateCard(cardId, { accountId, engineSessionId });
+        this.hear({ cardId, signal: 'start', resumed: false });
+        this.emit();
+        return;
+      }
       const from = this.homeOf(card.engine, card.accountId);
       await this.halt(cardId);
       try {

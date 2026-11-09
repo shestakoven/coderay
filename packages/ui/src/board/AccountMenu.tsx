@@ -51,7 +51,7 @@ export function AccountMenu({ card, accounts, anchor, onPick, onClose }: {
   const [place, setPlace] = useState<CSSProperties | null>(null);
   useDismiss(ref, onClose);
   const choices = accountChoices(card, accounts);
-  // claude has nothing to carry until its first prompt is in the transcript.
+  // With no conversation yet a switch starts the CLI fresh under the account.
   const carries = card.resumable ?? card.engineSessionId !== null;
 
   useLayoutEffect(() => {
@@ -95,7 +95,7 @@ export function AccountMenu({ card, accounts, anchor, onPick, onClose }: {
 
   return (
     <div className="bmenu bcard-menu baccount-menu" role="menu" aria-label="Account" ref={ref} style={place ?? { left: 0, top: 0 }} onKeyDown={onKeyDown}>
-      <div className="bmenu-caption" role="presentation">{carries ? 'Continue this conversation under' : 'Send one prompt first: there is nothing to carry yet.'}</div>
+      <div className="bmenu-caption" role="presentation">{carries ? 'Continue this conversation under' : 'Run this session under'}</div>
       {choices.map((choice) => {
         const checked = choice.id === card.accountId;
         return (
@@ -106,7 +106,6 @@ export function AccountMenu({ card, accounts, anchor, onPick, onClose }: {
             className="bmenu-item"
             role="menuitemradio"
             aria-checked={checked}
-            disabled={!checked && !carries}
             data-label={choice.label}
             title={choice.label}
             onClick={() => {
