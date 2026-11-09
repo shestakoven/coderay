@@ -73,7 +73,7 @@ async function settle(): Promise<void> {
 }
 
 async function startCard(r: Rig, engine: CardEngine = 'claude', accountId: string | null = null): Promise<string> {
-  const id = await r.sessions.start(r.columnId, { engine, accountId, model: null }, 100, 30);
+  const id = await r.sessions.start(r.columnId, { engine, accountId, model: engine === 'claude' ? 'claude-sonnet-4-5' : null }, 100, 30);
   r.sessions.connected(id);
   return id;
 }
@@ -196,7 +196,7 @@ describe('context use of a card', () => {
     await send(r, codex, 'turn-end', { sessionId: 'cx-1' });
     await send(r, opencode, 'turn-end', { sessionId: 'oc-1' });
     await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => expect([contextOf(r, signed), contextOf(r, codex), contextOf(r, opencode)]).toEqual([used(30_000), { used: 60_000, window: 258_400 }, used(20_000)]), { timeout: 5000 });
+    await vi.waitFor(() => expect([contextOf(r, signed), contextOf(r, codex), contextOf(r, opencode)]).toEqual([used(30_000), { used: 60_000, window: 258_400 }, { used: 20_000, window: null }]), { timeout: 5000 });
   });
   it("takes an opencode card's window from the models cache of its own home: System's or a signed account's", async () => {
     const r = await rig();
