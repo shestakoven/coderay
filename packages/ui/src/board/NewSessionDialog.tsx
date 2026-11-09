@@ -7,6 +7,8 @@ export interface SessionPick {
   engine: CardEngine;
   accountId: string | null;
   model: string | null;
+  /** Present and true when the owner asked to make this account the project's default for the engine. */
+  makeDefault?: boolean;
 }
 
 export interface LastPick {
@@ -92,9 +94,11 @@ interface Choice {
   account?: string | null;
   /** The model picked for each engine in this dialog; going to another engine and back keeps it. */
   models: Partial<Record<CardEngine, string | null>>;
+  /** Ticked "use for new sessions in this project"; going to another engine or account clears it. */
+  makeDefault?: boolean;
 }
 
-const FOCUSABLE = 'button:not(:disabled), select:not(:disabled)';
+const FOCUSABLE = 'button:not(:disabled), select:not(:disabled), input:not(:disabled)';
 
 export function NewSessionDialog({ engines, accounts, models, launch, last, projectRoot = '', onStart, onCancel }: NewSessionDialogProps) {
   const titleId = useId();
@@ -104,7 +108,8 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, proj
   const opener = useRef(document.activeElement as HTMLElement | null);
   const [focusToken, setFocusToken] = useState(0);
 
-  const listed: CardEngine[] = [...AGENT_ENGINES.filter((engine) => engines.some((status) => status.engine === engine)), 'shell'];
+  const hidden = launch.effective.hiddenEngines;
+  const listed: CardEngine[] = [...AGENT_ENGINES.filter((engine) => !hidden.includes(engine) && engines.some((status) => status.engine === engine)), 'shell'];
   const statusOf = (engine: CardEngine) => engines.find((status) => status.engine === engine);
   const ready = (engine: CardEngine) => engine === 'shell' || statusOf(engine)?.state === 'ready';
 
@@ -118,6 +123,7 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, proj
   const picked = choice.models[engine];
   const model = isShell ? null : picked !== undefined ? picked : (rememberedModel(projectRoot, engine) ?? (last?.engine === engine ? last.model : null));
   const canStart = ready(engine);
+  const offerDefault = !isShell && accountId !== prefillAccount(engine, launch, accounts);
 
   const engineAccounts = accounts.find((entry) => entry.engine === engine)?.accounts ?? [];
   const engineModels = models.filter((entry) => entry.engine === engine);
@@ -141,13 +147,15 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, proj
   const start = () => {
     if (!canStart) return;
     if (!isShell) rememberModel(projectRoot, engine, model);
-    onStart({ engine, accountId, model });
+    onStart({ engine, accountId, model, ...(offerDefault && choice.makeDefault ? { makeDefault: true } : {}) });
   };
 
   const onAccount = (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.currentTarget.value;
-    setChoice((current) => ({ ...current, account: value === '' ? null : value }));
+    setChoice((current) => ({ ...current, account: value === '' ? null : value, makeDefault: false }));
   };
+
+  const onMakeDefault = () => setChoice((current) => ({ ...current, makeDefault: !current.makeDefault }));
 
   const onModel = (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.currentTarget.value;
@@ -241,6 +249,12 @@ export function NewSessionDialog({ engines, accounts, models, launch, last, proj
                 ))}
               </select>
             </label>
+            {offerDefault && (
+              <label className="cr-check bdialog-check">
+                <input type="checkbox" checked={choice.makeDefault === true} onChange={onMakeDefault} />
+                <span>Use for new {ENGINE_NAMES[engine]} sessions in this project</span>
+              </label>
+            )}
             <label className="bfield">
               <span className="bdialog-label">Model</span>
               <select aria-label="Model" value={model ?? ''} onChange={onModel}>

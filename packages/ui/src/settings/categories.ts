@@ -12,7 +12,7 @@ export interface Category {
 
 export const CATEGORIES: Category[] = [
   { id: 'agent', label: 'Agent control', icon: 'shield', intro: 'What happens when the agent writes outside the plan you approved, and which plans go through without a click.' },
-  { id: 'sessions', label: 'Sessions', icon: 'terminal', intro: 'How a session starts from the board: its permission mode, and which account each engine signs in with.' },
+  { id: 'sessions', label: 'Sessions', icon: 'terminal', intro: 'How a session starts from the board: which agents it offers, its permission mode, and which account each engine signs in with.' },
   { id: 'mcp', label: 'MCP servers', icon: 'server', intro: 'Tools the agent can call. Project servers run only after you approve them on this machine.' },
   { id: 'paths', label: 'Paths', icon: 'folder', intro: 'Which files CodeRay protects, which it only records, and which places outside the project the agent may write to.' },
   { id: 'accounts', label: 'Accounts', icon: 'user', intro: 'The sign-in each engine runs under: System uses the engine\'s own, or add accounts of your own.' },
@@ -40,7 +40,7 @@ export interface Block {
 export const BLOCKS: Block[] = [
   { id: 'mode', category: 'agent', title: 'When the agent writes outside the plan', help: 'Choose whether such a write is blocked, asked about, or allowed and flagged.', keywords: ['control mode', 'block', 'ask', 'allow', 'flag', 'out of plan', 'policy', 'watchdog'] },
   { id: 'auto-approve', category: 'agent', title: 'Approve small plans automatically', help: 'Plans that touch only a few ordinary files start without asking.', keywords: ['auto approve', 'automatic', 'plan', 'files', 'limit'] },
-  { id: 'sessions', category: 'sessions', title: 'Defaults for new sessions', help: 'Set for CodeRay as a whole and for this project; the project wins.', keywords: ['session', 'board', 'permission', 'mode', 'allow', 'edits', 'commands', 'cli', 'account', 'sign in', 'default', 'engine', 'claude', 'codex', 'opencode', 'system'] },
+  { id: 'sessions', category: 'sessions', title: 'Defaults for new sessions', help: 'Set for CodeRay as a whole and for this project; the project wins.', keywords: ['session', 'board', 'permission', 'mode', 'allow', 'edits', 'commands', 'cli', 'account', 'sign in', 'default', 'engine', 'claude', 'codex', 'opencode', 'system', 'agents', 'show', 'hide', 'enable', 'disable'] },
   { id: 'guarded', category: 'paths', title: 'Guarded paths', help: 'Always enforced, even when gitignored.', keywords: ['protect', 'gitignore', 'env', 'secrets', 'hooks', 'enforced', 'glob', 'pattern'] },
   { id: 'harness', category: 'paths', title: 'Harness paths', help: 'Plugin state CodeRay records but never enforces.', keywords: ['plugin', 'state', 'recorded', 'omc', 'gitignore', 'glob', 'pattern'] },
   { id: 'outside-allowed', category: 'paths', title: 'Allowed outside the project', help: 'Places the agent may write to without leaving the plan.', keywords: ['outside', 'absolute', 'home', 'temp', 'directory', 'folder'] },

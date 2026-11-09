@@ -171,14 +171,20 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
   const engineLists = settings ? engineAccounts(settings.accounts) : [];
   const listOf = (id: BlockId) => engineLists.find((list) => list.engine === ACCOUNT_BLOCKS[id]);
   // A block shows when it has something to show: Claude Code's servers when there are any, an engine's accounts when the core runs it.
-  const shown = (id: BlockId): boolean => (id === 'sessions' ? hasSessions : id === 'claude-code-servers' ? hasClaudeRows : ACCOUNT_BLOCKS[id] === undefined || listOf(id) !== undefined);
+  const hiddenEngines = launch?.effective.hiddenEngines ?? [];
+  const shown = (id: BlockId): boolean => {
+    if (id === 'sessions') return hasSessions;
+    if (id === 'claude-code-servers') return hasClaudeRows;
+    const engine = ACCOUNT_BLOCKS[id];
+    return engine === undefined || (listOf(id) !== undefined && !hiddenEngines.includes(engine));
+  };
   const matched = useMemo(() => matchBlocks(query, {
     'mcp-servers': (settings?.servers ?? []).map((server) => server.name),
     'claude-code-servers': (settings?.claudeCodeServers ?? []).map((server) => server.name),
     accounts: (listOf('accounts')?.accounts ?? []).map((account) => account.email),
     'accounts-codex': (listOf('accounts-codex')?.accounts ?? []).map((account) => account.email),
     'accounts-opencode': (listOf('accounts-opencode')?.accounts ?? []).map((account) => account.email),
-  }).filter((block) => shown(block.id)), [query, settings, hasClaudeRows, hasSessions]);
+  }).filter((block) => shown(block.id)), [query, settings, hasClaudeRows, hasSessions, launch]);
   const counts = countByCategory(matched);
   const visible: BlockId[] = searching ? matched.map((block) => block.id) : blocksOf(category).map((block) => block.id).filter(shown);
   const showsPolicy = visible.some((id) => POLICY_BLOCKS.includes(id));
@@ -432,7 +438,9 @@ export function SettingsPanel({ settings, lastResult, providers, loadProviders, 
                         {renderBlocks(matched.filter((block) => block.category === item.id).map((block) => block.id))}
                       </div>
                     ))
-                  : renderBlocks(visible)}
+                  : visible.length === 0
+                    ? <p className="sw-empty">Every agent is hidden, so no accounts are listed. <button type="button" className="sw-link" onClick={() => choose('sessions')}>Choose agents in Sessions</button></p>
+                    : renderBlocks(visible)}
               </div>
             )}
           </div>

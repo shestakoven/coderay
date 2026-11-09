@@ -767,6 +767,8 @@ svg.tag-disc {
 
 .bfield { display: contents; }
 
+.bdialog-check { grid-column: 2; margin-top: calc(var(--space-1) * -1); }
+
 .bfield select {
   height: 32px;
   min-width: 0;

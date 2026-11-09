@@ -25,6 +25,16 @@ function parseAccounts(value: unknown): DefaultAccounts | string {
   return accounts;
 }
 
+function parseHidden(value: unknown): EngineId[] | string {
+  if (!Array.isArray(value)) return '"hiddenEngines" must be an array of engine ids';
+  const hidden: EngineId[] = [];
+  for (const engine of value) {
+    if (!isEngineId(engine)) return `"hiddenEngines" has an unknown engine "${String(engine)}"`;
+    if (!hidden.includes(engine)) hidden.push(engine);
+  }
+  return hidden;
+}
+
 export function parseLaunchSettings(raw: unknown): LaunchSettings | string {
   if (!isRecord(raw)) return 'the launch settings must be a JSON object';
   const settings: LaunchSettings = {};
@@ -36,6 +46,10 @@ export function parseLaunchSettings(raw: unknown): LaunchSettings | string {
       const accounts = parseAccounts(value);
       if (typeof accounts === 'string') return accounts;
       settings.defaultAccounts = accounts;
+    } else if (key === 'hiddenEngines') {
+      const hidden = parseHidden(value);
+      if (typeof hidden === 'string') return hidden;
+      settings.hiddenEngines = hidden;
     } else {
       return `unknown launch setting "${key}"`;
     }
@@ -61,6 +75,7 @@ export class LaunchSettingsStore {
       effective: {
         permission: project.permission ?? ide.permission ?? 'cli',
         defaultAccounts: { ...ide.defaultAccounts, ...project.defaultAccounts },
+        hiddenEngines: project.hiddenEngines ?? ide.hiddenEngines ?? [],
       },
     };
   }

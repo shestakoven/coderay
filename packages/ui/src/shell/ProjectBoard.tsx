@@ -58,7 +58,7 @@ const permissionLabel = (choice: PermissionChoice): string => (choice === 'cli' 
 // Until a terminal has been fitted, a new session starts at about the size of a board session on a laptop screen.
 const START_SIZE = { cols: 120, rows: 32 };
 const NOTICE_MS = 10_000;
-const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
+const NO_LAUNCH: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {}, hiddenEngines: [] } };
 const NO_LIMITS: LimitWindow[] = [];
 const NO_NOTES: PlanNote[] = [];
 const NO_QUESTIONS: AskedQuestion[] = [];
@@ -631,6 +631,15 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
             saveLastPick(storage(), project.id, { engine: pick.engine, model: pick.model });
             const columnId = newIn;
             setNewIn(null);
+            if (pick.makeDefault && pick.engine !== 'shell' && launch) {
+              const { engine, accountId } = pick;
+              send({
+                type: 'launch.settings.save',
+                requestId: crypto.randomUUID(),
+                level: 'project',
+                settings: { ...launch.project, defaultAccounts: { ...launch.project.defaultAccounts, [engine]: accountId } },
+              });
+            }
             start(columnId, pick);
           }}
           onCancel={() => setNewIn(null)}

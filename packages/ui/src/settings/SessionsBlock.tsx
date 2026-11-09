@@ -12,7 +12,7 @@ interface Sent {
   requestId: string;
   settings: LaunchSettings;
   base: LaunchSettingsView;
-  /** The control it changed: the permission mode, or an engine's account. */
+  /** The control it changed: the permission mode, the shown agents, or an engine's account. */
   field: string;
   // The send failed (no connection), or the core did not answer in time.
   unsent: boolean;
@@ -32,6 +32,7 @@ export const PERMISSIONS: { value: PermissionChoice; label: string }[] = [
   { value: 'all', label: 'Allow everything' },
 ];
 const SAME = 'same';
+const AGENTS = 'agents';
 
 // Account ids carry the prefix, so no id can be mistaken for a choice.
 const ACTIVE = 'active';
@@ -142,6 +143,14 @@ export function SessionsBlock({ launch, accounts, send, error }: {
 
   const ide = current('ide');
   const project = current('project');
+  const hidden = ide.hiddenEngines ?? [];
+  const offered = accounts.filter((entry) => !hidden.includes(entry.engine));
+
+  // A change while the last one is still on its way is dropped, so the focus stays on the box.
+  const toggleAgent = (engine: EngineId): void => {
+    if (waiting('ide')) return;
+    save('ide', AGENTS, { ...ide, hiddenEngines: hidden.includes(engine) ? hidden.filter((id) => id !== engine) : [...hidden, engine] });
+  };
   const errors = (['ide', 'project'] as const).flatMap((level) => {
     const text = failure(level);
     return text === null ? [] : [{ level, text }];
@@ -150,6 +159,25 @@ export function SessionsBlock({ launch, accounts, send, error }: {
   return (
     <Setting id="sessions" title={block.title} help={block.help}>
       <div className="ss">
+        {accounts.length > 0 && (
+          <div className="ss-group" aria-busy={waiting('ide')}>
+            <span className="ss-head">
+              <h4 className="ss-title">Agents to show</h4>
+              <span className="sw-field-help">All projects</span>
+              {isSaved('ide', AGENTS) && <span className="ss-saved" role="status">Saved</span>}
+            </span>
+            <div className="ss-agents" role="group" aria-label="Agents to show">
+              {accounts.map((entry) => (
+                <label key={entry.engine} className="cr-check">
+                  <input type="checkbox" checked={!hidden.includes(entry.engine)} onChange={() => toggleAgent(entry.engine)} />
+                  <span>{ENGINE_NAMES[entry.engine]}</span>
+                </label>
+              ))}
+            </div>
+            <p className="sw-field-help">Hidden agents leave the new-session list and the account pickers. Sessions already on the board stay.</p>
+            {offered.length === 0 && <p className="sw-field-help">Every agent is hidden, so New session offers Terminal only.</p>}
+          </div>
+        )}
         <div className="ss-group">
           <h4 className="ss-title">Permission mode</h4>
           <div className="ss-pick">
@@ -178,11 +206,11 @@ export function SessionsBlock({ launch, accounts, send, error }: {
           {(ide.permission === 'edits' || project.permission === 'edits') && <p className="sw-field-help">{CODEX_EDITS_NOTE}</p>}
           <p className="sw-field-help">Running sessions keep the mode they started with.</p>
         </div>
-        {accounts.length > 0 && (
+        {offered.length > 0 && (
           <div className="ss-group">
             <h4 className="ss-title">Default account for this project</h4>
             <div className="ss-pick">
-              {accounts.map((entry) => {
+              {offered.map((entry) => {
                 const choice = accountChoice(project, entry.engine);
                 // A default that names a removed account still shows, so the select says what is saved.
                 const removed = choice.startsWith(ID) && !entry.accounts.some((account) => ID + account.id === choice);

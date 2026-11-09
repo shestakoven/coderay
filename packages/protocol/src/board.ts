@@ -53,12 +53,14 @@ export const CODEX_EDITS_NOTE = 'Codex has no exact match: edits inside the work
 export interface LaunchSettings {
   permission?: PermissionChoice;
   defaultAccounts?: Partial<Record<EngineId, string | null>>;
+  /** Agents left out of the pickers; absent or empty shows every agent. Terminal is not an agent and is never hidden. */
+  hiddenEngines?: EngineId[];
 }
 
 export interface LaunchSettingsView {
   ide: LaunchSettings;
   project: LaunchSettings;
-  effective: { permission: PermissionChoice; defaultAccounts: Partial<Record<EngineId, string | null>> };
+  effective: { permission: PermissionChoice; defaultAccounts: Partial<Record<EngineId, string | null>>; hiddenEngines: EngineId[] };
 }
 
 export const DEFAULT_COLUMNS: readonly string[] = ['To do', 'In progress', 'Review', 'Done'];

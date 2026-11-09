@@ -922,3 +922,20 @@ button.close-project { margin-right: auto; color: var(--fg); }
 .model-retry { padding: 0 6px; border: 0; border-radius: var(--r-1); background: none; color: var(--accent-hover); font-size: calc(11px * var(--fs-scale, 1)); }
 .model-retry:hover:not(:disabled) { background: var(--raised); }
 .model-retry:disabled { color: var(--muted); }
+
+/* A checkbox with its words: the whole row is the target, and a ticked box takes the primary button's off-white. */
+.cr-check { display: flex; align-items: flex-start; gap: var(--space-2); min-height: 28px; padding: 4px 0; color: var(--fg-2); line-height: 1.45; cursor: pointer; }
+.cr-check:hover { color: var(--fg); }
+.cr-check input {
+  appearance: none; position: relative; flex: none; width: 16px; height: 16px; margin: 2px 0 0; border: 1.5px solid var(--border-strong); border-radius: 4px; background: none; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.cr-check input::after {
+  content: ''; position: absolute; left: 3.5px; top: 0; width: 4px; height: 8px; border: solid var(--primary-fg); border-width: 0 1.5px 1.5px 0; opacity: 0; transform: rotate(45deg) scale(0.6);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.cr-check input:checked { background: var(--fg); border-color: var(--fg); }
+.cr-check input:checked::after { opacity: 1; transform: rotate(45deg) scale(1); }
+.cr-check:hover input:not(:checked) { border-color: var(--muted); }
+.cr-check input:focus-visible { outline: 2px solid var(--needs-you); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .cr-check input, .cr-check input::after { transition: none; } }
