@@ -167,13 +167,15 @@ describe('main.ts --hub', { timeout: 180_000 }, () => {
     const env = prepare();
     onTestFinished(() => killAllUnder(env.base));
     const a = scratchProject(env.base, 'alpha');
+    // Started with --project, the hub still brings back the colour saved for that folder.
+    writeOpenProjects(env.home, serializeOpenProjects({ roots: [], activeRoot: null, colors: { [a]: 'violet' } }));
     const port = await freePort();
     const hubProcess = startHubProcess(env, port, [a]);
     onTestFinished(async () => { await hubProcess.stop(); });
 
     const hub = await connectHub(port, hubProcess.output);
     const [project] = await waitFor(() => runningIn(hub.latest(), [a]), `the project running; output:\n${hubProcess.output.text}`, 120_000) as [HubProject];
-    expect(project.color).toBeNull();
+    expect(project.color).toBe('violet');
 
     hub.send({ type: 'hub.color', id: project.id, color: 'teal' });
     expect(await waitFor(() => hub.latest()?.projects.find((p) => p.root === a)?.color === 'teal' || undefined, 'a snapshot with the colour', 15_000)).toBe(true);
