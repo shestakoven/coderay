@@ -190,4 +190,14 @@ describe('SessionsBlock', () => {
     toggle('Codex');
     expect(selectLabels()).toEqual([CODERAY, PROJECT, CLAUDE, CODEX, OPENCODE]);
   });
+
+  it('with every agent hidden the agents stay switchable and no default-account group is left', () => {
+    const { boxes, toggle, selectLabels, text } = mountBlock({ hiddenEngines: ['claude', 'codex', 'opencode'] }, {});
+
+    expect(boxes().map(isOn)).toEqual([false, false, false]);
+    expect([selectLabels(), text().includes('Default account for this project')]).toEqual([[CODERAY, PROJECT], false]);
+
+    toggle('Codex');
+    expect([selectLabels(), text().includes('Default account for this project')]).toEqual([[CODERAY, PROJECT, CODEX], true]);
+  });
 });

@@ -123,10 +123,11 @@ function mountBoard() {
   const select = () => screen.find((host) => host.tag === 'select' && host.props['aria-label'] === 'Account')!;
   const sent = () => link.send.mock.calls.map(([message]) => message as ClientMessage);
 
-  /** Opens the dialog, picks the account whose option reads `account`, optionally ticks the default box, and starts with Enter. Returns what the board sent since. */
-  const startWith = (account: string, tick: boolean): ClientMessage[] => {
+  /** Opens the dialog, picks the engine (Claude when not named) and the account whose option reads `account`, optionally ticks the default box, and starts with Enter. Returns what the board sent since. */
+  const startWith = (account: string, tick: boolean, engine?: string): ClientMessage[] => {
     link.send.mockClear();
     screen.fire(screen.find((host) => host.tag === 'button' && textOf(host).includes('New session'))!, 'onClick');
+    if (engine) screen.fire(radios().find((host) => textOf(host).includes(engine))!, 'onClick');
     const option = descendants(select()).find((host) => host.tag === 'option' && textOf(host).includes(account))!;
     screen.type(select(), String(option.props.value ?? textOf(option)));
     if (tick) {
@@ -169,6 +170,13 @@ describe('ProjectBoard and the default account', () => {
       { type: 'launch.settings.save', requestId: expect.stringMatching(/.+/), level: 'project', settings: { permission: 'edits', defaultAccounts: { codex: 'cx-1', claude: null } } },
     ]);
     expect(starts(refused)).toEqual([expect.objectContaining({ engine: 'claude', accountId: null, columnId: 'col-todo' })]);
+
+    // The default belongs to the engine that was picked: Codex's null replaces its cx-1 and Claude gets nothing.
+    const codex = startWith('System', true, 'Codex');
+    expect(saves(codex)).toEqual([
+      { type: 'launch.settings.save', requestId: expect.stringMatching(/.+/), level: 'project', settings: { permission: 'edits', defaultAccounts: { codex: null } } },
+    ]);
+    expect(starts(codex)).toEqual([expect.objectContaining({ engine: 'codex', accountId: null, columnId: 'col-todo' })]);
 
     // Each message is its own request.
     const ids = [...saves(ticked), ...starts(ticked), ...saves(refused), ...starts(refused)].map((message) => (message as { requestId: string }).requestId);

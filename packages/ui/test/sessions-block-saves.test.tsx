@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BoardClientMessage, EngineAccountsView, LaunchSettings, LaunchSettingsView } from '@ide/protocol';
 import { SessionsBlock } from '../src/settings/SessionsBlock';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
+import { isCheckbox, toggleEvent } from './checkbox';
 
 // What a save does before the core answers it: the level waits, a failure shows in the block, and a second change builds on the first.
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
@@ -34,7 +35,11 @@ function mountBlock(ide: LaunchSettings, project: LaunchSettings, delivered = tr
   const saves = () => send.mock.calls.map(([message]) => message).filter((message) => message.type === 'launch.settings.save');
   const alerts = () => screen.all((host) => host.props.role === 'alert').map(textOf);
   const optionTexts = (label: string) => descendants(select(label)).filter((host) => host.tag === 'option').map(textOf);
-  return { state, send, select, pick, saves, alerts, optionTexts };
+  const toggleAgent = () => {
+    const box = screen.find(isCheckbox)!;
+    screen.fire(box, toggleEvent(box));
+  };
+  return { state, send, select, pick, saves, alerts, optionTexts, toggleAgent };
 }
 
 describe('SessionsBlock saves', () => {
@@ -93,5 +98,18 @@ describe('SessionsBlock saves', () => {
 
     expect(textOf(select(PROJECT).parent!)).toContain('Now: Allow edits, ask before commands');
     expect(optionTexts(CLAUDE)[0]).toBe('Same as CodeRay (me@corp.dev)');
+  });
+
+  it('takes one agent change at a time: the next waits for the core to answer the last', () => {
+    const { state, toggleAgent, saves } = mountBlock({}, {});
+    const hiddenSent = () => saves().map((message) => (message.type === 'launch.settings.save' ? message.settings.hiddenEngines : null));
+
+    toggleAgent();
+    toggleAgent();
+    expect(hiddenSent()).toEqual([['claude']]);
+
+    state.launch = viewOf({ hiddenEngines: ['claude'] }, {});
+    toggleAgent();
+    expect(hiddenSent()).toEqual([['claude'], []]);
   });
 });
