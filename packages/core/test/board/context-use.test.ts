@@ -39,6 +39,14 @@ describe('claude context', () => {
     expect(await claudeContext(path, 'sonnet')).toEqual({ used: 250_005, window: 1_000_000 });
   });
 
+  it('is a 1M window for the Opus 5 family and for any model that carries [1m], 200k for the rest', async () => {
+    const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant({ input_tokens: 600, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 110_000 })]);
+    const windows = async (model: string) => (await claudeContext(path, model))?.window;
+    expect(await claudeContext(path, 'claude-opus-5-5')).toEqual({ used: 114_600, window: 1_000_000 });
+    expect([await windows('claude-opus-5-5[1m]'), await windows('claude-sonnet-4-5'), await windows('claude-opus-4-8')]).toEqual([1_000_000, 200_000, 200_000]);
+    expect([claudeWindow('claude-opus-5-5'), claudeWindow('claude-opus-5-5[1m]'), claudeWindow('claude-sonnet-4-5')]).toEqual([1_000_000, 1_000_000, 200_000]);
+  });
+
   it("is the last request's count when one answer ran several requests: their iterations are not added up", async () => {
     const request = (cacheRead: number) => ({ type: 'message', input_tokens: 3, cache_creation_input_tokens: 0, cache_read_input_tokens: cacheRead, output_tokens: 20 });
     const iterations = [request(30_000), request(30_000), request(31_000)];

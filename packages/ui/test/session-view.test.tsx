@@ -314,6 +314,19 @@ describe('SessionView', () => {
     expect([before > 1, slots()]).toEqual([true, before]);
   });
 
+  it('shows the raw context numbers in the tooltip: tokens in k to one decimal, the window as 200k or 1M', () => {
+    const bare = card('k1', 'working', { engine: 'claude' });
+    const context = (used: number, window: number) => {
+      const mounted = mountView({ ...bare, control: { ...bare.control, context: { used, window } } });
+      const shown = mounted.screen.find((host) => String(host.props.className ?? '').split(' ').includes('bctx'))!;
+      const result = [shown.props.title, textOf(shown)];
+      mounted.screen.unmount();
+      return result;
+    };
+
+    expect([context(114_600, 1_000_000), context(131_400, 200_000)]).toEqual([['114.6k of 1M tokens', '11% context'], ['131.4k of 200k tokens', '66% context']]);
+  });
+
   it('shows the permission label in the header only when there is one, with no empty slot otherwise', () => {
     const header = (permissionLabel: string) => {
       const mounted = mountView(card('k1', 'working', { engine: 'claude' }), true, { permissionLabel });
