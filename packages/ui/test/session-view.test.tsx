@@ -384,4 +384,16 @@ describe('SessionView', () => {
     update({ card: { ...view, color: null } });
     expect(dots()).toHaveLength(0);
   });
+
+  it('the header menu offers the colour row; picking sends board.card.color for this card and closes the menu', () => {
+    const { screen, send } = mountView(card('p1', 'working', { color: 'blue' }), false);
+    const menu = () => screen.find((host) => host.props.role === 'menu');
+    const radio = (name: string) => screen.all((host) => host.props.role === 'radio').find((host) => host.props['aria-label'] === name)!;
+
+    screen.fire(screen.find((host) => host.props['aria-haspopup'] === 'menu')!, 'onClick');
+    expect(screen.find((host) => host.props.role === 'radiogroup')?.props['aria-label']).toBe('Session colour');
+    expect(String(radio('Blue').props['aria-checked'])).toBe('true');
+    screen.fire(radio('Pink'), 'onClick');
+    expect([send.mock.calls.map(([message]) => message), menu()]).toEqual([[{ type: 'board.card.color', cardId: 'p1', color: 'pink' }], undefined]);
+  });
 });

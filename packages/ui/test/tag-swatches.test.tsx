@@ -89,9 +89,9 @@ describe('TagSwatches', () => {
     expect(moves.map(([key]) => press(key))).toEqual(moves.map(([, name]) => ({ prevented: true, focused: [name], stops: [name] })));
     expect(onPick).not.toHaveBeenCalled();
 
-    // Enter picks Teal, which has the focus, not Blue, which is the current colour; a key the swatch leaves alone clicks a button, as the browser does.
+    // Enter and Space pick Teal, which has the focus, not Blue, which is the current colour; a key the swatch leaves alone clicks a button, as the browser does.
     const teal = radio('Teal');
-    if (!screen.fire(teal, 'onKeyDown', { key: 'Enter' }).prevented) screen.fire(teal, 'onClick');
-    expect(onPick.mock.calls).toEqual([['teal']]);
+    for (const key of ['Enter', ' ']) if (!screen.fire(teal, 'onKeyDown', { key }).prevented) screen.fire(teal, 'onClick');
+    expect(onPick.mock.calls).toEqual([['teal'], ['teal']]);
   });
 });
