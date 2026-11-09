@@ -62,7 +62,7 @@ async function dragAt(page: Page, head: string, controls: string): Promise<{ str
         return { control: element.textContent?.trim() ?? '', drag: at(rect.left + rect.width / 2, rect.top + rect.height / 2) };
       }),
     };
-  }, [head, controls]);
+  }, [head, controls] as const);
 }
 
 const CONTROLS = 'button, [role="tab"], input, a';
