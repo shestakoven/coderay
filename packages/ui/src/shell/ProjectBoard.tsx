@@ -493,6 +493,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
       <div className="pboard-body" inert={onboarding}>
         <header className={shownView === 'board' ? 'pb-head on-board' : 'pb-head'} hidden={sessionShown}>
           <div className="pb-title">
+            {project.color && <span className="tag-dot pb-tag" data-tag={project.color} aria-hidden="true" />}
             <h1 className="pb-name" title={project.root}>{name}</h1>
             {branch && (
               <span className="pb-branch" title={gitStatus?.detached ? `Detached at ${branch}` : branch}>

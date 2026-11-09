@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
-import type { HubProject, LimitWindow } from '@ide/protocol';
+import type { HubProject, LimitWindow, TagColor } from '@ide/protocol';
+import { TagSwatches } from '../board/TagSwatches';
 import { UsageMeter } from '../chat/UsageMeter';
 import type { ProjectKind, ProjectStatus } from '../project/project-status';
 import { projectLetter } from '../project/projects-state';
@@ -24,6 +25,7 @@ export interface ProjectSidebarProps {
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onReorder: (ids: string[]) => void;
+  onColor: (id: string, color: TagColor | null) => void;
   onNew: (anchor: HTMLElement) => void;
   onSettings: () => void;
   onSearch?: () => void;
@@ -68,8 +70,8 @@ function useCollapsed(): [boolean, () => void] {
 const DOT_KINDS = new Set<ProjectKind>(['working', 'error', 'failed', 'unread']);
 
 const ROW_GAP = 2;
-const MENU_WIDTH = 180;
-const MENU_HEIGHT = 44;
+const MENU_WIDTH = 224;
+const MENU_HEIGHT = 84;
 
 const Svg = ({ children, className = 'sico' }: { children: ReactNode; className?: string }) => (
   <svg className={className} viewBox="0 0 16 16" aria-hidden="true">{children}</svg>
@@ -80,7 +82,7 @@ const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.
 const FolderIcon = () => <Svg><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" /></Svg>;
 const SidebarIcon = () => <Svg><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></Svg>;
 const GearIcon = () => (
-  <Svg><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4" /></Svg>
+  <Svg><circle cx="8" cy="8" r="2" /><path d="M6.83 2.93 7.01 1.37A6.7 6.7 0 0 1 8.99 1.37L9.17 2.93A5.2 5.2 0 0 1 10.76 3.59L11.99 2.61A6.7 6.7 0 0 1 13.39 4.01L12.41 5.24A5.2 5.2 0 0 1 13.07 6.83L14.63 7.01A6.7 6.7 0 0 1 14.63 8.99L13.07 9.17A5.2 5.2 0 0 1 12.41 10.76L13.39 11.99A6.7 6.7 0 0 1 11.99 13.39L10.76 12.41A5.2 5.2 0 0 1 9.17 13.07L8.99 14.63A6.7 6.7 0 0 1 7.01 14.63L6.83 13.07A5.2 5.2 0 0 1 5.24 12.41L4.01 13.39A6.7 6.7 0 0 1 2.61 11.99L3.59 10.76A5.2 5.2 0 0 1 2.93 9.17L1.37 8.99A6.7 6.7 0 0 1 1.37 7.01L2.93 6.83A5.2 5.2 0 0 1 3.59 5.24L2.61 4.01A6.7 6.7 0 0 1 4.01 2.61L5.24 3.59A5.2 5.2 0 0 1 6.83 2.93Z" /></Svg>
 );
 
 interface Drag {
@@ -92,12 +94,12 @@ interface Drag {
 }
 
 export function ProjectSidebar({
-  projects, labels, activeId, statusOf, badges, mac, newOpen = false, settingsCount = 0, limits, onActivate, onClose, onReorder, onNew, onSettings, onSearch,
+  projects, labels, activeId, statusOf, badges, mac, newOpen = false, settingsCount = 0, limits, onActivate, onClose, onReorder, onColor, onNew, onSettings, onSearch,
 }: ProjectSidebarProps) {
   const [drag, setDrag] = useState<{ id: string; dy: number; to: number } | null>(null);
   const start = useRef<Drag | null>(null);
   const justDragged = useRef(false);
-  const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; left: number; top: number; row: HTMLElement } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cmd = mac ? '⌘' : 'Ctrl';
   const [collapsed, toggleCollapsed] = useCollapsed();
@@ -107,14 +109,14 @@ export function ProjectSidebar({
     if (menu && !projects.some((project) => project.id === menu.id)) setMenu(null);
   }, [menu, projects]);
 
-  const openMenu = (id: string, x: number, y: number) => {
+  const openMenu = (id: string, row: HTMLElement, x: number, y: number) => {
     const left = Math.max(4, Math.min(x, window.innerWidth - MENU_WIDTH - 4));
     const top = Math.max(4, Math.min(y, window.innerHeight - MENU_HEIGHT - 4));
-    setMenu({ id, left, top });
+    setMenu({ id, left, top, row });
   };
   const onContextMenu = (event: MouseEvent<HTMLButtonElement>, id: string) => {
     event.preventDefault();
-    openMenu(id, event.clientX, event.clientY);
+    openMenu(id, event.currentTarget, event.clientX, event.clientY);
   };
 
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>, id: string, from: number) => {
@@ -149,7 +151,7 @@ export function ProjectSidebar({
     if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect();
-      openMenu(project.id, rect.left + 12, rect.bottom + 2);
+      openMenu(project.id, event.currentTarget, rect.left + 12, rect.bottom + 2);
       return;
     }
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
@@ -210,6 +212,7 @@ export function ProjectSidebar({
               aria-current={active ? 'page' : undefined}
               aria-description={status.kind === 'idle' ? undefined : status.line}
               data-project-id={project.id}
+              data-tag={project.color ?? undefined}
               data-tip={label}
               data-sub={status.kind === 'idle' ? undefined : status.line}
               data-keys={index < 9 ? `${cmd} ${index + 1}` : undefined}
@@ -255,9 +258,15 @@ export function ProjectSidebar({
           left={menu.left}
           top={menu.top}
           cmd={cmd}
+          color={menuProject.color}
+          onColor={(color) => {
+            setMenu(null);
+            onColor(menuProject.id, color);
+            menu.row.focus();
+          }}
           onCloseProject={() => { setMenu(null); onClose(menuProject.id); }}
           onDismiss={(reason) => {
-            if (reason === 'escape') rowOf(menuProject.id)?.focus();
+            if (reason === 'escape') menu.row.focus();
             setMenu(null);
           }}
         />
@@ -266,12 +275,16 @@ export function ProjectSidebar({
   );
 }
 
+const MENU_STOP = '[role="menuitem"], [role="radio"][tabindex="0"]';
+
 // Mounted only while open: useDismiss takes every Escape and outside press for as long as it is mounted.
-function ProjectMenu({ label, left, top, cmd, onCloseProject, onDismiss }: {
+function ProjectMenu({ label, left, top, cmd, color, onColor, onCloseProject, onDismiss }: {
   label: string;
   left: number;
   top: number;
   cmd: string;
+  color: TagColor | null;
+  onColor: (color: TagColor | null) => void;
   onCloseProject: () => void;
   onDismiss: (reason: 'escape' | 'outside') => void;
 }) {
@@ -283,20 +296,26 @@ function ProjectMenu({ label, left, top, cmd, onCloseProject, onDismiss }: {
   useLayoutEffect(() => {
     ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
   }, []);
-  return (
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Tab leaves the menu the way Escape does: a menu keeps no place in the tab order.
-    <div
-      ref={ref}
-      className="sh-side-menu"
-      role="menu"
-      aria-label={label}
-      style={{ left, top }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Tab') return;
-        event.preventDefault();
-        dismiss.current('escape');
-      }}
-    >
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      dismiss.current('escape');
+      return;
+    }
+    const stops = [...(ref.current?.querySelectorAll<HTMLElement>(MENU_STOP) ?? [])];
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: stops.length - 1 }[event.key];
+    if (to === undefined || stops.length === 0) return;
+    event.preventDefault();
+    stops[(to + stops.length) % stops.length]?.focus();
+  };
+
+  return (
+    <div ref={ref} className="sh-side-menu" role="menu" aria-label={label} style={{ left, top }} onKeyDown={onKeyDown}>
+      <TagSwatches value={color} label="Project colour" inMenu onPick={onColor} />
+      <div className="sh-side-menu-sep" role="separator" />
       <button type="button" role="menuitem" className="sh-side-menu-item" onClick={onCloseProject}>
         Close project
         <kbd className="sh-side-kbd">{`${cmd}W`}</kbd>

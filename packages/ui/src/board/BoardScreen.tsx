@@ -564,6 +564,10 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
             requestFocus('card', menuCard.id);
           }}
           onSwitchAccount={canSwitch(menuCard, accounts) ? () => setAccountMenu({ cardId: menuCard.id, anchor: menu.anchor }) : undefined}
+          onColor={(color) => {
+            send({ type: 'board.card.color', cardId: menuCard.id, color });
+            requestFocus('card', menuCard.id);
+          }}
           onDelete={() => setConfirming(menuCard.id)}
           onClose={closeMenu}
         />

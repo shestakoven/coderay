@@ -269,7 +269,7 @@
 .bmenu .bmenu-item:disabled { color: var(--muted); cursor: default; }
 
 /* A card's menu floats at its anchor or at the pointer, placed by CardMenu. */
-.bmenu.bcard-menu { position: fixed; right: auto; min-width: 184px; }
+.bmenu.bcard-menu { position: fixed; right: auto; min-width: 224px; }
 
 .bmenu-key {
   margin-left: auto;
@@ -283,6 +283,55 @@
   margin: var(--space-1) 2px;
   background: var(--border-strong);
 }
+
+/* A row of nine 24px targets holding 14px discs; a menu holding one is 224px wide. */
+.tag-swatches {
+  display: flex;
+  align-items: center;
+}
+
+.bmenu .tag-swatches, .sh-side-menu .tag-swatches { margin: 2px 0; }
+
+.tag-swatch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.tag-swatch:focus-visible {
+  outline: 2px solid var(--needs-you);
+  outline-offset: -1px;
+}
+
+.tag-disc {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--tag);
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+
+svg.tag-disc {
+  background: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.tag-swatch:hover .tag-disc { box-shadow: 0 0 0 2px var(--raised), 0 0 0 3.5px var(--border-strong); }
+.tag-swatch[aria-checked='true'] .tag-disc { box-shadow: 0 0 0 2px var(--raised), 0 0 0 3.5px var(--fg-2); }
+.tag-swatch[aria-checked='true'] { color: var(--fg-2); }
+.tag-swatch:not([data-tag]):hover { color: var(--fg-2); }
 
 .bcol-body {
   display: flex;
@@ -310,6 +359,14 @@
 }
 
 .bcard:hover { border-color: var(--border-strong); }
+
+/* A tag is quieter than any status: it tints the border and the card, and a needs-you card keeps its own border below. Mixed in oklab: a grey base has no hue of its own to pull the tag's toward it. */
+.bcard[data-tag] {
+  background: color-mix(in oklab, var(--tag) 6%, var(--surface));
+  border-color: color-mix(in oklab, var(--tag) 35%, var(--border));
+}
+
+.bcard[data-tag]:hover { border-color: color-mix(in oklab, var(--tag) 55%, var(--border-strong)); }
 .bcard.s-needs-you { border-color: color-mix(in oklch, var(--needs-you) 55%, transparent); }
 .bcard.s-needs-you:hover { border-color: var(--needs-you); }
 
@@ -331,6 +388,8 @@
   transition: none;
   will-change: transform;
 }
+
+.bcard.is-held[data-tag], .bcard.is-dragging[data-tag] { background: color-mix(in oklab, var(--tag) 7%, var(--raised)); border-color: transparent; }
 
 .bcard-title {
   display: flex;
@@ -876,6 +935,8 @@
 .bsess .bsess-title-btn:hover, .bsess .bsess-title-btn[aria-expanded='true'] { background: var(--raised); }
 .bsess .bsess-title-btn:active { background: var(--surface); }
 .bsess-title-btn .bico { color: var(--muted); }
+
+.bsess-title-btn .tag-dot { margin-right: 2px; }
 
 .bsess-title-text {
   min-width: 0;

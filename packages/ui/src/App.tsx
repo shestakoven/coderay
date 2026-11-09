@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { ClientMessage, HubProject, LimitWindow, ProjectInfo } from '@ide/protocol';
+import type { ClientMessage, HubProject, LimitWindow, ProjectInfo, TagColor } from '@ide/protocol';
 import { Tooltips } from './layout/Tooltips';
 import { TopBar } from './layout/TopBar';
 import { playChime } from './plan/chime';
@@ -395,6 +395,9 @@ export function App() {
     dispatchProjects({ type: 'order', ids });
     if (hub) control.current?.send({ type: 'hub.order', ids });
   };
+  const colorProject = (id: string, color: TagColor | null) => {
+    if (hub) control.current?.send({ type: 'hub.color', id, color });
+  };
   if (classic) {
     return (
       <div className="app shell">
@@ -456,6 +459,7 @@ export function App() {
         onActivate={activate}
         onClose={requestClose}
         onReorder={reorder}
+        onColor={colorProject}
         onNew={(anchor) => setMenu((current) => (current?.kind === 'new' ? null : { kind: 'new', anchor: anchorOf(anchor) }))}
         onSettings={() => setSettingsRequest((count) => count + 1)}
         onSearch={() => { setMenu(null); setPalette(true); }}

@@ -35,6 +35,15 @@
   --missing-text: oklch(0.786 0.096 14);
   --tint: 13%;
 
+  --tag-red: oklch(0.72 0.1 25);
+  --tag-orange: oklch(0.72 0.1 58);
+  --tag-yellow: oklch(0.76 0.1 100);
+  --tag-green: oklch(0.72 0.1 158);
+  --tag-teal: oklch(0.72 0.1 198);
+  --tag-blue: oklch(0.72 0.1 240);
+  --tag-violet: oklch(0.72 0.1 295);
+  --tag-pink: oklch(0.72 0.1 345);
+
   --dur-fast: 120ms; --dur-normal: 180ms; --dur-pane: 220ms;
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
 
@@ -57,6 +66,24 @@
   --on-accent: var(--primary-fg);
   font-family: var(--font-ui);
   font-size: calc(13px * var(--fs-scale, 1));
+}
+
+/* A colour tag on a project, a card or a swatch: the element sets --tag, what it paints with it is up to its own rules. */
+[data-tag='red'] { --tag: var(--tag-red); }
+[data-tag='orange'] { --tag: var(--tag-orange); }
+[data-tag='yellow'] { --tag: var(--tag-yellow); }
+[data-tag='green'] { --tag: var(--tag-green); }
+[data-tag='teal'] { --tag: var(--tag-teal); }
+[data-tag='blue'] { --tag: var(--tag-blue); }
+[data-tag='violet'] { --tag: var(--tag-violet); }
+[data-tag='pink'] { --tag: var(--tag-pink); }
+
+.tag-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tag);
 }
 
 * { box-sizing: border-box; }

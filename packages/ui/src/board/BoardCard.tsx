@@ -96,6 +96,7 @@ export function BoardCard({ card, models, account, held, drag, wantFocus, hintId
       className={className}
       style={style}
       data-card-id={card.id}
+      data-tag={card.color ?? undefined}
       role="button"
       tabIndex={0}
       aria-roledescription="session card"

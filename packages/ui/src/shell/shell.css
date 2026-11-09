@@ -121,6 +121,12 @@
 .sh-side-row .sico { color: var(--muted); }
 .sh-side-row.on .sico, .sh-side-row:hover .sico { color: var(--fg-2); }
 
+/* A tagged project: the folder takes the colour with a faint fill; the status marks keep their own hues. */
+.sh-side-project[data-tag] > .sico {
+  color: var(--tag);
+  fill: color-mix(in oklch, var(--tag) 14%, transparent);
+}
+
 .sh-side-name {
   flex: 1;
   min-width: 0;
@@ -230,7 +236,7 @@
 .sh-side-menu {
   position: fixed;
   z-index: 60;
-  min-width: 180px;
+  min-width: 224px;
   padding: var(--space-1);
   border-radius: var(--radius-control);
   background: var(--raised);
@@ -253,6 +259,12 @@
 }
 
 .sh-side-menu-item:hover, .sh-side-menu-item:focus-visible { background: color-mix(in oklch, var(--fg) 8%, transparent); outline: none; }
+
+.sh-side-menu-sep {
+  height: 1px;
+  margin: var(--space-1) 2px;
+  background: var(--border);
+}
 
 @keyframes sh-side-menu-in {
   from { opacity: 0; transform: scale(0.98); }
@@ -489,6 +501,13 @@
   font-weight: 600;
 }
 .sh-side.is-collapsed .sh-side-row.on .sh-side-letter { border-color: var(--muted); color: var(--fg); }
+.sh-side.is-collapsed .sh-side-project[data-tag] .sh-side-letter {
+  border-color: color-mix(in oklab, var(--tag) 45%, var(--border-strong));
+  background: color-mix(in oklch, var(--tag) 14%, transparent);
+  color: var(--tag);
+}
+
+.sh-side.is-collapsed .sh-side-project[data-tag].on .sh-side-letter { border-color: var(--tag); }
 .sh-side.is-collapsed .sh-side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
 .sh-side.is-collapsed .sh-side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
 .sh-side.is-collapsed .sh-side-foot { flex-direction: column; justify-content: center; gap: 2px; }

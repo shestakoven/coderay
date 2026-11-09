@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import type { CardView } from '@ide/protocol';
+import type { CardView, TagColor } from '@ide/protocol';
 import { useDismiss } from '../project/use-dismiss';
 import { isLive } from './board-model';
+import { TagSwatches } from './TagSwatches';
 import './board.css';
 
 export type MenuClose = 'escape' | 'outside' | 'pick' | 'tab';
 
-const MENU_ITEM = '[role="menuitem"]:not(:disabled)';
+// The colour row is one stop, the swatch that holds its tab stop.
+const MENU_ITEM = '[role="menuitem"]:not(:disabled), [role="radio"][tabindex="0"]';
 const EDGE = 8;
 const GAP = 4;
 
@@ -35,7 +37,7 @@ export function placeMenu(anchor: DOMRect, menu: { width: number; height: number
 }
 
 /** A card's actions, from its … button, a right-click or Shift+F10: arrows, Home and End move, a first letter jumps, Escape or Tab closes. */
-export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccount, onDelete, onClose }: {
+export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccount, onColor, onDelete, onClose }: {
   card: CardView;
   anchor: HTMLElement;
   /** Opens at the pointer, for a right-click; without it the menu hangs under the anchor. */
@@ -43,6 +45,7 @@ export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccoun
   onRename: () => void;
   onStop: () => void;
   onSwitchAccount?: () => void;
+  onColor: (color: TagColor | null) => void;
   onDelete: () => void;
   onClose: (reason: MenuClose) => void;
 }) {
@@ -122,6 +125,8 @@ export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccoun
       {isLive(card) && (
         <button type="button" className="bmenu-item" role="menuitem" data-label="Stop" onClick={pick(onStop)}>Stop</button>
       )}
+      <div className="bmenu-sep" role="separator" />
+      <TagSwatches value={card.color ?? null} label="Session colour" inMenu onPick={(color) => { onClose('pick'); onColor(color); }} />
       <div className="bmenu-sep" role="separator" />
       <button type="button" className="bmenu-item danger" role="menuitem" data-label="Delete" onClick={pick(onDelete)}>
         Delete<kbd className="bmenu-key">⌫</kbd>

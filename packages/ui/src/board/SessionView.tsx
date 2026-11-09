@@ -536,6 +536,7 @@ export function SessionView({
                 setMenu(menu ? null : { anchor, point: { x: box.left, y: box.bottom + 4 } });
               }}
             >
+              {card.color && <span className="tag-dot" data-tag={card.color} aria-hidden="true" />}
               <span className="bsess-title-text">{card.title}</span>
               <ChevronIcon />
             </button>
@@ -670,6 +671,10 @@ export function SessionView({
             titleButton.current?.focus();
           }}
           onSwitchAccount={canSwitch(card, accounts) ? () => setAccountMenu(accountButton.current) : undefined}
+          onColor={(color) => {
+            send({ type: 'board.card.color', cardId: id, color });
+            titleButton.current?.focus();
+          }}
           onDelete={() => setConfirming(true)}
           onClose={closeMenu}
         />

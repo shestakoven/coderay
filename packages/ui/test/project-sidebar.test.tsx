@@ -47,6 +47,7 @@ function mountSidebar(badges: Record<string, number> = {}, extra: Partial<Compon
       onActivate={onActivate}
       onClose={onClose}
       onReorder={onReorder}
+      onColor={vi.fn()}
       onNew={onNew}
       onSettings={onSettings}
       {...extra}
