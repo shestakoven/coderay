@@ -149,7 +149,7 @@ describe('Supervisor.open', () => {
     h.quiet.add('/w/shop');
     void h.sup.open('/w/shop');
     expect(h.ids()).toEqual(['/w/first', '/w/shop']);
-    expect(h.entry('/w/shop')).toEqual({ id: projectId('/w/shop'), root: '/w/shop', name: 'shop', state: 'starting', port: null, token: null, error: null });
+    expect(h.entry('/w/shop')).toEqual({ id: projectId('/w/shop'), root: '/w/shop', name: 'shop', state: 'starting', port: null, token: null, error: null, color: null });
   });
 
   it('becomes running with the port and token its own child got, and reports no error', async () => {
@@ -642,6 +642,67 @@ describe('Supervisor.setOrder', () => {
     h.sup.setOrder([id('b'), id('a')]);
     await openAll(h, ['/w/c']);
     expect(h.ids()).toEqual(['/w/b', '/w/a', '/w/c']);
+  });
+});
+
+describe('Supervisor colours', () => {
+  const a = projectId('/w/a');
+
+  it('setColor shows the colour in list and a null clears it', async () => {
+    const h = harness();
+    await openAll(h, ['/w/a', '/w/b']);
+
+    h.sup.setColor(a, 'teal');
+    expect(h.sup.list().map((project) => [project.root, project.color])).toEqual([['/w/a', 'teal'], ['/w/b', null]]);
+    expect(h.changes.at(-1)?.projects.map((project) => project.color)).toEqual(['teal', null]);
+    expect(h.sup.colors()).toEqual({ '/w/a': 'teal' });
+
+    h.sup.setColor(a, null);
+    expect(h.sup.list().map((project) => project.color)).toEqual([null, null]);
+    expect(h.sup.colors()).toEqual({});
+  });
+
+  it('setColor ignores an unknown id and does not emit', async () => {
+    const h = harness();
+    await openAll(h, ['/w/a']);
+    const before = h.changes.length;
+
+    h.sup.setColor('p0000000000', 'red');
+    h.sup.setColor(a, null);
+    expect(h.changes).toHaveLength(before);
+    expect(h.sup.colors()).toEqual({});
+
+    h.sup.setColor(a, 'red');
+    h.sup.setColor(a, 'red');
+    expect(h.changes).toHaveLength(before + 1);
+  });
+
+  it('a colour survives closing and reopening the same folder', async () => {
+    const h = harness();
+    await openAll(h, ['/w/a', '/w/b']);
+    h.sup.setColor(a, 'violet');
+
+    await settle(h.sup.close(a));
+    expect(h.entry('/w/a')).toBeUndefined();
+    expect(h.sup.colors()).toEqual({ '/w/a': 'violet' });
+
+    await openAll(h, ['/w/a']);
+    expect(h.entry('/w/a')?.color).toBe('violet');
+    expect(h.entry('/w/b')?.color).toBeNull();
+  });
+
+  it('loadColors gives opened projects their colour', async () => {
+    const h = harness();
+    h.sup.loadColors({ '/w/gone': 'pink' });
+    h.sup.loadColors({ '/w/a': 'red', '/w/b': 'blue' });
+    expect(h.sup.colors()).toEqual({ '/w/a': 'red', '/w/b': 'blue' });
+
+    const opening = h.sup.open('/w/a');
+    expect(h.entry('/w/a')?.color).toBe('red');
+    await settle(opening);
+    await openAll(h, ['/w/c']);
+    expect(h.sup.list().map((project) => [project.root, project.color])).toEqual([['/w/a', 'red'], ['/w/c', null]]);
+    expect(h.sup.colors()).toEqual({ '/w/a': 'red', '/w/b': 'blue' });
   });
 });
 

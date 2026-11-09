@@ -86,3 +86,21 @@ describe.each(['hub.close', 'hub.restart'] as const)('parseClientMessage %s', (t
     expect(parse({ ...valid, requestId })).toBeNull();
   });
 });
+
+describe('parseClientMessage hub.color', () => {
+  const COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'violet', 'pink'];
+
+  it('parses hub.color with a colour and with null', () => {
+    for (const color of [...COLORS, null]) {
+      expect(parse({ type: 'hub.color', id: 'p0123456789', color })).toEqual({ type: 'hub.color', id: 'p0123456789', color });
+    }
+  });
+
+  it('rejects hub.color with an unknown colour or a missing id', () => {
+    for (const color of ['purple', 'Red', '', 7, ['red'], undefined]) {
+      expect(parse({ type: 'hub.color', id: 'p0123456789', color })).toBeNull();
+    }
+    expect(parse({ type: 'hub.color', color: 'red' })).toBeNull();
+    expect(parse({ type: 'hub.color', id: '', color: 'red' })).toBeNull();
+  });
+});

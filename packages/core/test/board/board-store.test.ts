@@ -192,4 +192,49 @@ describe('BoardStore', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readdirSync(dirname(path))).toEqual(['board.json']);
   });
+
+  describe('card colour', () => {
+    const storedCard = (path: string, id: string): Record<string, unknown> => (JSON.parse(readFileSync(path, 'utf8')) as { cards: Record<string, Record<string, unknown>> }).cards[id]!;
+
+    it('a card colour is saved and loads again', () => {
+      const { path, open, store } = setup();
+      seed(path, ['a']);
+      const card = store.addCard('a', input('Fix login'));
+
+      expect(store.updateCard(card.id, { color: 'teal' }).color).toBe('teal');
+      expect(storedCard(path, card.id).color).toBe('teal');
+      expect(open().read().cards[card.id]).toEqual({ ...card, color: 'teal' });
+    });
+
+    it('clearing a card colour with null removes it', () => {
+      const { path, open, store } = setup();
+      seed(path, ['a']);
+      const card = store.addCard('a', input('Fix login'));
+      expect(store.updateCard(card.id, { color: 'teal' }).color).toBe('teal');
+
+      expect(store.updateCard(card.id, { color: null }).color ?? null).toBeNull();
+      expect(storedCard(path, card.id).color ?? null).toBeNull();
+      expect(open().read().cards[card.id]).toMatchObject({ title: 'Fix login', engine: 'claude' });
+      expect(open().read().cards[card.id]!.color ?? null).toBeNull();
+    });
+
+    it('a board file with an unknown card colour loads the card without a colour', () => {
+      const { path, open, store } = setup();
+      seed(path, ['a']);
+      const odd = store.addCard('a', input('Odd'));
+      const fine = store.addCard('a', input('Fine'));
+      store.updateCard(fine.id, { color: 'blue' });
+      const file = JSON.parse(readFileSync(path, 'utf8')) as { cards: Record<string, Record<string, unknown>> };
+      file.cards[odd.id]!.color = 'purple';
+      writeFileSync(path, JSON.stringify(file));
+
+      const board = open().read();
+      expect(Object.keys(board.cards).sort()).toEqual([odd.id, fine.id].sort());
+      expect(board.cards[odd.id]).toMatchObject({ title: 'Odd' });
+      expect(board.cards[odd.id]!.color ?? null).toBeNull();
+      expect(board.cards[fine.id]!.color).toBe('blue');
+      expect(order(open(), 'a')).toEqual([odd.id, fine.id]);
+      expect(readdirSync(dirname(path))).toEqual(['board.json']);
+    });
+  });
 });

@@ -76,6 +76,21 @@ describe('parseClientMessage board messages', () => {
   });
 });
 
+describe('parseClientMessage board.card.color', () => {
+  it('parses board.card.color with a colour and with null', () => {
+    for (const color of ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'violet', 'pink', null]) {
+      expect(parse({ type: 'board.card.color', cardId: CARD, color })).toEqual({ type: 'board.card.color', cardId: CARD, color });
+    }
+  });
+
+  it('rejects board.card.color with an unknown colour', () => {
+    for (const color of ['purple', 'Red', '', 7, ['red'], undefined]) {
+      expect(parse({ type: 'board.card.color', cardId: CARD, color })).toBeNull();
+    }
+    expect(parse({ type: 'board.card.color', cardId: 'not-a-card-id', color: 'red' })).toBeNull();
+  });
+});
+
 describe('parseClientMessage terminal messages for a card id', () => {
   // main.ts refuses them for board cards; the parser knows nothing of cards.
   it('still parses terminal.open and terminal.close', () => {

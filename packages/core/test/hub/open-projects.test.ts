@@ -1,26 +1,27 @@
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { TagColor } from '@ide/protocol';
 import { openProjectsFile, parseOpenProjects, readOpenProjects, serializeOpenProjects, writeOpenProjects } from '../../src/hub/open-projects';
 import { tempDir } from '../helpers';
 
-const NONE = { roots: [], activeRoot: null };
+const NONE = { roots: [], activeRoot: null, colors: {} };
 const file = (value: unknown): string => JSON.stringify(value);
 
 describe('serializeOpenProjects', () => {
   it('writes the version 1 file with the roots in order and the active root', () => {
-    const text = serializeOpenProjects({ roots: ['/w/b', '/w/a'], activeRoot: '/w/a' });
-    expect(JSON.parse(text)).toEqual({ version: 1, roots: ['/w/b', '/w/a'], activeRoot: '/w/a' });
+    const text = serializeOpenProjects({ roots: ['/w/b', '/w/a'], activeRoot: '/w/a', colors: {} });
+    expect(JSON.parse(text)).toEqual({ version: 1, roots: ['/w/b', '/w/a'], activeRoot: '/w/a', colors: {} });
   });
 
   it('writes a null active root when nothing is active', () => {
-    expect(JSON.parse(serializeOpenProjects({ roots: ['/w/a'], activeRoot: null }))).toEqual({ version: 1, roots: ['/w/a'], activeRoot: null });
+    expect(JSON.parse(serializeOpenProjects({ roots: ['/w/a'], activeRoot: null, colors: {} }))).toEqual({ version: 1, roots: ['/w/a'], activeRoot: null, colors: {} });
   });
 });
 
 describe('parseOpenProjects', () => {
   it('reads back what serializeOpenProjects wrote, keeping the order and the active root', () => {
-    const value = { roots: ['/w/c', '/w/a', '/w/b'], activeRoot: '/w/a' };
+    const value = { roots: ['/w/c', '/w/a', '/w/b'], activeRoot: '/w/a', colors: {} };
     expect(parseOpenProjects(serializeOpenProjects(value))).toEqual(value);
   });
 
@@ -59,12 +60,12 @@ describe('parseOpenProjects', () => {
 
   it('skips entries that are not strings or are empty and keeps the rest in order', () => {
     const roots = ['/w/a', 7, '', null, { path: '/w/x' }, ['/w/y'], true, '/w/b'];
-    expect(parseOpenProjects(file({ version: 1, roots, activeRoot: '/w/b' }))).toEqual({ roots: ['/w/a', '/w/b'], activeRoot: '/w/b' });
+    expect(parseOpenProjects(file({ version: 1, roots, activeRoot: '/w/b' }))).toEqual({ roots: ['/w/a', '/w/b'], activeRoot: '/w/b', colors: {} });
   });
 
   it('skips relative roots, which name no folder on their own', () => {
     const roots = ['w/a', '/w/a', '.', '..', '~/code', './b', '/w/b'];
-    expect(parseOpenProjects(file({ version: 1, roots, activeRoot: 'w/a' }))).toEqual({ roots: ['/w/a', '/w/b'], activeRoot: null });
+    expect(parseOpenProjects(file({ version: 1, roots, activeRoot: 'w/a' }))).toEqual({ roots: ['/w/a', '/w/b'], activeRoot: null, colors: {} });
   });
 
   it('keeps the first of duplicate roots, in first-seen order', () => {
@@ -73,7 +74,7 @@ describe('parseOpenProjects', () => {
   });
 
   it('drops an active root that is not among the roots', () => {
-    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot: '/w/gone' }))).toEqual({ roots: ['/w/a'], activeRoot: null });
+    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot: '/w/gone' }))).toEqual({ roots: ['/w/a'], activeRoot: null, colors: {} });
   });
 
   it('drops an active root that pointed at a skipped entry', () => {
@@ -85,11 +86,33 @@ describe('parseOpenProjects', () => {
     ['an array', ['/w/a']],
     ['missing', undefined],
   ])('reads a non-string active root (%s) as none', (_label, activeRoot) => {
-    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot }))).toEqual({ roots: ['/w/a'], activeRoot: null });
+    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot }))).toEqual({ roots: ['/w/a'], activeRoot: null, colors: {} });
   });
 
   it('keeps the active root when it is not the first root', () => {
     expect(parseOpenProjects(file({ version: 1, roots: ['/w/a', '/w/b', '/w/c'], activeRoot: '/w/c' })).activeRoot).toBe('/w/c');
+  });
+});
+
+describe('open projects colours', () => {
+  it('colours round-trip by project root', () => {
+    // /w/z is not open: a colour stays with its folder after the project closes.
+    const colors: Record<string, TagColor> = { '/w/a': 'teal', '/w/z': 'pink' };
+    const value = { roots: ['/w/b', '/w/a'], activeRoot: '/w/a', colors };
+    const text = serializeOpenProjects(value);
+    expect(JSON.parse(text)).toEqual({ version: 1, ...value });
+    expect(parseOpenProjects(text)).toEqual(value);
+  });
+
+  it('colours with a relative root or an unknown colour are dropped', () => {
+    const colors = { 'w/a': 'red', '.': 'red', '/w/a': 'teal', '/w/b': 'purple', '/w/c': 7, '/w/d': null, '/w/e': '', '/w/f': 'Blue', '/w/g': 'blue' };
+    const parsed = parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot: '/w/a', colors }));
+    expect(parsed).toEqual({ roots: ['/w/a'], activeRoot: '/w/a', colors: { '/w/a': 'teal', '/w/g': 'blue' } });
+    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot: null, colors: ['red'] }))).toEqual({ roots: ['/w/a'], activeRoot: null, colors: {} });
+  });
+
+  it('a file without colours parses to an empty map', () => {
+    expect(parseOpenProjects(file({ version: 1, roots: ['/w/a'], activeRoot: '/w/a' }))).toEqual({ roots: ['/w/a'], activeRoot: '/w/a', colors: {} });
   });
 });
 
@@ -100,21 +123,21 @@ describe('readOpenProjects / writeOpenProjects', () => {
 
   it('reads back what was written, creating the home', () => {
     const home = join(tempDir('ide-open-'), 'home');
-    const value = { roots: ['/w/b', '/w/a'], activeRoot: '/w/b' };
+    const value = { roots: ['/w/b', '/w/a'], activeRoot: '/w/b', colors: {} };
     writeOpenProjects(home, serializeOpenProjects(value));
     expect(readOpenProjects(home)).toEqual(value);
   });
 
   it('replaces the previous file', () => {
     const home = tempDir('ide-open-');
-    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/a', '/w/b'], activeRoot: '/w/a' }));
-    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/c'], activeRoot: null }));
-    expect(readOpenProjects(home)).toEqual({ roots: ['/w/c'], activeRoot: null });
+    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/a', '/w/b'], activeRoot: '/w/a', colors: {} }));
+    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/c'], activeRoot: null, colors: {} }));
+    expect(readOpenProjects(home)).toEqual({ roots: ['/w/c'], activeRoot: null, colors: {} });
   });
 
   it('keeps the file private to the user, since it lists the user\'s folders', () => {
     const home = tempDir('ide-open-');
-    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/a'], activeRoot: null }));
+    writeOpenProjects(home, serializeOpenProjects({ roots: ['/w/a'], activeRoot: null, colors: {} }));
     expect(statSync(openProjectsFile(home)).mode & 0o077).toBe(0);
   });
 

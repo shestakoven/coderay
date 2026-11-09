@@ -156,18 +156,39 @@ describe('main.ts --hub', { timeout: 180_000 }, () => {
     await waitFor(() => runningIn(hub.latest(), [c]), 'the third project running', 30_000);
     expect(hub.latest()?.projects.map((p) => p.root)).toEqual([a, c]);
     expect(hub.latest()?.activeId).toBe(projectId(c));
-    expect(await waitFor(() => readOpenProjects(env.home).roots.length === 2 && readOpenProjects(env.home), 'the open projects file')).toEqual({ roots: [a, c], activeRoot: c });
+    expect(await waitFor(() => readOpenProjects(env.home).roots.length === 2 && readOpenProjects(env.home), 'the open projects file')).toEqual({ roots: [a, c], activeRoot: c, colors: {} });
 
     expect(await hubProcess.stop()).toBe(0);
     expect(await waitFor(() => processesUnder(env.base).length === 0 || undefined, `no process left under ${env.base}: ${processesUnder(env.base).join(', ')}`, 15_000)).toBe(true);
-    expect(readOpenProjects(env.home)).toEqual({ roots: [a, c], activeRoot: c });
+    expect(readOpenProjects(env.home)).toEqual({ roots: [a, c], activeRoot: c, colors: {} });
+  });
+
+  it('hub.color reaches the snapshot and the saved file, which keeps the colour after the project closes', async () => {
+    const env = prepare();
+    onTestFinished(() => killAllUnder(env.base));
+    const a = scratchProject(env.base, 'alpha');
+    const port = await freePort();
+    const hubProcess = startHubProcess(env, port, [a]);
+    onTestFinished(async () => { await hubProcess.stop(); });
+
+    const hub = await connectHub(port, hubProcess.output);
+    const [project] = await waitFor(() => runningIn(hub.latest(), [a]), `the project running; output:\n${hubProcess.output.text}`, 120_000) as [HubProject];
+    expect(project.color).toBeNull();
+
+    hub.send({ type: 'hub.color', id: project.id, color: 'teal' });
+    expect(await waitFor(() => hub.latest()?.projects.find((p) => p.root === a)?.color === 'teal' || undefined, 'a snapshot with the colour', 15_000)).toBe(true);
+    expect(await waitFor(() => readOpenProjects(env.home).colors[a] === 'teal' || undefined, 'the colour in the open projects file', 15_000)).toBe(true);
+
+    hub.send({ type: 'hub.close', requestId: 'close-a', id: project.id });
+    expect(await waitFor(() => hub.messages.find((m) => m.type === 'hub.close.result'), 'the close result', 30_000)).toEqual({ type: 'hub.close.result', requestId: 'close-a', error: null });
+    expect(await waitFor(() => readOpenProjects(env.home).roots.length === 0 && readOpenProjects(env.home), 'the file without the closed project', 15_000)).toEqual({ roots: [], activeRoot: null, colors: { [a]: 'teal' } });
   });
 
   it('reopens the projects of the last session when started without --project, each core given the hub\'s opencode', async () => {
     const env = prepare();
     onTestFinished(() => killAllUnder(env.base));
     const [a, b] = ['alpha', 'beta'].map((name) => scratchProject(env.base, name)) as [string, string];
-    writeOpenProjects(env.home, serializeOpenProjects({ roots: [b, a], activeRoot: a }));
+    writeOpenProjects(env.home, serializeOpenProjects({ roots: [b, a], activeRoot: a, colors: { [a]: 'teal' } }));
     expect(existsSync(openProjectsFile(env.home))).toBe(true);
     // An opencode that always fails, under the scratch dir, so no core can reach the real one and nothing it starts outlives the test unseen.
     const opencode = join(env.bin, 'opencode');
@@ -180,6 +201,7 @@ describe('main.ts --hub', { timeout: 180_000 }, () => {
     await waitFor(() => runningIn(hub.latest(), [a, b]), `both restored projects running; output:\n${hubProcess.output.text}`, 120_000);
     expect(hub.latest()?.projects.map((project) => project.root)).toEqual([b, a]);
     expect(hub.latest()?.activeId).toBe(projectId(a));
+    expect(hub.latest()?.projects.map((project) => project.color)).toEqual([null, 'teal']);
     const argsOf = (pid: number) => execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' });
     const cores = [a, b].flatMap((root) => processesUnder(root, [hubProcess.child.pid]).map(argsOf).filter((args) => args.includes('--exit-with-parent')));
     expect(cores.map((args) => args.includes(` --opencode ${opencode} `))).toEqual([true, true]);
