@@ -28,6 +28,7 @@ export function writeBoardHookFiles(
   const nodePath = nodeExecutable();
   const group = { hooks: [{ type: 'command', command: nodePath, args: [BOARD_EVENT_SCRIPT, configPath], timeout: BOARD_EVENT_TIMEOUT_S }] };
   const hooks = {
+    SessionStart: [group],
     UserPromptSubmit: [group],
     PostToolUse: [{ matcher: '*', ...group }],
     Notification: [{ matcher: 'permission_prompt', ...group }],

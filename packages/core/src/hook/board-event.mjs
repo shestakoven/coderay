@@ -11,6 +11,8 @@ process.on('unhandledRejection', () => process.exit(0));
 
 function signalOf(event) {
   switch (event.hook_event_name) {
+    case 'SessionStart':
+      return 'session';
     case 'UserPromptSubmit':
       return 'prompt';
     case 'PostToolUse':

@@ -1,6 +1,6 @@
 import type { CardStatus } from '@ide/protocol';
 
-export const STATUS_SIGNALS = ['start', 'prompt', 'tool-done', 'permission', 'turn-end', 'quiet', 'seen', 'exit', 'fail', 'question'] as const;
+export const STATUS_SIGNALS = ['start', 'prompt', 'tool-done', 'session', 'permission', 'turn-end', 'quiet', 'seen', 'exit', 'fail', 'question'] as const;
 
 export type StatusSignal = (typeof STATUS_SIGNALS)[number];
 
@@ -14,6 +14,8 @@ export interface BoardEvent {
   sessionId?: string;
   /** Set on every 'prompt' a listener hears: true when CodeRay typed it, false for the owner's own. */
   typed?: boolean;
+  /** Set on every event a listener hears from an agent that names a session id other than the one the card had: the conversation moved (/clear, /resume, /fork). */
+  newSession?: boolean;
   /** Set on every 'start' a listener hears: true when the CLI picks the card's conversation up again, false for a new one. */
   resumed?: boolean;
 }
@@ -26,6 +28,8 @@ export function nextStatus(status: CardStatus, signal: StatusSignal): CardStatus
     case 'prompt':
     case 'tool-done':
       return 'working';
+    case 'session':
+      return status;
     case 'permission':
       return 'needs-you';
     case 'turn-end':

@@ -98,7 +98,7 @@ describe('board-event hook script', () => {
     for (const status of answered) outputs.push(await run(BOARD_EVENT_SCRIPT, [config((await core({ status, text: '{"decision":"block"}' })).url)], PROMPT));
     outputs.push(await run(BOARD_EVENT_SCRIPT, [bad], PROMPT), await run(BOARD_EVENT_SCRIPT, [missing], PROMPT));
     const { url, requests } = await core();
-    for (const input of ['', 'not json', JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'claude-1' })]) outputs.push(await run(BOARD_EVENT_SCRIPT, [config(url)], input));
+    for (const input of ['', 'not json', JSON.stringify({ hook_event_name: 'PreCompact', session_id: 'claude-1' })]) outputs.push(await run(BOARD_EVENT_SCRIPT, [config(url)], input));
     expect(outputs).toEqual(outputs.map(() => ({ code: 0, stdout: '' })));
     expect(requests).toEqual([]);
   });

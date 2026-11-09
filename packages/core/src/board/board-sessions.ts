@@ -352,9 +352,11 @@ export class BoardSessions {
     let card = this.record(event.cardId);
     if (live === undefined || card === undefined || ended(live.status)) return;
     let changed = false;
-    const heard = event.signal === 'prompt' ? { ...event, typed: this.echoed(live, event.prompt) } : event;
+    let heard: BoardEvent = event.signal === 'prompt' ? { ...event, typed: this.echoed(live, event.prompt) } : event;
     if (event.cwd !== undefined) this.follow(live, event.cwd);
     if (event.sessionId !== undefined && takesReportedId(card.engine) && event.sessionId !== card.engineSessionId) {
+      // A card that held no id yet is learning it, not moving to another conversation.
+      if (card.engineSessionId !== null) heard = { ...heard, newSession: true };
       card = this.options.store.updateCard(card.id, { engineSessionId: event.sessionId });
       changed = true;
     }

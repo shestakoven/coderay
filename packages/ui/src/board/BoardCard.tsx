@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { MAX_CARD_TITLE, type CardView, type ModelInfo } from '@ide/protocol';
 import { levelOf } from '../chat/usage';
-import { contextPercent, contextTitle, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
+import { compactTokens, contextPercent, contextTitle, metaItems, shownContext, statusChip, type CardContext, type MetaKind } from './board-model';
 import { NameInput, type Via } from './ColumnHeader';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
@@ -19,10 +19,10 @@ const BranchIcon = () => (
   </svg>
 );
 
-/** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the counts are in the tooltip. */
-export function ContextUse({ context }: { context: { used: number; window: number | null } }) {
+/** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the counts are in the tooltip. Without a known window, the tokens alone. */
+export function ContextUse({ context }: { context: CardContext }) {
   const percent = contextPercent(context);
-  if (percent === null || context.window === null) return null;
+  if (percent === null || context.window === null) return <span className="bctx" title={contextTitle(context)}>{compactTokens(context.used)} tokens</span>;
   return (
     <span className="bctx" title={contextTitle(context)}>
       <span className={`bctx-bar ${levelOf(context.used / context.window)}`} aria-hidden="true">

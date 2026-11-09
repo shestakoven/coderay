@@ -19,12 +19,12 @@ function write() {
 }
 
 describe('writeBoardHookFiles', () => {
-  it('registers the four hooks, each running board-event.mjs on the config file', () => {
+  it('registers the five hooks, each running board-event.mjs on the config file', () => {
     const { claudeSettingsPath, config } = write();
     const text = readFileSync(claudeSettingsPath, 'utf8');
     const settings = JSON.parse(text) as { hooks: Record<string, unknown> };
 
-    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PostToolUse', 'Stop', 'UserPromptSubmit']);
+    expect(Object.keys(settings.hooks).sort()).toEqual(['Notification', 'PostToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
     for (const [name, groups] of Object.entries(settings.hooks)) {
       expect(JSON.stringify(groups), name).toContain(BOARD_EVENT_SCRIPT);
       expect(JSON.stringify(groups), name).toContain(config);

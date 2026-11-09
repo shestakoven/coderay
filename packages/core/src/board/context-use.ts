@@ -9,6 +9,8 @@ export interface ContextUse {
   used: number;
   /** null when the model's window is not known: the tokens are shown without a percent. */
   window: number | null;
+  /** The model id the window was looked up for, set only when `window` is null and an id is known. */
+  model?: string;
 }
 
 const CLAUDE_WINDOW = 200_000;
@@ -74,16 +76,25 @@ const SHORT = new Set([
   'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-opus-4-5', 'claude-sonnet-4-5-20250929', 'claude-sonnet-4-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5',
   'claude-opus-4-1-20250805', 'claude-opus-4-20250514', 'claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022', 'claude-3-haiku-20240307',
 ]);
-const LONG_SUFFIX = '[1m]';
+const LONG_MARKER = '1m';
+const VENDOR_PREFIX = /^(?:claude:|[a-z0-9._-]+\/)/;
+const MARKER = /\[([^\]]*)\]$/;
+const DATED = /-\d{8}$/;
 
-/** The window the docs give this model id; null for an alias, an id they do not list, or no model. */
+function windowOf(id: string, long: boolean): number | null {
+  if (NATIVE_LONG.has(id)) return CLAUDE_LONG_WINDOW;
+  if (long) return LONG_WITH_SUFFIX.has(id) ? CLAUDE_LONG_WINDOW : null;
+  return SHORT.has(id) ? CLAUDE_WINDOW : null;
+}
+
+/** The window the docs give this model id, whatever its case, provider prefix, bracket marker or dated suffix; null for an alias, an id they do not list, or no model. */
 export function claudeWindow(model: string | null): number | null {
   if (model === null) return null;
-  const suffixed = model.endsWith(LONG_SUFFIX);
-  const id = suffixed ? model.slice(0, -LONG_SUFFIX.length) : model;
-  if (NATIVE_LONG.has(id)) return CLAUDE_LONG_WINDOW;
-  if (suffixed) return LONG_WITH_SUFFIX.has(id) ? CLAUDE_LONG_WINDOW : null;
-  return SHORT.has(id) ? CLAUDE_WINDOW : null;
+  let id = model.trim().toLowerCase().replace(VENDOR_PREFIX, '');
+  const marker = MARKER.exec(id);
+  if (marker !== null) id = id.slice(0, marker.index);
+  const long = marker?.[1] === LONG_MARKER;
+  return windowOf(id, long) ?? (DATED.test(id) ? windowOf(id.replace(DATED, ''), long) : null);
 }
 
 const requestTokens = (usage: Record<string, unknown>): number => tokens(usage.input_tokens) + tokens(usage.cache_creation_input_tokens) + tokens(usage.cache_read_input_tokens);
@@ -96,19 +107,25 @@ function lastRequest(usage: Record<string, unknown>): Record<string, unknown> {
 }
 
 // A subagent's request and an interrupted turn's synthetic answer say nothing about the main conversation's context.
-function claudeUsed(entry: unknown): number | null {
+function claudeUsed(entry: unknown): { used: number; model: string | null } | null {
   if (!isRecord(entry) || entry.type !== 'assistant' || entry.isSidechain === true || !isRecord(entry.message)) return null;
   const { usage, model } = entry.message;
   if (model === '<synthetic>' || !isRecord(usage)) return null;
   const used = requestTokens(lastRequest(usage));
-  return used > 0 ? used : null;
+  return used > 0 ? { used, model: typeof model === 'string' && model !== '' ? model : null } : null;
 }
 
-export async function claudeContext(transcriptPath: string, model: string | null): Promise<ContextUse | null> {
-  const used = await lastEntry(transcriptPath, '"assistant"', claudeUsed);
-  if (used === null) return null;
-  // A request over 200k can only have run in a 1M window, whatever model the card names.
-  return { used, window: used > CLAUDE_WINDOW ? CLAUDE_LONG_WINDOW : claudeWindow(model) };
+/** The card's own model sets the window when it names a known one; otherwise the model the transcript's last answer names does. */
+export async function claudeContext(transcriptPath: string, cardModel: string | null): Promise<ContextUse | null> {
+  const last = await lastEntry(transcriptPath, '"assistant"', claudeUsed);
+  if (last === null) return null;
+  const { used } = last;
+  // A request over 200k can only have run in a 1M window, whatever model is named.
+  if (used > CLAUDE_WINDOW) return { used, window: CLAUDE_LONG_WINDOW };
+  const window = claudeWindow(cardModel) ?? claudeWindow(last.model);
+  if (window !== null) return { used, window };
+  const model = last.model ?? cardModel;
+  return model === null ? { used, window: null } : { used, window: null, model };
 }
 
 function codexUse(entry: unknown): ContextUse | null {

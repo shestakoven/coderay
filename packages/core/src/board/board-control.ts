@@ -90,7 +90,7 @@ function cardPlan(record: CardControlRecord): CardPlanView | null {
 const createdAt = (found: Stats): number => (found.birthtimeMs > 0 ? found.birthtimeMs : found.mtimeMs);
 const isFile = (path: string): Promise<boolean> => stat(path).then((found) => found.isFile(), () => false);
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item, i) => item === b[i]);
-const sameContext = (a: ContextUse | null, b: ContextUse | null): boolean => a === b || (a !== null && b !== null && a.used === b.used && a.window === b.window);
+const sameContext = (a: ContextUse | null, b: ContextUse | null): boolean => a === b || (a !== null && b !== null && a.used === b.used && a.window === b.window && a.model === b.model);
 
 function withPlan(record: CardControlRecord, planId: string, change: Partial<CardPlanView>): CardControlRecord {
   return { ...record, plans: record.plans.map((plan) => (plan.id === planId ? { ...plan, ...change } : plan)) };
@@ -142,6 +142,8 @@ export class BoardControl {
   private readonly contextTimers = new Map<string, NodeJS.Timeout>();
   // Numbers each card's context reads as they start: a slow one that ends after a newer one is dropped.
   private readonly contextRuns = new Map<string, number>();
+  // The models whose window is unknown, logged once per card.
+  private readonly unknownWindows = new Map<string, Set<string>>();
   // The rollout each codex card's session was found in: the sessions tree is walked again only for a new session, a new home or a file gone.
   private readonly rollouts = new Map<string, { sessionId: string; home: string; path: string }>();
   private readonly debounceMs: number;
@@ -340,6 +342,7 @@ export class BoardControl {
     this.contextTimers.delete(cardId);
     this.contexts.delete(cardId);
     this.contextRuns.delete(cardId);
+    this.unknownWindows.delete(cardId);
     this.rollouts.delete(cardId);
     this.options.store.remove(cardId);
   }
@@ -508,11 +511,21 @@ export class BoardControl {
     const run = (this.contextRuns.get(cardId) ?? 0) + 1;
     this.contextRuns.set(cardId, run);
     this.contextOf(cardId).catch(() => null).then((context) => {
-      if (this.removed.has(cardId) || this.contextRuns.get(cardId) !== run || sameContext(this.contexts.get(cardId) ?? null, context)) return;
+      if (this.removed.has(cardId) || this.contextRuns.get(cardId) !== run) return;
+      if (context?.model !== undefined) this.logUnknownWindow(cardId, context.model);
+      if (sameContext(this.contexts.get(cardId) ?? null, context)) return;
       if (context === null) this.contexts.delete(cardId);
       else this.contexts.set(cardId, context);
       this.emit(cardId);
     }).catch((error: unknown) => console.error(`board: could not read the context use of card ${cardId}: ${String(error)}`));
+  }
+
+  private logUnknownWindow(cardId: string, model: string): void {
+    const logged = this.unknownWindows.get(cardId) ?? new Set<string>();
+    this.unknownWindows.set(cardId, logged);
+    if (logged.has(model)) return;
+    logged.add(model);
+    console.warn(`board: the context window of model ${model} is not known (card ${cardId}): its tokens are shown without a percent`);
   }
 
   // Read only, from the engine's own session files; null when the session or its files are not known.
@@ -610,6 +623,7 @@ export class BoardControl {
   }
 
   private heard(cardId: string, event: BoardEvent): void {
+    if (event.newSession === true) this.conversationMoved(cardId);
     if (event.signal === 'start') {
       this.launches.set(cardId, (this.launches.get(cardId) ?? 0) + 1);
       this.started(cardId, event.resumed === false);
@@ -624,6 +638,13 @@ export class BoardControl {
       this.countLater(cardId);
       this.contextLater(cardId);
     } else if (event.signal === 'start' && event.resumed === false) this.newConversation(cardId);
+  }
+
+  // The agent moved to another session (/clear, /resume, /fork) before this event: what the card holds of the conversation it left goes.
+  private conversationMoved(cardId: string): void {
+    this.newConversation(cardId);
+    this.dropContext(cardId);
+    this.started(cardId, true);
   }
 
   // The new conversation never saw the earlier plans: an answer typed into it would answer nothing, an approval there approves nothing here.

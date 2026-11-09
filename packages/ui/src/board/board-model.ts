@@ -1,4 +1,4 @@
-import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardEngine, type CardView, type ModelInfo } from '@ide/protocol';
+import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardControl, type CardEngine, type CardView, type ModelInfo } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
 
 /** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
@@ -68,10 +68,12 @@ export function statusChip(card: CardView): { text: string; tone: ChipTone } {
   return { text: CHIP_TEXT[status], tone: status };
 }
 
+export type CardContext = NonNullable<CardControl['context']>;
+
 export type MetaKind = 'engine' | 'context' | 'branch' | 'account' | 'files' | 'mcp';
 
 /** The context used, in whole percent of the window; a session that used anything shows at least 1%. null when the window is not known. */
-export const contextPercent = ({ used, window }: { used: number; window: number | null }): number | null => (window === null ? null : Math.min(100, Math.max(1, Math.round((used / window) * 100))));
+export const contextPercent = ({ used, window }: CardContext): number | null => (window === null ? null : Math.min(100, Math.max(1, Math.round((used / window) * 100))));
 
 /** A token count the way claude's /context writes it: 114.6k, 200k, 1M. */
 export function compactTokens(count: number): string {
@@ -80,12 +82,12 @@ export function compactTokens(count: number): string {
   return count >= 1000 ? `${trim(count / 1000)}k` : String(count);
 }
 
-/** The tooltip for the context counts: without a known window only the tokens used. */
-export const contextTitle = ({ used, window }: { used: number; window: number | null }): string =>
-  window === null ? `${compactTokens(used)} tokens` : `${compactTokens(used)} of ${compactTokens(window)} tokens`;
+/** The tooltip for the context counts: without a known window, the model the window was not found for. */
+export const contextTitle = ({ used, window, model }: CardContext): string =>
+  window === null ? (model === undefined ? 'window unknown' : `${model} · window unknown`) : `${compactTokens(used)} of ${compactTokens(window)} tokens`;
 
 /** The context use worth showing: null when it is not known or the session has used nothing yet. */
-export function shownContext(card: CardView): { used: number; window: number | null } | null {
+export function shownContext(card: CardView): CardContext | null {
   const { context } = card.control;
   return context !== null && (context.window === null || context.window > 0) && context.used > 0 ? context : null;
 }
@@ -96,9 +98,10 @@ export function metaItems(card: CardView, models: ModelInfo[], account: string |
   const context = shownContext(card);
   const engine = ENGINE_NAMES[card.engine];
   const items: { kind: MetaKind; text: string; title?: string }[] = [{ kind: 'engine', text: card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine }];
-  if (context !== null && context.window === null) items[0]!.title = contextTitle(context);
-  const percent = context === null ? null : contextPercent(context);
-  if (percent !== null) items.push({ kind: 'context', text: `${percent}% context` });
+  if (context !== null) {
+    const percent = contextPercent(context);
+    items.push({ kind: 'context', text: percent === null ? `${compactTokens(context.used)} tokens` : `${percent}% context`, ...(percent === null ? { title: contextTitle(context) } : {}) });
+  }
   const branch = card.workdir?.branch ?? null;
   if (branch) items.push({ kind: 'branch', text: branch });
   if (account) items.push({ kind: 'account', text: account });

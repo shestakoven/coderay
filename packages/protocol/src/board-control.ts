@@ -68,7 +68,8 @@ export interface CardControl {
   plan: CardPlanView | null;
   review: CardReviewView | null;
   filesChanged: number | null;
-  context: { used: number; window: number | null } | null;
+  /** `model` is the id the window could not be found for: set only when `window` is null and a model id is known. */
+  context: { used: number; window: number | null; model?: string } | null;
   /** null = not known yet */
   mcpConnected: boolean | null;
 }

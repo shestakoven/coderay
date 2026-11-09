@@ -15,7 +15,7 @@ import { ContextUse } from './BoardCard';
 import { CardMenu, type MenuClose } from './CardMenu';
 import { NameInput, type Via } from './ColumnHeader';
 import { ConfirmDialog } from './ConfirmDialog';
-import { contextTitle, deleteQuestion, ENGINE_NAMES, isLive, shownContext, statusChip, type ChipTone } from './board-model';
+import { deleteQuestion, ENGINE_NAMES, isLive, shownContext, statusChip, type ChipTone } from './board-model';
 import './board.css';
 
 export interface SessionViewProps {
@@ -547,7 +547,7 @@ export function SessionView({
         </span>
         <div className="bsess-right">
           <div className="bsess-meta">
-            <span title={context !== null && context.window === null ? contextTitle(context) : undefined}>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
+            <span>{card.model ? `${engine} · ${modelLabel(card.model, models)}` : engine}</span>
             {card.engine !== 'shell' && (
               <button
                 ref={accountButton}
