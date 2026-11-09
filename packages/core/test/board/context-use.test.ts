@@ -28,10 +28,10 @@ describe('claude context', () => {
       { type: 'permission-mode', permissionMode: 'default' },
     ]);
     appendFileSync(path, '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":9');
-    expect(await claudeContext(path, 'claude-sonnet-5-5')).toEqual({ used: 42_020, window: 200_000 });
-    expect(await claudeContext(path, null)).toEqual({ used: 42_020, window: 200_000 });
-    expect(await claudeContext(path, 'claude-sonnet-5-5[1m]')).toEqual({ used: 42_020, window: 1_000_000 });
-    expect([claudeWindow(null), claudeWindow('haiku'), claudeWindow('opus[1m]')]).toEqual([200_000, 200_000, 1_000_000]);
+    expect(await claudeContext(path, 'claude-sonnet-5-5')).toEqual({ used: 42_020, window: 1_000_000 });
+    expect(await claudeContext(path, 'claude-sonnet-4-5')).toEqual({ used: 42_020, window: 200_000 });
+    expect(await claudeContext(path, null)).toEqual({ used: 42_020, window: null });
+    expect(await claudeContext(path, 'claude-sonnet-4-6[1m]')).toEqual({ used: 42_020, window: 1_000_000 });
   });
 
   it('over 200k can only be a 1M window, whatever the card says', async () => {
@@ -39,12 +39,34 @@ describe('claude context', () => {
     expect(await claudeContext(path, 'sonnet')).toEqual({ used: 250_005, window: 1_000_000 });
   });
 
-  it('is a 1M window for the Opus 5 family and for any model that carries [1m], 200k for the rest', async () => {
+  // Official ids and windows: .superpowers/sdd/2026-11-06-session-board-phase-2/context-windows.md
+  it('is 1M for every id the docs list as 1M by default, with or without [1m]', () => {
+    const native = [
+      'claude-fable-5-1', 'claude-fable-5', 'claude-mythos-5-1', 'claude-mythos-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7',
+      'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5',
+    ];
+    expect(native.map(claudeWindow)).toEqual(native.map(() => 1_000_000));
+    expect(native.map((id) => claudeWindow(`${id}[1m]`))).toEqual(native.map(() => 1_000_000));
+  });
+
+  it('is 1M for Opus 4.6 and Sonnet 4.6 only through [1m], 200k without it', () => {
+    expect([claudeWindow('claude-opus-4-6[1m]'), claudeWindow('claude-sonnet-4-6[1m]'), claudeWindow('opus[1m]'), claudeWindow('sonnet[1m]')]).toEqual([1_000_000, 1_000_000, 1_000_000, 1_000_000]);
+    expect([claudeWindow('claude-opus-4-6'), claudeWindow('claude-sonnet-4-6')]).toEqual([200_000, 200_000]);
+  });
+
+  it('is 200k for the 4.5 models, by dated id and by alias', () => {
+    const ids = [
+      'claude-opus-4-5-20251101', 'claude-opus-4-5', 'claude-sonnet-4-5-20250929', 'claude-sonnet-4-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5',
+    ];
+    expect(ids.map(claudeWindow)).toEqual(ids.map(() => 200_000));
+  });
+
+  it('is unknown, not a guess, for an alias, an id the docs do not list, or no model', async () => {
+    const unknown = [null, 'opus', 'sonnet', 'haiku', 'fable', 'best', 'opusplan', 'default', 'haiku[1m]', 'claude-opus-5-6', 'claude-sonnet-6', 'claude-sonnet-4-5[1m]', 'anthropic.claude-sonnet-4-5-20250929-v1:0', 'gpt-5'];
+    expect(unknown.map(claudeWindow)).toEqual(unknown.map(() => null));
     const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [assistant({ input_tokens: 600, cache_creation_input_tokens: 4_000, cache_read_input_tokens: 110_000 })]);
-    const windows = async (model: string) => (await claudeContext(path, model))?.window;
+    expect(await claudeContext(path, 'claude-opus-5-6')).toEqual({ used: 114_600, window: null });
     expect(await claudeContext(path, 'claude-opus-5-5')).toEqual({ used: 114_600, window: 1_000_000 });
-    expect([await windows('claude-opus-5-5[1m]'), await windows('claude-sonnet-4-5'), await windows('claude-opus-4-8')]).toEqual([1_000_000, 200_000, 200_000]);
-    expect([claudeWindow('claude-opus-5-5'), claudeWindow('claude-opus-5-5[1m]'), claudeWindow('claude-sonnet-4-5')]).toEqual([1_000_000, 1_000_000, 200_000]);
   });
 
   it("is the last request's count when one answer ran several requests: their iterations are not added up", async () => {
@@ -55,7 +77,7 @@ describe('claude context', () => {
       { type: 'user', isSidechain: false, message: { role: 'user', content: 'hi' } },
       { type: 'assistant', isSidechain: false, message: { id: 'msg_1', role: 'assistant', model: 'claude-opus-4-8', usage: { ...total, iterations } } },
     ]);
-    expect(await claudeContext(path, null)).toEqual({ used: 31_003, window: 200_000 });
+    expect(await claudeContext(path, 'claude-opus-4-8')).toEqual({ used: 31_003, window: 1_000_000 });
   });
 
   it('is found at the end of a transcript far longer than what is read at once', async () => {
@@ -69,7 +91,7 @@ describe('claude context', () => {
       filler(0),
       { ...assistant({ input_tokens: 30, cache_creation_input_tokens: 3_000, cache_read_input_tokens: 60_000 }), note: 'y'.repeat(150_000) },
     ]);
-    expect([await claudeContext(far, null), await claudeContext(wide, null)]).toEqual([{ used: 42_020, window: 200_000 }, { used: 63_030, window: 200_000 }]);
+    expect([await claudeContext(far, 'claude-sonnet-4-5'), await claudeContext(wide, 'claude-sonnet-4-5')]).toEqual([{ used: 42_020, window: 200_000 }, { used: 63_030, window: 200_000 }]);
   });
 });
 
@@ -91,6 +113,19 @@ describe('codex context', () => {
       { type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: null } },
     ]);
     expect(await codexContext(path)).toEqual({ used: 41_000, window: 258_400 });
+  });
+
+  it("takes the window from the rollout's own model_context_window, whatever it is, and has none without it", async () => {
+    const dir = tempDir('ctx-codex-');
+    const withWindow = (last: number, window: number) => ({
+      type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: usage(last), model_context_window: window }, rate_limits: null },
+    });
+    const small = put(join(dir, 'rollout-2026-11-06T10-00-00-a.jsonl'), [withWindow(10_000, 128_000), withWindow(20_000, 272_000)]);
+    const large = put(join(dir, 'rollout-2026-11-06T10-00-00-b.jsonl'), [withWindow(30_000, 1_050_000)]);
+    const none = put(join(dir, 'rollout-2026-11-06T10-00-00-c.jsonl'), [
+      { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: usage(30_000) }, rate_limits: null } },
+    ]);
+    expect([await codexContext(small), await codexContext(large), await codexContext(none)]).toEqual([{ used: 20_000, window: 272_000 }, { used: 30_000, window: 1_050_000 }, null]);
   });
 });
 
@@ -138,8 +173,8 @@ describe('opencode context', () => {
       ['s2', 'm6', 6, assistant({ input: 1_000, output: 400, reasoning: 0, cache: { read: 4_000, write: 250 } })],
       ['s3', 'm7', 7, assistant({ total: 190_000, input: 1, output: 1, reasoning: 0, cache: { read: 1, write: 1 } })],
     ]);
-    expect(await opencodeContext(path, 's1', none)).toEqual({ used: 50_000, window: 200_000 });
-    expect(await opencodeContext(path, 's2', none)).toEqual({ used: 5_000, window: 200_000 });
+    expect(await opencodeContext(path, 's1', none)).toEqual({ used: 50_000, window: null });
+    expect(await opencodeContext(path, 's2', none)).toEqual({ used: 5_000, window: null });
     // The window of a model with a larger one is not known: not shown rather than over 100%.
     expect(await opencodeContext(path, 's4', none)).toBeNull();
   });
@@ -169,7 +204,7 @@ describe('opencode window', () => {
   };
   const touch = (path: string, at: string) => utimesSync(path, new Date(at), new Date(at));
 
-  it("is the context limit of the message's model in the models cache, 200k when it names none", async () => {
+  it("is the context limit of the message's model in the models cache, unknown when it names none", async () => {
     const dir = tempDir('ctx-opencode-');
     const path = opencodeDb(join(dir, 'opencode.db'), [
       ['s1', 'a', 1, reply(150_000)],
@@ -186,7 +221,7 @@ describe('opencode window', () => {
     expect(pending).toBeInstanceOf(Promise);
     expect(await pending).toEqual({ used: 150_000, window: 1_000_000 });
     expect(await opencodeContext(path, 's2', models)).toEqual({ used: 250_000, window: 1_000_000 });
-    const fallback = { used: 50_000, window: 200_000 };
+    const fallback = { used: 50_000, window: null };
     expect([
       await opencodeContext(path, 's3', models), await opencodeContext(path, 's4', models), await opencodeContext(path, 's5', models),
       await opencodeContext(path, 's3', join(dir, 'missing.json')), await opencodeContext(path, 's3', garbage),
@@ -218,7 +253,7 @@ describe('opencode window', () => {
     db.close();
     expect(readdirSync(dir)).toEqual(['opencode.db']);
 
-    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 30_000, window: 200_000 });
+    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 30_000, window: null });
     expect(readdirSync(dir)).toEqual(['opencode.db']);
   });
 
@@ -234,7 +269,7 @@ describe('opencode window', () => {
     insert.run('b', 's1', 2, 2, JSON.stringify(reply(70_000)));
     expect([existsSync(`${path}-wal`), existsSync(`${path}-shm`)]).toEqual([true, true]);
 
-    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 70_000, window: 200_000 });
+    expect(await opencodeContext(path, 's1', join(dir, 'models.json'))).toEqual({ used: 70_000, window: null });
   });
 });
 
