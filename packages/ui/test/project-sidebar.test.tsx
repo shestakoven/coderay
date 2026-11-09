@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HubProject } from '@ide/protocol';
+import type { HubProject, TagColor } from '@ide/protocol';
 import { ProjectSidebar } from '../src/shell/ProjectSidebar';
 import { IDLE, type ProjectStatus } from '../src/project/project-status';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
@@ -8,14 +8,15 @@ import { memoryStorage } from './memory-storage';
 
 // No DOM here, so the sidebar's host elements are read and driven directly. Contract the sidebar keeps for that: every project is an element with
 // data-project-id that activates on click, its needs-you count is a descendant whose whole text is the number (nothing is rendered for 0),
-// and the settings gear is a button with aria-label="Settings".
+// and the settings gear is a button with aria-label="Settings". A project's menu opens on onContextMenu of its row as an element with role="menu"
+// whose colour row is a role="radiogroup" of role="radio" swatches named by aria-label ("Violet", "No colour").
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
 
 beforeEach(() => {
   vi.stubGlobal('window', {
-    addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop,
+    addEventListener: noop, removeEventListener: noop, requestAnimationFrame: () => 0, cancelAnimationFrame: noop, innerWidth: 1280, innerHeight: 800,
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
   });
   vi.stubGlobal('document', { addEventListener: noop, removeEventListener: noop, activeElement: null });
@@ -26,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const project = (id: string, name: string): HubProject => ({ id, root: `/code/${name}`, name, state: 'running', port: 4000, token: 'token', error: null });
+const project = (id: string, name: string): HubProject => ({ id, root: `/code/${name}`, name, state: 'running', port: 4000, token: 'token', error: null, color: null });
 const PROJECTS = [project('p-alpha', 'alpha'), project('p-beta', 'beta'), project('p-gamma', 'gamma')];
 
 function mountSidebar(badges: Record<string, number> = {}, extra: Partial<ComponentProps<typeof ProjectSidebar>> = {}) {
@@ -112,5 +113,43 @@ describe('ProjectSidebar', () => {
     // Remembered: a fresh sidebar over the same storage starts collapsed.
     expect(localStorage.getItem('coderay.sidebar.collapsed')).not.toBeNull();
     expect(String(toggle(mountSidebar({}, { onSearch }).screen).props['aria-expanded'])).toBe('false');
+  });
+
+  it('a coloured project row carries data-tag and an uncoloured one carries none', () => {
+    const projects = [{ ...PROJECTS[0]!, color: 'blue' as const }, PROJECTS[1]!, { ...PROJECTS[2]!, color: null }];
+    const { item } = mountSidebar({}, { projects });
+
+    expect(['p-alpha', 'p-beta', 'p-gamma'].map((id) => item(id).props['data-tag'] ?? null)).toEqual(['blue', null, null]);
+  });
+
+  it('the project menu offers a colour row; picking a colour calls onColor with the project id and closes the menu', () => {
+    const onColor = vi.fn<(id: string, color: TagColor | null) => void>();
+    const projects = [PROJECTS[0]!, { ...PROJECTS[1]!, color: 'teal' as const }, PROJECTS[2]!];
+    const { screen, item, onClose, onActivate } = mountSidebar({}, { projects, onColor });
+    const menu = () => screen.find((host) => host.props.role === 'menu');
+    const radio = (name: string) => screen.all((host) => host.props.role === 'radio').find((host) => host.props['aria-label'] === name)!;
+    const openFor = (id: string) => screen.fire(item(id), 'onContextMenu', { clientX: 40, clientY: 60 });
+
+    openFor('p-beta');
+    const rows = descendants(menu()!).flatMap((host) => (host.props.role === 'radiogroup' ? [host.props['aria-label']] : host.props.role === 'menuitem' ? [textOf(host).startsWith('Close project') ? 'Close project' : textOf(host)] : []));
+    expect(rows).toEqual(['Project colour', 'Close project']);
+    expect(String(radio('Teal').props['aria-checked'])).toBe('true');
+    screen.fire(radio('Violet'), 'onClick');
+    expect([onColor.mock.calls, menu()]).toEqual([[['p-beta', 'violet']], undefined]);
+
+    openFor('p-beta');
+    screen.fire(radio('No colour'), 'onClick');
+    expect([onColor.mock.calls, menu(), onClose.mock.calls.length, onActivate.mock.calls.length]).toEqual([[['p-beta', 'violet'], ['p-beta', null]], undefined, 0, 0]);
+  });
+
+  it('the settings button has a cog icon, not rays', () => {
+    const { screen } = mountSidebar();
+    const gear = screen.find((host) => host.tag === 'button' && host.props['aria-label'] === 'Settings')!;
+    const shapes = descendants(gear).filter((host) => ['line', 'circle', 'path'].includes(host.tag));
+    const tags = (tag: string) => shapes.filter((host) => host.tag === tag);
+
+    // One toothed outline closed with Z around a hub circle; the sun it replaces was a circle with eight separate strokes.
+    expect([tags('line').length, tags('circle').length, tags('path').length]).toEqual([0, 1, 1]);
+    expect(String(tags('path')[0]!.props.d).trim()).toMatch(/[Zz]$/);
   });
 });

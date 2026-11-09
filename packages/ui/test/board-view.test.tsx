@@ -8,6 +8,7 @@ import { descendants, mountTree, textOf, type Host } from './fake-tree';
 // Contract the screen keeps for them: a column is an element with data-column-id, a card one with data-card-id (it keeps it while picked up),
 // and the column menu is a button with aria-haspopup that opens an element with role="menu" holding role="menuitem" elements.
 // A card has the same kind of menu button inside it. A menu item's or dialog button's label is its text, not counting a <kbd> shortcut hint.
+// A card's menu holds a colour row: a role="radiogroup" of role="radio" swatches named by aria-label ("Teal", "No colour"); a coloured card carries data-tag.
 // The delete confirm is an element with role="dialog" (rendered in place, no portal) that reacts to Escape through its own onKeyDown,
 // so the tests press keys on its focused button; its Cancel button is autofocused (or has focus() called on its element).
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
@@ -363,6 +364,35 @@ describe('BoardScreen cards', () => {
 
     expect([chip !== undefined, classes.includes('failed')]).toEqual([true, true]);
     expect([text.includes(line), text.indexOf('Failed') < text.indexOf(line), textOf(card('i1')).includes('Error')]).toEqual([true, true, false]);
+  });
+
+  it('a coloured card carries data-tag and an uncoloured one carries none', () => {
+    const view = boardWith(cardView('c1', 'idle', { color: 'violet' }), cardView('c2', 'needs-you', { color: 'red' }), cardView('c3', 'idle', { color: null }));
+    const { card } = mountBoard({ view });
+
+    expect(['c1', 'c2', 'c3', 't1'].map((id) => card(id).props['data-tag'] ?? null)).toEqual(['violet', 'red', null, null]);
+  });
+
+  it('the card menu offers a colour row; picking sends board.card.color and closes the menu', () => {
+    const view = boardWith(cardView('c1', 'working', { color: 'blue' }));
+    const open = () => {
+      const opened = openCardMenu('c1', view);
+      const menu = () => opened.screen.find((host) => host.props.role === 'menu');
+      const radios = () => opened.screen.all((host) => host.props.role === 'radio');
+      const radio = (name: string) => radios().find((host) => host.props['aria-label'] === name)!;
+      return { ...opened, menu, radios, radio };
+    };
+
+    const teal = open();
+    const rows = descendants(teal.menu()!).flatMap((host) => (host.props.role === 'radiogroup' ? [String(host.props['aria-label'])] : host.props.role === 'menuitem' ? [labelOf(host)] : []));
+    expect(rows).toEqual(['Rename', 'Stop', 'Session colour', 'Delete']);
+    expect(teal.radios().filter((host) => String(host.props['aria-checked']) === 'true').map((host) => host.props['aria-label'])).toEqual(['Blue']);
+    teal.screen.fire(teal.radio('Teal'), 'onClick');
+    expect([teal.send.mock.calls, teal.menu()]).toEqual([[[{ type: 'board.card.color', cardId: 'c1', color: 'teal' }]], undefined]);
+
+    const none = open();
+    none.screen.fire(none.radio('No colour'), 'onClick');
+    expect([none.send.mock.calls, none.menu()]).toEqual([[[{ type: 'board.card.color', cardId: 'c1', color: null }]], undefined]);
   });
 });
 

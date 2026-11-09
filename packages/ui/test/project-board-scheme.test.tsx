@@ -4,7 +4,7 @@ import type { BoardView, CardPlanView, CardReviewView, CardView, ClientMessage, 
 import { ProjectBoard, type OpenRequest } from '../src/shell/ProjectBoard';
 import { card } from './board-fixtures';
 import { demoSnapshot } from './snapshot';
-import { mountTree, textOf } from './fake-tree';
+import { descendants, mountTree, textOf } from './fake-tree';
 import { memoryStorage } from './memory-storage';
 
 // The board's wiring of the scheme pane, with no DOM and no socket: the connection, the terminal hub and the map views are stand-ins, the
@@ -80,7 +80,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const project: HubProject = { id: 'proj', root: '/work/demo', name: 'demo', state: 'running', port: 4317, token: 'x', error: null };
+const project: HubProject = { id: 'proj', root: '/work/demo', name: 'demo', state: 'running', port: 4317, token: 'x', error: null, color: null };
 
 const boardOf = (...cards: CardView[]): BoardView => ({
   columns: [{ id: 'col-todo', name: 'To do', cardIds: cards.map((entry) => entry.id) }],
@@ -271,5 +271,24 @@ describe('ProjectBoard and an account switch', () => {
     state.openRequest = { projectId: 'proj', cardId: 'p1', seq: 1 };
     void screen.tree;
     expect([selected(), session() !== undefined]).toEqual([['true', 'false'], true]);
+  });
+});
+
+describe('ProjectBoard header', () => {
+  it('the project header shows a colour dot only for a coloured project', () => {
+    // The dot is an element with class tag-dot and data-tag, in the header (header.pb-head) before the name (h1.pb-name).
+    const classesOf = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
+    const headerOf = (shown: HubProject) => {
+      const screen = mountTree(<ProjectBoard project={shown} token="x" active settingsRequest={0} onBadge={noop} onBusy={noop} onStatus={noop} onReview={noop} onLimits={noop} />);
+      link.onStatus!('open');
+      link.onMessage!({ type: 'board.snapshot', board: boardOf(card('p1', 'idle')) });
+      const head = screen.find((host) => host.tag === 'header' && classesOf(host).includes('pb-head'))!;
+      const inHead = [head, ...descendants(head)];
+      const dots = inHead.filter((host) => classesOf(host).includes('tag-dot'));
+      return { dots: dots.map((host) => host.props['data-tag']), dotBeforeName: inHead.findIndex((host) => classesOf(host).includes('tag-dot')) < inHead.findIndex((host) => classesOf(host).includes('pb-name')) };
+    };
+
+    expect(headerOf({ ...project, color: null })).toMatchObject({ dots: [] });
+    expect(headerOf({ ...project, color: 'teal' })).toEqual({ dots: ['teal'], dotBeforeName: true });
   });
 });

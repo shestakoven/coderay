@@ -8,6 +8,7 @@ import { mountTree, textOf } from './fake-tree';
 // No DOM here, so the view's host elements are read and driven directly. Contract the view keeps for that: only hooks from 'react', no portal;
 // Resume and Start again are <button> elements whose text is exactly that. Refs are filled after a component's first effects run,
 // so the terminal attaches to its host from the first change of its tab on; the hub is a fake that only records what it is asked.
+// A coloured card's dot is an element with class tag-dot and data-tag, placed in the header before the title text (span.bsess-title-text).
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
@@ -363,5 +364,24 @@ describe('SessionView', () => {
     expect(attached()).toEqual(['d1']);
     update({ tab: tab(2) });
     expect(attached()).toEqual(['d1', 'd1']);
+  });
+
+  it('the session header shows a colour dot only for a coloured card', () => {
+    const view = card('p1', 'working');
+    const { screen, update } = mountView(view, false);
+    const classesOf = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
+    const dots = () => screen.all((host) => classesOf(host).includes('tag-dot'));
+
+    expect(dots()).toHaveLength(0);
+    update({ card: { ...view, color: 'orange' } });
+    expect(dots().map((host) => host.props['data-tag'])).toEqual(['orange']);
+    const hosts = screen.all(() => true);
+    const at = (match: (host: (typeof hosts)[number]) => boolean) => hosts.findIndex(match);
+    expect(at((host) => classesOf(host).includes('tag-dot'))).toBeGreaterThanOrEqual(0);
+    expect(at((host) => classesOf(host).includes('tag-dot'))).toBeLessThan(at((host) => classesOf(host).includes('bsess-title-text')));
+    update({ card: { ...view, color: 'red' } });
+    expect(dots().map((host) => host.props['data-tag'])).toEqual(['red']);
+    update({ card: { ...view, color: null } });
+    expect(dots()).toHaveLength(0);
   });
 });
