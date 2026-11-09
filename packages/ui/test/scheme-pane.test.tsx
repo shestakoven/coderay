@@ -191,7 +191,7 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
     return (
       <div onKeyDown={outerKeys}>
         <SessionView
-          card={state.card} hub={hub as unknown as TerminalHub} visible send={send} sendAny={send} onBack={onBack} permissionLabel="Use the CLI's own settings"
+          card={state.card} hub={hub as unknown as TerminalHub} visible send={send} sendAny={send} onBack={onBack} permissionLabel=""
           snapshot={state.snapshot} projectName="demo" root={extras.root ?? '/work/demo'} results={results} drafts={[]} onDrafts={vi.fn()} backgroundAi={ready}
           onOpenSettings={vi.fn()} scheme={extras.scheme} onScheme={onScheme} onNotice={onNotice}
         />
@@ -565,7 +565,7 @@ describe('scheme pane', () => {
     const send = vi.fn<(message: ClientMessage) => boolean>(() => false);
     const props = {
       card: card('p1', 'working'), hub: { attach: vi.fn(() => true), fit: vi.fn(), focus: vi.fn() } as unknown as TerminalHub, visible: true, send, sendAny: send, onBack: vi.fn(),
-      permissionLabel: "Use the CLI's own settings", snapshot: null, projectName: 'demo', root: '/work/demo', results: new Map(), drafts: [], onDrafts: vi.fn(), backgroundAi: ready,
+      permissionLabel: '', snapshot: null, projectName: 'demo', root: '/work/demo', results: new Map(), drafts: [], onDrafts: vi.fn(), backgroundAi: ready,
       onOpenSettings: vi.fn(),
     };
     // Only the session view renders, as when its own state changes: whatever it hands the pane after the click is all the pane gets.

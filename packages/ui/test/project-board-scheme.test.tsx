@@ -155,6 +155,19 @@ describe('ProjectBoard and the scheme pane', () => {
     expect([board.press({ key: '«', code: 'Backslash', metaKey: true }).defaultPrevented, board.pane() !== undefined]).toEqual([true, true]);
   });
 
+  it('labels the session\'s permissions in the Settings wording, and not at all for the CLI\'s own settings', () => {
+    const label = (permission: CardView['permission']) => {
+      const board = mountBoard(card('p1', 'working', { permission }));
+      board.open('p1');
+      const hosts = board.screen.all((host) => String(host.props.className ?? '').split(' ').includes('bsess-permission'));
+      const result = hosts.map((host) => textOf(host));
+      board.screen.unmount();
+      return result;
+    };
+
+    expect([label('cli'), label('edits'), label('all')]).toEqual([[], ['Allow edits, ask before commands'], ['Allow everything']]);
+  });
+
   it('does not open a scheme for a terminal card', () => {
     const board = mountBoard(card('s1', 'idle', { engine: 'shell' }));
     board.open('s1');

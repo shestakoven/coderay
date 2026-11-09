@@ -31,6 +31,7 @@ interface Extras {
   tab?: TerminalTab | null;
   error?: { requestId: string | null; message: string } | null;
   accounts?: EngineAccountsView[];
+  permissionLabel?: string;
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
@@ -42,7 +43,7 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
   function Harness() {
     return (
       <SessionView
-        card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel="Permissions: CLI settings"
+        card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel={state.permissionLabel ?? ''}
         tab={state.tab} error={state.error} accounts={state.accounts}
       />
     );
@@ -306,11 +307,26 @@ describe('SessionView', () => {
     const bare = card('k1', 'working', { engine: 'claude' });
     const full: CardView = { ...bare, workdir: { path: '/work/tree', branch: 'feat/x' }, control: { ...bare.control, context: { used: 50_000, window: 200_000 } } };
     const { screen, update } = mountView(bare);
-    const slots = () => screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess-permission'))!.parent!.children.length;
+    const slots = () => screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess-slot-context'))!.parent!.children.length;
 
     const before = slots();
     update({ card: full });
     expect([before > 1, slots()]).toEqual([true, before]);
+  });
+
+  it('shows the permission label in the header only when there is one, with no empty slot otherwise', () => {
+    const header = (permissionLabel: string) => {
+      const mounted = mountView(card('k1', 'working', { engine: 'claude' }), true, { permissionLabel });
+      const labels = mounted.screen.all((host) => String(host.props.className ?? '').split(' ').includes('bsess-permission'));
+      const parent = mounted.screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess-slot-context'))!.parent!;
+      const result = { labels: labels.map((host) => [textOf(host), host.props.title]), children: parent.children.length };
+      mounted.screen.unmount();
+      return result;
+    };
+
+    const bare = header('');
+    const shown = header('Allow everything');
+    expect([bare.labels, shown.labels, shown.children - bare.children]).toEqual([[], [['Allow everything', 'Permissions: Allow everything']], 1]);
   });
 
   it('attaches the terminal again when its tab changes', () => {
