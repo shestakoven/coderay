@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { BoardClientMessage, LaunchSettingsView, McpLevel, McpServerState, McpServerView, Policy, SettingsView } from '@ide/protocol';
+import type { BoardClientMessage, EngineId, LaunchSettingsView, McpLevel, McpServerState, McpServerView, Policy, SettingsView } from '@ide/protocol';
 import { SettingsPanel } from '../src/settings/SettingsPanel';
 import { CATEGORIES, blocksOf, type CategoryId } from '../src/settings/categories';
 
@@ -238,7 +238,7 @@ describe('Settings workspace', () => {
   });
 
   it('shows the Sessions page only when the page has the launch settings and a way to save them', () => {
-    const launch: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {} } };
+    const launch: LaunchSettingsView = { ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {}, hiddenEngines: [] } };
     const page = (props: { launch?: LaunchSettingsView; sendBoard?: (message: BoardClientMessage) => void }): Element => parse(renderToStaticMarkup(
       <SettingsPanel settings={claude} lastResult={null} providers={{}} loadProviders={() => undefined} sessionServers={[]} send={() => true} onClose={() => undefined} initialCategory="sessions" {...props} />,
     ));
@@ -251,6 +251,25 @@ describe('Settings workspace', () => {
       settingTitles(shown), all(shown, (element) => element.tag === 'select').map((select) => select.attrs['aria-label']),
     ]).toEqual([7, 1, [true], blocksOf('sessions').map((block) => block.title), ['CodeRay permission mode', 'Project permission mode', 'Claude account for this project']]);
     expect([{ launch }, { sendBoard: () => undefined }, {}].map((props) => rail(page(props)).filter((text) => text.includes(label)).length)).toEqual([0, 0, 0]);
+  });
+
+  it("a hidden agent's accounts block is not shown, and is shown again when no launch view exists", () => {
+    const entry = (engine: EngineId) => ({ engine, accounts: [], activeId: null });
+    const threeEngines: SettingsView = { ...claude, accounts: { ...claude.accounts, engines: [entry('claude'), entry('codex'), entry('opencode')] } };
+    const hiding = (...hiddenEngines: EngineId[]): LaunchSettingsView => ({ ide: {}, project: {}, effective: { permission: 'cli', defaultAccounts: {}, hiddenEngines } });
+    const titles = (props: { launch?: LaunchSettingsView; sendBoard?: (message: BoardClientMessage) => void }): string[] => settingTitles(parse(renderToStaticMarkup(
+      <SettingsPanel settings={threeEngines} lastResult={null} providers={{}} loadProviders={() => undefined} sessionServers={[]} send={() => true} onClose={() => undefined} initialCategory="accounts" {...props} />,
+    )));
+    const blockTitle = (id: string) => blocksOf('accounts').find((block) => block.id === id)!.title;
+    const sendBoard = () => undefined;
+    const everyBlock = blocksOf('accounts').map((block) => block.title);
+
+    // Without a launch view (no project open) nothing can be hidden; with one that hides nothing the page is the same.
+    expect(everyBlock).toEqual(expect.arrayContaining([blockTitle('accounts'), blockTitle('accounts-codex'), blockTitle('accounts-opencode')]));
+    expect([titles({}), titles({ launch: hiding(), sendBoard })]).toEqual([everyBlock, everyBlock]);
+
+    expect(titles({ launch: hiding('codex'), sendBoard })).toEqual(everyBlock.filter((title) => title !== blockTitle('accounts-codex')));
+    expect(titles({ launch: hiding('claude', 'opencode'), sendBoard })).toEqual(everyBlock.filter((title) => title !== blockTitle('accounts') && title !== blockTitle('accounts-opencode')));
   });
 
   const modeGroup = (root: Element): Element[] => {

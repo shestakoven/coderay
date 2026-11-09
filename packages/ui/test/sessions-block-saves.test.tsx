@@ -17,7 +17,7 @@ const ACCOUNTS: EngineAccountsView[] = [
 const viewOf = (ide: LaunchSettings, project: LaunchSettings): LaunchSettingsView => ({
   ide,
   project,
-  effective: { permission: project.permission ?? ide.permission ?? 'cli', defaultAccounts: { ...ide.defaultAccounts, ...project.defaultAccounts } },
+  effective: { permission: project.permission ?? ide.permission ?? 'cli', defaultAccounts: { ...ide.defaultAccounts, ...project.defaultAccounts }, hiddenEngines: project.hiddenEngines ?? ide.hiddenEngines ?? [] },
 });
 
 afterEach(() => {

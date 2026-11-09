@@ -4,9 +4,11 @@ import { SessionsBlock } from '../src/settings/SessionsBlock';
 import { loadCategory } from '../src/settings/storage';
 import { blockedStorage, memoryStorage } from './memory-storage';
 import { descendants, mountTree, textOf, type Host } from './fake-tree';
+import { isCheckbox, isOn, nameOf, toggleEvent } from './checkbox';
 
 // No DOM here, so the block's host elements are read and driven directly. Contract the block keeps for that: no portal; every choice is a controlled
 // <select aria-label=...> whose <option>s hold their own value and whose text starts with the name below. The core's answer (`launch.settings`) reaches the block as the `launch` prop.
+// The agents shown are one checkbox each (see ./checkbox), named by their label, for every engine in the `accounts` prop.
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const CODERAY = 'CodeRay permission mode';
@@ -31,7 +33,7 @@ const ACCOUNTS: EngineAccountsView[] = [
 const viewOf = (ide: LaunchSettings, project: LaunchSettings): LaunchSettingsView => ({
   ide,
   project,
-  effective: { permission: project.permission ?? ide.permission ?? 'cli', defaultAccounts: { ...ide.defaultAccounts, ...project.defaultAccounts } },
+  effective: { permission: project.permission ?? ide.permission ?? 'cli', defaultAccounts: { ...ide.defaultAccounts, ...project.defaultAccounts }, hiddenEngines: project.hiddenEngines ?? ide.hiddenEngines ?? [] },
 });
 
 const save = (level: 'ide' | 'project', settings: LaunchSettings) => ({ type: 'launch.settings.save', requestId: expect.stringMatching(/.+/), level, settings });
@@ -59,12 +61,10 @@ function mountBlock(ide: LaunchSettings, project: LaunchSettings) {
     return option ? textOf(option) : '(no option matches the select value)';
   };
 
-  /** Picks the option that starts with `text`; returns what the block sent, as the core would receive it, and then answers like the core: the saved level becomes the block's new props. */
-  const choose = (label: string, text: string): unknown[] => {
+  /** Runs `act`; returns what the block sent, as the core would receive it, and then answers like the core: the saved level becomes the block's new props. */
+  const answered = (act: () => void): BoardClientMessage[] => {
     const before = send.mock.calls.length;
-    const option = options(label).find((candidate) => textOf(candidate).startsWith(text));
-    if (!option) throw new Error(`<select aria-label="${label}"> has no option starting with "${text}"`);
-    screen.type(select(label), valueOf(option));
+    act();
     const sent = send.mock.calls.slice(before).map(([message]) => JSON.parse(JSON.stringify(message)) as BoardClientMessage);
     for (const message of sent) {
       if (message.type !== 'launch.settings.save') continue;
@@ -73,7 +73,24 @@ function mountBlock(ide: LaunchSettings, project: LaunchSettings) {
     return sent;
   };
 
-  return { send, optionTexts, selectedText, choose, text: () => textOf(screen.tree) };
+  /** Picks the option that starts with `text`. */
+  const choose = (label: string, text: string): unknown[] => {
+    const option = options(label).find((candidate) => textOf(candidate).startsWith(text));
+    if (!option) throw new Error(`<select aria-label="${label}"> has no option starting with "${text}"`);
+    return answered(() => screen.type(select(label), valueOf(option)));
+  };
+
+  const boxes = (): Host[] => screen.all(isCheckbox);
+  const agentOf = (box: Host): string | undefined => ['Claude', 'Codex', 'opencode'].find((name) => nameOf(box).startsWith(name));
+  /** Switches the agent's checkbox. */
+  const toggle = (agent: string): BoardClientMessage[] => {
+    const box = boxes().find((candidate) => agentOf(candidate) === agent);
+    if (!box) throw new Error(`no checkbox for ${agent}`);
+    return answered(() => screen.fire(box, toggleEvent(box)));
+  };
+  const selectLabels = (): unknown[] => screen.all((host) => host.tag === 'select').map((host) => host.props['aria-label']);
+
+  return { send, screen, optionTexts, selectedText, choose, boxes, agentOf, toggle, selectLabels, text: () => textOf(screen.tree) };
 }
 
 describe('SessionsBlock', () => {
@@ -136,5 +153,41 @@ describe('SessionsBlock', () => {
 
   it('opens on the sessions category', () => {
     expect([loadCategory(undefined), loadCategory(memoryStorage()), loadCategory(blockedStorage())]).toEqual(['sessions', 'sessions', 'sessions']);
+  });
+
+  it('the Agents group checks every agent and unchecking one saves hiddenEngines at the CodeRay level', () => {
+    const { send, screen, boxes, agentOf, toggle, text } = mountBlock({ permission: 'all' }, { permission: 'edits', defaultAccounts: { claude: 'acc-work' } });
+    const hiddenOf = (sent: BoardClientMessage[]) => sent.map((message) => (message.type === 'launch.settings.save' ? [message.level, [...(message.settings.hiddenEngines ?? [])].sort()] : message.type));
+
+    // The first group, above the permission mode: one checked box per agent the core knows, with the help line.
+    expect(boxes().map((box) => [agentOf(box), isOn(box)])).toEqual([['Claude', true], ['Codex', true], ['opencode', true]]);
+    expect(isCheckbox(screen.all((host) => isCheckbox(host) || host.tag === 'select')[0]!)).toBe(true);
+    expect(text()).toContain('Agents to show');
+    expect(text()).toContain('Hidden agents leave the new-session list and the account pickers. Sessions already on the board stay.');
+    expect(send).not.toHaveBeenCalled();
+
+    // The save keeps the rest of the CodeRay settings and touches no other level.
+    expect(toggle('opencode')).toEqual([save('ide', { permission: 'all', hiddenEngines: ['opencode'] })]);
+    expect(boxes().map(isOn)).toEqual([true, true, false]);
+
+    // A second hidden agent adds to the first; the permission modes stay as they were.
+    expect(hiddenOf(toggle('Codex'))).toEqual([['ide', ['codex', 'opencode']]]);
+    expect(boxes().map(isOn)).toEqual([true, false, false]);
+
+    // Checking one again takes it off the list; the last one leaves an empty list, not the old one.
+    expect(hiddenOf(toggle('opencode'))).toEqual([['ide', ['codex']]]);
+    expect(toggle('Codex')).toEqual([save('ide', { permission: 'all', hiddenEngines: [] })]);
+    expect(boxes().map(isOn)).toEqual([true, true, true]);
+  });
+
+  it('a hidden agent has no default-account select', () => {
+    const { boxes, toggle, selectLabels } = mountBlock({ hiddenEngines: ['codex'] }, {});
+
+    expect(boxes().map(isOn)).toEqual([true, false, true]);
+    expect(selectLabels()).toEqual([CODERAY, PROJECT, CLAUDE, OPENCODE]);
+
+    // Showing it again brings its select back.
+    toggle('Codex');
+    expect(selectLabels()).toEqual([CODERAY, PROJECT, CLAUDE, CODEX, OPENCODE]);
   });
 });
