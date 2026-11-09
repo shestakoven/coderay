@@ -39,6 +39,17 @@ describe('claude context', () => {
     expect(await claudeContext(path, 'sonnet')).toEqual({ used: 250_005, window: 1_000_000 });
   });
 
+  it("is the last request's count when one answer ran several requests: their iterations are not added up", async () => {
+    const request = (cacheRead: number) => ({ type: 'message', input_tokens: 3, cache_creation_input_tokens: 0, cache_read_input_tokens: cacheRead, output_tokens: 20 });
+    const iterations = [request(30_000), request(30_000), request(31_000)];
+    const total = iterations.reduce((sum, one) => ({ ...one, input_tokens: sum.input_tokens + one.input_tokens, cache_read_input_tokens: sum.cache_read_input_tokens + one.cache_read_input_tokens }));
+    const path = put(join(tempDir('ctx-claude-'), 'abc.jsonl'), [
+      { type: 'user', isSidechain: false, message: { role: 'user', content: 'hi' } },
+      { type: 'assistant', isSidechain: false, message: { id: 'msg_1', role: 'assistant', model: 'claude-opus-4-8', usage: { ...total, iterations } } },
+    ]);
+    expect(await claudeContext(path, null)).toEqual({ used: 31_003, window: 200_000 });
+  });
+
   it('is found at the end of a transcript far longer than what is read at once', async () => {
     const dir = tempDir('ctx-claude-');
     const filler = (index: number) => ({ type: 'user', isSidechain: false, message: { role: 'user', content: `${index} ${'x'.repeat(20_000)}` } });
