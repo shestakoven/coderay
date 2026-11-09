@@ -68,7 +68,7 @@ export interface CardControl {
   plan: CardPlanView | null;
   review: CardReviewView | null;
   filesChanged: number | null;
-  context: { used: number; window: number } | null;
+  context: { used: number; window: number | null } | null;
   /** null = not known yet */
   mcpConnected: boolean | null;
 }

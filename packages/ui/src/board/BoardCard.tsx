@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { MAX_CARD_TITLE, type CardView, type ModelInfo } from '@ide/protocol';
 import { levelOf } from '../chat/usage';
-import { compactTokens, contextPercent, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
+import { contextPercent, contextTitle, metaItems, shownContext, statusChip, type MetaKind } from './board-model';
 import { NameInput, type Via } from './ColumnHeader';
 
 /** Where a card being dragged by the pointer sits: its box when the drag began, and how far the pointer has moved since. */
@@ -20,10 +20,11 @@ const BranchIcon = () => (
 );
 
 /** The context used: a 28x4 bar before the percent, filled in the chat meter's warn and high colours; the counts are in the tooltip. */
-export function ContextUse({ context }: { context: { used: number; window: number } }) {
+export function ContextUse({ context }: { context: { used: number; window: number | null } }) {
   const percent = contextPercent(context);
+  if (percent === null || context.window === null) return null;
   return (
-    <span className="bctx" title={`${compactTokens(context.used)} of ${compactTokens(context.window)} tokens`}>
+    <span className="bctx" title={contextTitle(context)}>
       <span className={`bctx-bar ${levelOf(context.used / context.window)}`} aria-hidden="true">
         <span className="bctx-fill" style={{ width: `${percent}%` }} />
       </span>
@@ -61,13 +62,13 @@ export function BoardCard({ card, models, account, held, drag, wantFocus, hintId
 
   const chip = statusChip(card);
   const context = shownContext(card);
-  const look = (kind: MetaKind, text: string) => {
+  const look = (kind: MetaKind, text: string, title?: string) => {
     if (kind === 'context' && context !== null) return <ContextUse key={kind} context={context} />;
     if (kind === 'branch') return <span key={kind} className="bcard-branch" title={text}><BranchIcon /><span className="bmono">{text}</span></span>;
     if (kind === 'account') return <span key={kind} className="bcard-account" title={text}>{text}</span>;
-    return <span key={kind} className={kind === 'mcp' ? 'bcard-mcp' : undefined}>{text}</span>;
+    return <span key={kind} className={kind === 'mcp' ? 'bcard-mcp' : undefined} title={title}>{text}</span>;
   };
-  const meta = metaItems(card, models, account).map(({ kind, text }) => look(kind, text));
+  const meta = metaItems(card, models, account).map(({ kind, text, title }) => look(kind, text, title));
 
   const style: CSSProperties | undefined = drag
     ? { left: drag.left, top: drag.top, width: drag.width, transform: `translate3d(${drag.dx}px, ${drag.dy}px, 0)` }

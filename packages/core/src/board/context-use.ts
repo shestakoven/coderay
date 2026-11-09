@@ -7,12 +7,14 @@ import { DatabaseSync } from '../store/sqlite';
 /** How much of the model's context window the session's last request took, in tokens. */
 export interface ContextUse {
   used: number;
-  window: number;
+  /** null when the model's window is not known: the tokens are shown without a percent. */
+  window: number | null;
 }
 
 const CLAUDE_WINDOW = 200_000;
 const CLAUDE_LONG_WINDOW = 1_000_000;
-const OPENCODE_WINDOW = 200_000;
+// Above this, an opencode model the cache does not name is no longer read: it ran in a window larger than anything assumed here.
+const OPENCODE_UNNAMED_LIMIT = 200_000;
 const CHUNK_BYTES = 64 * 1024;
 // The last answer sits near the end of a transcript; one this far back is not worth reading the whole history for.
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
@@ -61,11 +63,27 @@ async function lastEntry<T>(path: string, hint: string, pick: (entry: unknown) =
   }
 }
 
-// claude's own /context reports 1M for the Opus 5 family without `[1m]` in the model id.
-const LONG_WINDOW_MODEL = /\[1m\]|^claude-opus-5-/;
+// Official ids and windows: https://code.claude.com/docs/en/model-config and https://platform.claude.com/docs/en/build-with-claude/context-windows
+const NATIVE_LONG = new Set([
+  'claude-fable-5-1', 'claude-fable-5', 'claude-mythos-5-1', 'claude-mythos-5', 'claude-mythos-preview', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7',
+  'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5',
+]);
+// 1M only behind `[1m]`; `opus` and `sonnet` mean nothing without it, since the alias resolves to a different version per provider.
+const LONG_WITH_SUFFIX = new Set(['claude-opus-4-6', 'claude-sonnet-4-6', 'opus', 'sonnet']);
+const SHORT = new Set([
+  'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-opus-4-5', 'claude-sonnet-4-5-20250929', 'claude-sonnet-4-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5',
+  'claude-opus-4-1-20250805', 'claude-opus-4-20250514', 'claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022', 'claude-3-haiku-20240307',
+]);
+const LONG_SUFFIX = '[1m]';
 
-export function claudeWindow(model: string | null): number {
-  return model !== null && LONG_WINDOW_MODEL.test(model) ? CLAUDE_LONG_WINDOW : CLAUDE_WINDOW;
+/** The window the docs give this model id; null for an alias, an id they do not list, or no model. */
+export function claudeWindow(model: string | null): number | null {
+  if (model === null) return null;
+  const suffixed = model.endsWith(LONG_SUFFIX);
+  const id = suffixed ? model.slice(0, -LONG_SUFFIX.length) : model;
+  if (NATIVE_LONG.has(id)) return CLAUDE_LONG_WINDOW;
+  if (suffixed) return LONG_WITH_SUFFIX.has(id) ? CLAUDE_LONG_WINDOW : null;
+  return SHORT.has(id) ? CLAUDE_WINDOW : null;
 }
 
 const requestTokens = (usage: Record<string, unknown>): number => tokens(usage.input_tokens) + tokens(usage.cache_creation_input_tokens) + tokens(usage.cache_read_input_tokens);
@@ -89,7 +107,7 @@ function claudeUsed(entry: unknown): number | null {
 export async function claudeContext(transcriptPath: string, model: string | null): Promise<ContextUse | null> {
   const used = await lastEntry(transcriptPath, '"assistant"', claudeUsed);
   if (used === null) return null;
-  // The card's model may be the default alias: a request over 200k can only have run in a 1M window.
+  // A request over 200k can only have run in a 1M window, whatever model the card names.
   return { used, window: used > CLAUDE_WINDOW ? CLAUDE_LONG_WINDOW : claudeWindow(model) };
 }
 
@@ -135,8 +153,8 @@ function contextLimits(catalog: unknown): Map<string, number> {
   return limits;
 }
 
-async function modelWindow(modelsPath: string, model: string | null): Promise<number> {
-  if (model === null) return OPENCODE_WINDOW;
+async function modelWindow(modelsPath: string, model: string | null): Promise<number | null> {
+  if (model === null) return null;
   try {
     const { mtimeMs } = await stat(modelsPath);
     let cached = catalogs.get(modelsPath);
@@ -144,9 +162,9 @@ async function modelWindow(modelsPath: string, model: string | null): Promise<nu
       cached = { mtimeMs, limits: contextLimits(parseJson(await readFile(modelsPath, 'utf8'))) };
       catalogs.set(modelsPath, cached);
     }
-    return cached.limits.get(model) ?? OPENCODE_WINDOW;
+    return cached.limits.get(model) ?? null;
   } catch {
-    return OPENCODE_WINDOW;
+    return null;
   }
 }
 
@@ -171,7 +189,7 @@ async function opencodeDb(dbPath: string): Promise<InstanceType<typeof DatabaseS
 }
 
 /**
- * The session's last answer over its model's context limit in opencode's models cache (200k when the cache does not name one).
+ * The session's last answer over its model's context limit in opencode's models cache (no limit when the cache does not name the model).
  * Read only and without waiting: a db another process holds busy gives null rather than block.
  */
 export async function opencodeContext(dbPath: string, sessionId: string, modelsPath: string): Promise<ContextUse | null> {
@@ -193,7 +211,7 @@ export async function opencodeContext(dbPath: string, sessionId: string, modelsP
   if (reply === null) return null;
   const window = await modelWindow(modelsPath, reply.model);
   // Over the window, the window is not the one the model ran with: unknown rather than over 100%.
-  return reply.used <= window ? { used: reply.used, window } : null;
+  return reply.used <= (window ?? OPENCODE_UNNAMED_LIMIT) ? { used: reply.used, window } : null;
 }
 
 /** claude names a project's folder after the directory it was started in, every character but letters and digits made a dash. */
