@@ -102,3 +102,47 @@ test('lists the open projects in the palette and switches to the chosen one with
   await expect(palette).toBeHidden();
   await expectShown(page, 'alpha');
 });
+
+// `drag` names the element whose window drag region holds the control's centre, or is null.
+interface Probe { label: string; top: boolean; drag: string | null }
+
+// Electron hit-tests window drag regions natively, ahead of the DOM, and takes them from layout, so the drag rect of an unseen element
+// still takes the click. Regions apply in document order: a later no-drag cuts into an earlier drag.
+async function probe(page: Page, selector: string): Promise<Probe[]> {
+  return page.evaluate((controls) => {
+    const regions = [...document.querySelectorAll('*')].flatMap((element) => {
+      const mode = getComputedStyle(element).getPropertyValue('-webkit-app-region');
+      const name = `${element.closest('.pboard.away') ? 'hidden ' : ''}${element.tagName.toLowerCase()}.${[...element.classList].join('.')}`;
+      return mode === 'drag' || mode === 'no-drag' ? [...element.getClientRects()].map((rect) => ({ owner: mode === 'drag' ? name : null, rect })) : [];
+    });
+    return [...document.querySelectorAll(controls)].filter((element) => element.getClientRects().length > 0).map((element) => {
+      const box = element.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const drag = regions.reduce<string | null>((inside, { owner, rect }) => (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom ? owner : inside), null);
+      return { label: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '', top: element.contains(document.elementFromPoint(x, y)), drag };
+    });
+  }, selector);
+}
+
+test('a hidden project leaves no window drag region over the shown session header', async ({ page }) => {
+  hub = await startHub(['alpha', 'beta']);
+  await page.goto(hub.url);
+  await expect(tabs(page)).toHaveCount(2);
+  await tab(page, 'beta').click();
+  await expectShown(page, 'beta');
+  const shown = page.locator('.pboard:not(.away)');
+  await shown.getByRole('group', { name: 'To do', exact: true }).getByRole('button', { name: 'New session' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New session' });
+  await dialog.getByRole('radio', { name: 'Terminal', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Start' }).click();
+  await expect(shown.locator('.bsess-term .xterm-rows')).toContainText(/\S/, { timeout: 30_000 });
+
+  const controls = await probe(page, '.pboard:not(.away) .bsess-head button');
+  expect(controls.map((control) => control.label)).toContain('Board');
+  expect(controls.filter((control) => !control.top || control.drag)).toEqual([]);
+
+  await tab(page, 'alpha').click();
+  await expectShown(page, 'alpha');
+  expect(await probe(page, '.pboard:not(.away) .pb-name')).toEqual([{ label: 'alpha', top: true, drag: 'h1.pb-name' }]);
+});

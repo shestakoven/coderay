@@ -280,6 +280,8 @@
 }
 
 .pboard.away { opacity: 0; pointer-events: none; z-index: -1; }
+/* Electron takes drag regions from layout, not from what shows: a hidden board's header took the shown one's clicks. initial: none computes to no-drag. */
+.pboard.away, .pboard.away * { -webkit-app-region: initial; }
 
 .pboard-body {
   flex: 1;
