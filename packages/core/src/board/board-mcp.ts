@@ -7,6 +7,8 @@ import { mcpRoute, type McpRoute } from '../idecore/mcp-route';
 
 // Pending owner approval.
 export const RISK_RULE = 'Propose a plan with propose_plan before a change that is risky: it changes behaviour across several modules, touches data, security, money or public interfaces, or is hard to undo. Do not propose a plan for a small or mechanical change, such as a typo or a rename fixed in many files. When the owner asks to see the plan, propose one. After proposing, end your turn and wait for the owner\'s answer in the terminal. When you finish work that had a plan, call show_review with the files you changed.';
+export const OWN_SCHEMES_RULE = 'CodeRay draws the plan and review schemes itself from propose_plan and show_review: do not use the plan or schemes skills for them, and do not open a scheme in another window.';
+export const SERVER_INSTRUCTIONS = `${RISK_RULE} ${OWN_SCHEMES_RULE}`;
 
 export const PROPOSE_REPLY = 'The plan is on the owner\'s screen. End your turn now and make no edits until the owner answers in this terminal.';
 export const REVIEW_REPLY = 'The review is on the owner\'s screen. End your turn now and wait for the owner\'s answer in this terminal.';
@@ -69,7 +71,7 @@ export function boardMcpRoute(options: BoardMcpOptions): McpRoute {
         return failure(error instanceof Error ? error.message : String(error));
       }
     };
-    const server = new McpServer({ name: 'coderay', version: '1.0.0' }, { instructions: RISK_RULE });
+    const server = new McpServer({ name: 'coderay', version: '1.0.0' }, { instructions: SERVER_INSTRUCTIONS });
     server.registerTool('propose_plan', marked({ description: PROPOSE_DESCRIPTION, inputSchema: proposeInput }), (input) => answer(() => tools().propose(input)));
     server.registerTool('show_review', marked({ description: REVIEW_DESCRIPTION, inputSchema: reviewInput }), (input) => answer(() => tools().review(input)));
     server.registerTool('set_chat_title', marked({ description: TITLE_DESCRIPTION, inputSchema: titleInput }), ({ title }) => answer(async () => JSON.stringify({ ok: tools().setTitle(title) })));

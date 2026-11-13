@@ -9,6 +9,8 @@ export const MAX_TERMINAL_INPUT = 65536;
 
 const KILL_GRACE_MS = 2000;
 // The PTY is its own xterm: programs must not take it for the terminal (or tmux) the core was started from, nor for a child of its Claude Code session.
+// An app started from a nodeterm terminal carries nodeterm's node id and hook socket: skills and hooks in a card would take it for a nodeterm node.
+const NODETERM_ENV_PREFIX = 'NODETERM_';
 const HIDDEN_ENV = [
   LAUNCH_TOKEN_ENV, ...CLAUDE_SESSION_ENV, 'TMUX', 'TMUX_PANE', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID',
   'LC_TERMINAL', 'LC_TERMINAL_VERSION', 'ITERM_SESSION_ID', 'ITERM_PROFILE',
@@ -132,6 +134,7 @@ export class TerminalService {
     }
     const env: NodeJS.ProcessEnv = { ...(launch?.baseEnv ?? this.options.env ?? process.env), ...launch?.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
     for (const name of HIDDEN_ENV) delete env[name];
+    for (const name of Object.keys(env)) if (name.startsWith(NODETERM_ENV_PREFIX)) delete env[name];
     const pty = this.spawnPty(launch?.file ?? this.shell, launch?.args ?? ['-l'], {
       name: 'xterm-256color',
       cols: clamp(cols, 2, 500),
