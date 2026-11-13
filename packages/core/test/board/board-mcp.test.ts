@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
-import { boardMcpRoute, type CardTools, PROPOSE_REPLY, REVIEW_REPLY, RISK_RULE } from '../../src/board/board-mcp';
+import { boardMcpRoute, type CardTools, OWN_SCHEMES_RULE, PROPOSE_REPLY, REVIEW_REPLY, RISK_RULE, SERVER_INSTRUCTIONS } from '../../src/board/board-mcp';
 import { startServer } from '../../src/server/server';
 
 const CARD_A = '0123456789abcdef';
@@ -54,7 +54,7 @@ describe('boardMcpRoute', () => {
 
     expect(client.getServerVersion()).toMatchObject({ name: 'coderay', version: '1.0.0' });
     expect(RISK_RULE).not.toBe('');
-    expect(client.getInstructions()).toBe(RISK_RULE);
+    expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
     const descriptions = Object.fromEntries(tools.map((tool) => [tool.name, tool.description]));
     expect(descriptions).toEqual({
       propose_plan: expect.stringMatching(/^Show the owner an exact plan before a risky change.*Returns at once; the owner answers in this terminal\./s),
@@ -63,6 +63,19 @@ describe('boardMcpRoute', () => {
     });
     expect(descriptions.propose_plan).toMatch(/\bwhy\b/i);
     expect(descriptions.propose_plan).toMatch(/\blabel/i);
+  });
+
+  it('the server instructions carry the risk rule and tell the model CodeRay draws schemes itself', async () => {
+    const { connect } = await setup();
+    const client = await connect('tok-a');
+
+    const instructions = client.getInstructions() ?? '';
+
+    expect(instructions.startsWith(RISK_RULE)).toBe(true);
+    expect(instructions).toContain(OWN_SCHEMES_RULE);
+    expect(OWN_SCHEMES_RULE).toMatch(/schemes/);
+    expect(OWN_SCHEMES_RULE).toMatch(/skills/);
+    expect(OWN_SCHEMES_RULE).toMatch(/propose_plan/);
   });
 
   it('routes a call to the card of its token', async () => {

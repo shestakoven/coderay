@@ -888,4 +888,25 @@ describe('TerminalService.open of a board terminal', () => {
     service.open('b', 80, 24, { ...BOARD, env: { EXTRA: 'y' }, baseEnv: { ONLY: '1', CLAUDECODE: '1', TMUX: '/tmp/tmux-1' } });
     expect(ptys[0]!.options.env).toEqual({ ONLY: '1', EXTRA: 'y', TERM: 'xterm-256color', COLORTERM: 'truecolor' });
   });
+
+  it("removes every NODETERM_ variable from a terminal's environment, from the process env, baseEnv and launch env alike, and keeps similar names", () => {
+    const similar = { KEEP: 'yes', MYNODETERM_X: 'a', NODETERMX: 'b' };
+    const plain = setup({ env: { PATH: '/bin', NODETERM_NODE_ID: 'n1', NODETERM_HOOK_SOCK: '/tmp/s', ...similar } });
+    plain.service.open('t', 80, 24);
+    const board = setup();
+    board.service.open('b', 80, 24, { ...BOARD, env: { NODETERM_CANVAS_CONTROL: '1', ...similar }, baseEnv: { ONLY: '1', NODETERM_AGENT_ID: 'a1' } });
+    vi.stubEnv('NODETERM_PERM_WAIT_SECS', '30');
+    vi.stubEnv('KEEP_PROC', 'yes');
+    try {
+      const inherited = setup({ env: undefined });
+      inherited.service.open('p', 80, 24);
+
+      expect(plain.ptys[0]!.options.env).toEqual({ PATH: '/bin', ...similar, TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+      expect(board.ptys[0]!.options.env).toEqual({ ONLY: '1', ...similar, TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+      expect(Object.keys(inherited.ptys[0]!.options.env).filter((key) => key.startsWith('NODETERM_'))).toEqual([]);
+      expect(inherited.ptys[0]!.options.env.KEEP_PROC).toBe('yes');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
