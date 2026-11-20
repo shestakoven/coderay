@@ -408,9 +408,8 @@ function Full({
                             onClick={() => onOpen(card.id)}
                           >
                             <span className={`bdot ${card.status}`} aria-hidden="true" />
-                            <span className={`spanel-text${card.color ? ' tagged' : ''}`}>
+                            <span className="spanel-text">
                               <span className="spanel-line">
-                                {card.color && <span className="tag-dot" data-tag={card.color} role="img" aria-label={tagName(card.color)} />}
                                 <span className="spanel-title" title={card.title}>{card.title}</span>
                               </span>
                               <span className="spanel-sub">
@@ -421,6 +420,7 @@ function Full({
                                     <span className={`spanel-pct ${context.window === null ? 'ok' : levelOf(context.used / context.window)}`}> · {percent}%</span>
                                   )}
                                 </span>
+                                {card.color && <span className="tag-dot" data-tag={card.color} role="img" aria-label={tagName(card.color)} />}
                               </span>
                             </span>
                           </button>

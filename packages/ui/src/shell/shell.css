@@ -557,7 +557,8 @@
 .spanel-row .bdot { margin-top: 5px; }
 .spanel-row:hover, .spanel-item.has-menu .spanel-row { background: color-mix(in oklch, var(--raised) 60%, var(--sidebar)); }
 .spanel-row[aria-current='true'] { background: var(--raised); color: var(--fg); }
-.spanel-item:hover .spanel-row, .spanel-item:focus-within .spanel-row, .spanel-item.has-menu .spanel-row { padding-right: 34px; }
+/* The title gives way to the actions button; the second line does not move. */
+.spanel-item:hover .spanel-line, .spanel-item:focus-within .spanel-line, .spanel-item.has-menu .spanel-line { padding-right: 26px; }
 
 .spanel-text {
   flex: 1;
@@ -568,8 +569,6 @@
 }
 
 .spanel-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
-/* The second line starts under the title, past the colour dot. */
-.spanel-text.tagged .spanel-sub { padding-left: 14px; }
 
 .spanel-title {
   min-width: 0;
@@ -602,6 +601,9 @@
 .spanel-state.failed { color: var(--missing-text); }
 .spanel-state.warn { color: var(--off-plan-text); }
 .spanel-state.unread { color: var(--fg); }
+
+/* A row's colour sits at the end of the second line, so every title starts at the same x. */
+.spanel-sub .tag-dot { align-self: center; margin-left: auto; }
 
 .spanel-meta { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The empty alternative text keeps the dot out of the row's spoken name. */
