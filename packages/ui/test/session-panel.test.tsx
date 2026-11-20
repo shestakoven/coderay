@@ -16,7 +16,9 @@ import { descendants, mountTree, textOf, type Host } from './fake-tree';
 //   ContextMenu key / Shift+F10 in the row's onKeyDown.
 // - a key press is handled on onKeyDown of the row (or an ancestor); the row is the event's target, whose dataset.cardId is the card id. Enter and Space
 //   may also be left to the browser, which clicks a button for them: the tests click for a key the handler did not prevent.
-// - the focus moves by calling focus() on the node a row's ref holds (an object ref or a callback ref), never through the document.
+// - the focus moves by calling focus() on the node a row's ref holds (an object ref or a callback ref; a view tab's too), never through the document.
+// - the list (div.spanel-list) carries the hint on the keys, once: its aria-describedby names an element of the panel; a row has none. In the rail the
+//   project views are <button aria-label="Board|Overview|C4"> between the New session button and the dots, the shown one aria-current="page".
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), ...(await import('./fake-tree')).hooks }));
 
 const noop = () => undefined;
@@ -94,7 +96,7 @@ function press(screen: ReturnType<typeof mountPanel>['screen'], host: Host, key:
 function focusProbe(host: Host) {
   const focus = vi.fn();
   const ref = host.props.ref as ((node: unknown) => void) | { current: unknown } | undefined;
-  expect(ref, `row ${idOf(host)} keeps its node in a ref`).toBeDefined();
+  expect(ref, `${String(host.props['data-card-id'] ?? host.props.id ?? host.tag)} keeps its node in a ref`).toBeDefined();
   const node = { focus, scrollIntoView: vi.fn(), blur: vi.fn() };
   if (typeof ref === 'function') ref(node);
   else ref!.current = node;
@@ -161,6 +163,8 @@ describe('SessionPanel sessions', () => {
       { id: 'e', tag: 'red', dot: 'working', title: ['Docs', 'Docs'], state: 'Working', engine: ['Claude'], percent: null, current: 'true' },
     ]);
     expect(mountPanel({ board: view, openId: null }).rows().map((host) => host.props['aria-current'])).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    // A row does not read the long hint again each time it takes the focus: the list carries it.
+    expect(rows().map((host) => host.props['aria-describedby'])).toEqual([undefined, undefined, undefined, undefined, undefined]);
   });
 
   it('clicking a row, and Enter or Space on it, opens the session', () => {
@@ -180,6 +184,12 @@ describe('SessionPanel sessions', () => {
     expect(stops()).toEqual([0, -1, -1, -1, -1, -1]);
     expect(stops({ openId: 'p1' })).toEqual([-1, -1, -1, 0, -1, -1]);
     expect(stops({ openId: 'gone' })).toEqual([0, -1, -1, -1, -1, -1]);
+
+    // The hint on the keys is the list's, once: an element the list points to, and nothing else in the panel points anywhere.
+    const hinted = mountPanel();
+    const list = hinted.screen.find((host) => hasClass(host, 'spanel-list'))!;
+    const hint = hinted.screen.find((host) => host.props.id !== undefined && host.props.id === list.props['aria-describedby']);
+    expect([typeof list.props['aria-describedby'], hint !== undefined && /Enter/.test(textOf(hint)), hinted.screen.all((host) => host.props['aria-describedby'] !== undefined).length]).toEqual(['string', true, 1]);
 
     const { screen, rows, onOpen, onView, send } = mountPanel({ openId: 'p1' });
     const move = (from: string, key: string) => {
@@ -327,23 +337,30 @@ describe('SessionPanel frame', () => {
     session.screen.fire(session.tab('Board'), 'onClick');
     expect([idle.onView.mock.calls, session.onView.mock.calls]).toEqual([[['c4']], [['board']]]);
 
-    // Up and Down move and select, step over the disabled Overview, and wrap round.
-    const arrow = (from: string, key: string) => {
-      const mounted = shown({});
-      const { prevented } = mounted.screen.fire(mounted.tab(from), 'onKeyDown', { key });
-      return [mounted.onView.mock.calls, prevented];
+    // Up and Down move the focus, step over the disabled Overview and wrap round; nothing is selected by them, so a keyboard user passing over
+    // Overview does not close the open session.
+    const arrow = (from: string, key: string, extra: Partial<SessionPanelProps> = {}) => {
+      const mounted = shown(extra);
+      const hosts = mounted.tabs();
+      const probes = hosts.map((host) => [textOf(host).trim(), focusProbe(host)] as const);
+      const { prevented } = mounted.screen.fire(hosts.find((host) => textOf(host).trim() === from)!, 'onKeyDown', { key });
+      return [mounted.onView.mock.calls, probes.filter(([, focus]) => focus.mock.calls.length > 0).map(([label]) => label), prevented];
     };
     expect([arrow('Board', 'ArrowDown'), arrow('C4', 'ArrowUp'), arrow('C4', 'ArrowDown'), arrow('Board', 'ArrowUp')]).toEqual([
-      [[['c4']], true], [[['board']], true], [[['board']], true], [[['c4']], true],
+      [[], ['C4'], true], [[], ['Board'], true], [[], ['Board'], true], [[], ['C4'], true],
     ]);
 
     // With every view available Down and Up part ways: Down from Board is Overview, Up is C4.
-    const around = (key: string) => {
-      const mounted = shown({ unavailable: () => false });
-      mounted.screen.fire(mounted.tab('Board'), 'onKeyDown', { key });
+    const open = { unavailable: () => false, openId: 'p1' };
+    expect([arrow('Board', 'ArrowDown', open), arrow('Board', 'ArrowUp', open)]).toEqual([[[], ['Overview'], true], [[], ['C4'], true]]);
+
+    // Enter and Space select, a disabled view stays unselected.
+    const select = (label: string, key: 'Enter' | ' ', extra: Partial<SessionPanelProps> = {}) => {
+      const mounted = shown(extra);
+      press(mounted.screen, mounted.tab(label), key);
       return mounted.onView.mock.calls;
     };
-    expect([around('ArrowDown'), around('ArrowUp')]).toEqual([[['overview']], [['c4']]]);
+    expect([select('C4', 'Enter'), select('Board', ' ', { openId: 'p1' }), select('Overview', 'Enter')]).toEqual([[['c4']], [['board']], []]);
 
     // With nothing else to show, Board is still there: it is the way back from a session.
     expect(shown({ views: ['board'], openId: 'p1' }).tabs().map((host) => textOf(host).trim())).toEqual(['Board']);
@@ -391,16 +408,48 @@ describe('SessionPanel frame', () => {
 
     expect([rail.props['aria-label'], hasClass(rail, 'spanel'), hasClass(rail, 'is-collapsed')]).toEqual(['Sessions', true, true]);
     expect([isTrue(button('Show sessions').props['aria-expanded']), descendants(rail).some((host) => host.props['aria-label'] === 'Hide sessions'), rows().length]).toEqual([false, false, 0]);
-    // The rail is the only place that shows which session is open.
+    // The rail is the only place that shows which session is open, and the state is part of a dot's name: the title, then the state when it has one.
     const dotCurrent = (host: Host) => (host.props['aria-current'] === undefined ? null : String(host.props['aria-current']));
     expect(dots.map((host) => [host.tag, idOf(host), host.props['aria-label'], STATUSES.find((status) => hasClass(within(host, 'bdot')[0]!, status)), dotCurrent(host)])).toEqual([
-      ['button', 't1', 'Session t1', 'idle', null], ['button', 't2', 'Session t2', 'needs-you', null], ['button', 't3', 'Session t3', 'unread', null],
-      ['button', 'p1', 'Session p1', 'working', 'true'], ['button', 'd1', 'Session d1', 'stopped', null], ['button', 'd2', 'Session d2', 'working', null],
+      ['button', 't1', 'Session t1', 'idle', null], ['button', 't2', 'Session t2, Needs you', 'needs-you', null], ['button', 't3', 'Session t3, Unread', 'unread', null],
+      ['button', 'p1', 'Session p1, Working', 'working', 'true'], ['button', 'd1', 'Session d1, Stopped', 'stopped', null], ['button', 'd2', 'Session d2, Working', 'working', null],
     ]);
 
     screen.fire(button('Show sessions'), 'onClick');
     screen.fire(button('New session'), 'onClick');
     screen.fire(dots[3]!, 'onClick');
     expect([onToggleCollapsed.mock.calls.length, onNewSession.mock.calls, onOpen.mock.calls]).toEqual([1, [['col-todo']], [['p1']]]);
+  });
+
+  it('the collapsed rail has the project views as buttons between New session and the dots', () => {
+    const views: ProjectViewMode[] = ['board', 'overview', 'c4'];
+    const unavailable = (entry: ProjectViewMode) => entry === 'overview';
+    const rail = (extra: Partial<SessionPanelProps> = {}) => {
+      const mounted = mountPanel({ collapsed: true, views, unavailable, ...extra });
+      const aside = mounted.screen.find((host) => host.tag === 'aside')!;
+      const buttons = descendants(aside).filter((host) => host.tag === 'button');
+      const view = (label: string) => buttons.find((host) => host.props['aria-label'] === label)!;
+      const current = ['Board', 'Overview', 'C4'].map((label) => (view(label).props['aria-current'] === undefined ? null : String(view(label).props['aria-current'])));
+      return { ...mounted, aside, view, current, labels: buttons.map((host) => String(host.props['aria-label'])) };
+    };
+
+    const idle = rail();
+    expect(idle.labels.slice(0, 5)).toEqual(['Show sessions', 'New session', 'Board', 'Overview', 'C4']);
+    expect([idle.labels.length - 5, within(idle.aside, 'spanel-dot').length]).toEqual([6, 6]);
+    expect(idle.current).toEqual(['page', null, null]);
+
+    // Overview with the background AI off says how to get it, and does not open.
+    const tip = (host: Host) => host.props.title ?? host.props['data-tip'];
+    expect(['Board', 'Overview', 'C4'].map((label) => [isTrue(idle.view(label).props['aria-disabled']), idle.view('Overview') === idle.view(label) ? tip(idle.view(label)) : null])).toEqual([
+      [false, null], [true, 'Turn on background AI in Settings to see the overview'], [false, null],
+    ]);
+    idle.screen.fire(idle.view('Overview'), 'onClick');
+    expect(idle.onView).not.toHaveBeenCalled();
+    idle.screen.fire(idle.view('C4'), 'onClick');
+    idle.screen.fire(idle.view('Board'), 'onClick');
+    expect(idle.onView.mock.calls).toEqual([['c4'], ['board']]);
+
+    // The view that is shown is the current one; with a session open none is, as in the list.
+    expect([rail({ view: 'c4' }).current, rail({ openId: 'p1' }).current]).toEqual([[null, null, 'page'], [null, null, null]]);
   });
 });

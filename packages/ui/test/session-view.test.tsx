@@ -34,12 +34,14 @@ interface Extras {
   accounts?: EngineAccountsView[];
   permissionLabel?: string;
   projectName?: string;
+  /** What `send` answers: false is a core that is not connected. */
+  sent?: boolean;
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
   const state = { card: initial, visible: initiallyVisible, ...extras };
   const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
-  const send = vi.fn<(message: BoardClientMessage) => void>();
+  const send = vi.fn<(message: BoardClientMessage) => boolean>(() => state.sent !== false);
   const onBack = vi.fn();
   // The screen is rendered from `state`, which the tests change before reading the tree again, as a parent passing new props does.
   function Harness() {
@@ -306,11 +308,16 @@ describe('SessionView', () => {
     expect(busy(button('Resume'))).toBe(true);
   });
 
-  it('opening a stopped shell card starts a new shell by itself', () => {
-    const { send } = mountView(card('s1', 'stopped', { engine: 'shell', engineSessionId: null }), true);
+  it('a stopped shell card keeps its bar and its output when opened', () => {
+    // A new shell would wipe the screen of the one that exited: a build log, the error that ended it.
+    const { screen, send, update, button } = mountView(card('s1', 'stopped', { engine: 'shell', engineSessionId: null }), true);
+    settle();
+    update({ visible: false });
+    update({ visible: true });
     settle();
 
-    expect(send.mock.calls.map(([message]) => message)).toEqual([{ type: 'board.session.restart', ...asked('s1') }]);
+    expect(send.mock.calls).toEqual([]);
+    expect([button('Start again') !== undefined, busy(button('Start again')), screen.all((host) => String(host.props.className ?? '').split(' ').includes('bsess-host')).length]).toEqual([true, false, 1]);
   });
 
   it('a failed card and a stopped agent that cannot resume send nothing on open and keep their bar', () => {
@@ -332,6 +339,60 @@ describe('SessionView', () => {
     vi.advanceTimersByTime(15_000);
     expect(send.mock.calls).toEqual([]);
     expect([button('Resume') !== undefined, busy(button('Resume'))]).toEqual([true, false]);
+  });
+
+  it('a session seen stopping while shown is not resumed when its project is shown again', () => {
+    const live = card('d1', 'working', { engineSessionId: 'sess-1' });
+    const stopped: CardView = { ...live, status: 'stopped' };
+    const { update, resumes } = mountView(live, true);
+    settle();
+
+    // The owner watches it stop (the Stop button, the CLI exiting, the core restarting), goes to another project and comes back.
+    update({ card: stopped });
+    update({ visible: false });
+    update({ visible: true });
+    settle();
+    expect(resumes()).toEqual([]);
+
+    // Running again clears that; stopping while its project is out of sight is resumed on return.
+    update({ card: live });
+    update({ visible: false });
+    update({ card: stopped });
+    update({ visible: true });
+    settle();
+    expect(resumes()).toHaveLength(1);
+  });
+
+  it('the auto resume waits a short dwell and leaving before it sends nothing', () => {
+    const stopped = (id: string) => card(id, 'stopped', { engineSessionId: `sess-${id}` });
+    const waited = mountView(stopped('d1'), true);
+    vi.advanceTimersByTime(249);
+    expect(waited.resumes()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(waited.resumes()).toHaveLength(1);
+
+    // Passing by a row, or going to another project, is not opening it.
+    const hidden = mountView(stopped('d2'), true);
+    vi.advanceTimersByTime(100);
+    hidden.update({ visible: false });
+    const closed = mountView(stopped('d3'), true);
+    vi.advanceTimersByTime(100);
+    closed.screen.unmount();
+    vi.advanceTimersByTime(1_000);
+    expect([hidden.resumes(), closed.resumes()]).toEqual([[], []]);
+  });
+
+  it('a resume that could not be sent does not show the bar as busy', () => {
+    const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true, { sent: false });
+    settle();
+    expect([resumes().length, busy(button('Resume'))]).toEqual([1, false]);
+
+    // The owner's own click while the core is away is the same, and once it is back the bar is busy again.
+    screen.fire(button('Resume')!, 'onClick');
+    expect([resumes().length, busy(button('Resume'))]).toEqual([2, false]);
+    update({ sent: true });
+    screen.fire(button('Resume')!, 'onClick');
+    expect([resumes().length, busy(button('Resume'))]).toEqual([3, true]);
   });
 
   it('a project that is not shown resumes its stopped session when it is shown, once', () => {
