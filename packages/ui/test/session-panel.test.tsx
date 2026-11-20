@@ -227,6 +227,38 @@ describe('SessionPanel sessions', () => {
     fourth.screen.fire(fourth.row('t1'), 'onKeyDown', { key: 'F10', shiftKey: true });
     expect([fourth.menu()?.props['aria-label'], fourth.items()]).toEqual(['Session t1 actions', ['Rename', 'Stop', 'Delete']]);
   });
+
+  it('the menu renames a session, and deletes it only after a confirm', () => {
+    const { screen, row, send } = mountPanel();
+    const choose = (label: string) => screen.fire(screen.all((host) => host.props.role === 'menuitem').find((host) => labelOf(host) === label)!, 'onClick');
+    const input = () => screen.find((host) => host.tag === 'input');
+    const dialog = () => screen.find((host) => host.props.role === 'dialog');
+    const answer = (label: string) => screen.fire(descendants(dialog()!).find((host) => host.tag === 'button' && labelOf(host) === label)!, 'onClick');
+    const menuOf = (id: string) => screen.fire(row(id), 'onContextMenu', { clientX: 40, clientY: 60 });
+
+    menuOf('t2');
+    choose('Rename');
+    expect(input()?.props.value ?? input()?.props.defaultValue).toBe('Session t2');
+    screen.type(input()!, 'Fix login');
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([send.mock.calls, input()]).toEqual([[[{ type: 'board.card.rename', cardId: 't2', title: 'Fix login' }]], undefined]);
+
+    // A title nobody changed is not a rename.
+    menuOf('t2');
+    choose('Rename');
+    screen.fire(input()!, 'onKeyDown', { key: 'Enter' });
+    expect([send.mock.calls.length, input()]).toEqual([1, undefined]);
+
+    menuOf('t3');
+    choose('Delete');
+    expect([dialog() !== undefined, send.mock.calls.length]).toEqual([true, 1]);
+    answer('Cancel');
+    expect([dialog(), send.mock.calls.length]).toEqual([undefined, 1]);
+    menuOf('t3');
+    choose('Delete');
+    answer('Delete');
+    expect([send.mock.calls.at(-1), dialog()]).toEqual([[{ type: 'board.card.delete', cardId: 't3' }], undefined]);
+  });
 });
 
 describe('SessionPanel list states', () => {
@@ -305,6 +337,14 @@ describe('SessionPanel frame', () => {
       [[['c4']], true], [[['board']], true], [[['board']], true], [[['c4']], true],
     ]);
 
+    // With every view available Down and Up part ways: Down from Board is Overview, Up is C4.
+    const around = (key: string) => {
+      const mounted = shown({ unavailable: () => false });
+      mounted.screen.fire(mounted.tab('Board'), 'onKeyDown', { key });
+      return mounted.onView.mock.calls;
+    };
+    expect([around('ArrowDown'), around('ArrowUp')]).toEqual([[['overview']], [['c4']]]);
+
     // With nothing else to show, Board is still there: it is the way back from a session.
     expect(shown({ views: ['board'], openId: 'p1' }).tabs().map((host) => textOf(host).trim())).toEqual(['Board']);
   });
@@ -344,16 +384,18 @@ describe('SessionPanel frame', () => {
     const root = (screen: ReturnType<typeof mountPanel>['screen']) => screen.find((host) => host.tag === 'aside')!;
     expect([root(expanded.screen).props['aria-label'], classesOf(root(expanded.screen)).includes('is-collapsed')]).toEqual(['Sessions', false]);
 
-    const { screen, onOpen, onNewSession, onToggleCollapsed, rows } = mountPanel({ collapsed: true });
+    const { screen, onOpen, onNewSession, onToggleCollapsed, rows } = mountPanel({ collapsed: true, openId: 'p1' });
     const rail = root(screen);
     const button = (label: string) => descendants(rail).find((host) => host.tag === 'button' && host.props['aria-label'] === label)!;
     const dots = within(rail, 'spanel-dot');
 
     expect([rail.props['aria-label'], hasClass(rail, 'spanel'), hasClass(rail, 'is-collapsed')]).toEqual(['Sessions', true, true]);
     expect([isTrue(button('Show sessions').props['aria-expanded']), descendants(rail).some((host) => host.props['aria-label'] === 'Hide sessions'), rows().length]).toEqual([false, false, 0]);
-    expect(dots.map((host) => [host.tag, idOf(host), host.props['aria-label'], STATUSES.find((status) => hasClass(within(host, 'bdot')[0]!, status))])).toEqual([
-      ['button', 't1', 'Session t1', 'idle'], ['button', 't2', 'Session t2', 'needs-you'], ['button', 't3', 'Session t3', 'unread'],
-      ['button', 'p1', 'Session p1', 'working'], ['button', 'd1', 'Session d1', 'stopped'], ['button', 'd2', 'Session d2', 'working'],
+    // The rail is the only place that shows which session is open.
+    const dotCurrent = (host: Host) => (host.props['aria-current'] === undefined ? null : String(host.props['aria-current']));
+    expect(dots.map((host) => [host.tag, idOf(host), host.props['aria-label'], STATUSES.find((status) => hasClass(within(host, 'bdot')[0]!, status)), dotCurrent(host)])).toEqual([
+      ['button', 't1', 'Session t1', 'idle', null], ['button', 't2', 'Session t2', 'needs-you', null], ['button', 't3', 'Session t3', 'unread', null],
+      ['button', 'p1', 'Session p1', 'working', 'true'], ['button', 'd1', 'Session d1', 'stopped', null], ['button', 'd2', 'Session d2', 'working', null],
     ]);
 
     screen.fire(button('Show sessions'), 'onClick');

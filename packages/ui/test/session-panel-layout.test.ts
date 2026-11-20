@@ -2,22 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryStorage } from './memory-storage';
 
 // No DOM here. Contract the hook keeps for that: the window it reads is `window.matchMedia(query)` (its `matches`, and a 'change' listener it adds with
-// addEventListener) and `localStorage`; the state is one store for the whole window, read through useSyncExternalStore, which the fake hooks do not have,
-// so the mock below gives it on top of them. A second window is the same module loaded again over the same storage.
+// addEventListener) and `localStorage`; the state is one store for the whole window. A second window is the same module loaded again over the same
+// storage, which also loads the fake hooks again: the mock hands out the `mount` that goes with the ones the module gets.
 const graph = vi.hoisted(() => ({ mount: null as null | (typeof import('./fake-hooks'))['mount'] }));
 
 vi.mock('react', async (importOriginal) => {
   const { hooks } = await import('./fake-tree');
   graph.mount = (await import('./fake-hooks')).mount;
-  const useSyncExternalStore = <T,>(subscribe: (notify: () => void) => () => void, getSnapshot: () => T): T => {
-    const [value, set] = hooks.useState(getSnapshot);
-    hooks.useEffect(() => {
-      set(getSnapshot());
-      return subscribe(() => set(getSnapshot()));
-    }, [subscribe]);
-    return value;
-  };
-  return { ...(await importOriginal<typeof import('react')>()), ...hooks, useSyncExternalStore };
+  return { ...(await importOriginal<typeof import('react')>()), ...hooks };
 });
 
 const NARROW = '(max-width: 899px)';
