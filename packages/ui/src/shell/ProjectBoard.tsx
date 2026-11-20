@@ -9,7 +9,7 @@ import { withProductTitles } from '../board/board-model';
 import { loadLastPick, NewSessionDialog, saveLastPick, type SessionPick } from '../board/NewSessionDialog';
 import { SessionView } from '../board/SessionView';
 import { C4View } from '../c4/C4View';
-import { storage } from '../layout/dom';
+import { storage, typing } from '../layout/dom';
 import { connect, fitsFrame, type Connection, type ConnectionStatus } from '../net/socket';
 import { Onboarding } from '../onboarding/Onboarding';
 import { OverviewPending, OverviewView } from '../overview/OverviewView';
@@ -149,6 +149,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const focusCard = useRef<string | null>(null);
   const ids = useId();
   const layout = useSessionPanelLayout();
+  // The panel's edge being dragged: its width here only, until the drag ends, and the terminal keeps its size meanwhile (a little past the end, for
+  // the layout change the last move still has to report).
+  const [panelDrag, setPanelDrag] = useState<number | null>(null);
+  const [panelHeld, setPanelHeld] = useState(false);
+  const panelDragging = useRef(false);
 
   const showError = useCallback((next: BoardError) => {
     setError(next);
@@ -355,8 +360,10 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     if (openRequest.projectId !== project.id) return;
     setSettingsOpen(false);
     setView('board');
+    // The session is open already: what the owner meant is to type in it.
+    if (live.current.openId === openRequest.cardId) hub.focus(openRequest.cardId);
     setOpenId(openRequest.cardId);
-  }, [openRequest, project.id]);
+  }, [openRequest, project.id, hub]);
   const status = statusFrom(connection, cards);
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -407,9 +414,14 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     setOpenId(null);
   }, []);
   const openSession = useCallback((cardId: string) => {
+    // Opening the session that is open is going to its terminal.
+    if (live.current.openId === cardId) {
+      hub.focus(cardId);
+      return;
+    }
     setView('board');
     setOpenId(cardId);
-  }, []);
+  }, [hub]);
   // A project view takes the main area, so a session open in it closes.
   const showView = useCallback((entry: ProjectViewMode) => {
     setView(entry);
@@ -419,6 +431,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     if (openId !== null || focusCard.current === null) return;
     const id = focusCard.current;
     focusCard.current = null;
+    // A session deleted from the panel leaves the focus on the panel's next row.
+    if ((document.activeElement as Element | null)?.closest?.('.spanel')) return;
     const root = boardRef.current;
     (root?.querySelector<HTMLElement>(id === '' ? '.bcard, .bbtn' : `[data-card-id="${CSS.escape(id)}"]`) ?? root?.querySelector<HTMLElement>('.bcard, .bbtn'))?.focus();
   }, [openId]);
@@ -436,7 +450,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     if (!active || !openCard || settingsOpen || newIn !== null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, [role="dialog"], [role="menu"]')) return;
+      if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, .spanel, [role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       back();
     };
@@ -480,6 +494,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
       if (!live.current.active || live.current.settingsOpen || live.current.dialogOpen) return;
       const inside = (selector: string) => (event.target as HTMLElement | null)?.closest?.(selector);
       if (inside('[role="dialog"], [role="menu"]') || (!mac && inside('.xterm'))) return;
+      // A text field keeps the key, so an inline rename keeps its draft; the terminal's own field is not one.
+      if (!inside('.xterm') && (typing(event.target) || typing(document.activeElement))) return;
       event.preventDefault();
       togglePanel.current();
     };
@@ -508,7 +524,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const pane = (entry: ProjectViewMode) => ({ id: paneId(entry), role: 'tabpanel', 'aria-labelledby': tabId(entry) });
 
   return (
-    <div className={`pboard${active ? '' : ' away'}`} inert={!active} style={{ '--spanel-w': `${layout.width}px` } as CSSProperties}>
+    <div className={`pboard${active ? '' : ' away'}`} inert={!active} style={{ '--spanel-w': `${panelDrag ?? layout.width}px` } as CSSProperties}>
       <div className="pboard-body" inert={onboarding}>
         <SessionPanel
           project={project}
@@ -535,7 +551,28 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
         />
         {!layout.collapsed && (
           <div className="spanel-grip">
-            <Splitter orientation="vertical" value={layout.width} min={PANEL_WIDTH.min} max={PANEL_WIDTH.max} onChange={layout.setWidth} label="Resize sessions panel" />
+            <Splitter
+              orientation="vertical"
+              value={panelDrag ?? layout.width}
+              min={PANEL_WIDTH.min}
+              max={PANEL_WIDTH.max}
+              onChange={(px) => (panelDragging.current ? setPanelDrag(px) : layout.setWidth(px))}
+              onDragStart={() => {
+                panelDragging.current = true;
+                setPanelDrag(layout.width);
+                setPanelHeld(true);
+              }}
+              onDragEnd={(px) => {
+                panelDragging.current = false;
+                setPanelDrag(null);
+                if (px !== null) {
+                  layout.setWidth(px);
+                  if (sessionShown && openCard) hub.fit(openCard.id);
+                }
+                window.requestAnimationFrame(() => window.requestAnimationFrame(() => setPanelHeld(false)));
+              }}
+              label="Resize sessions panel"
+            />
           </div>
         )}
         <div className="pb-main">
@@ -591,6 +628,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
                   setSchemes((previous) => (sameMemory(previous[cardId], memory) ? previous : { ...previous, [cardId]: memory }));
                 }}
                 schemeRequest={schemeRequest}
+                holdFit={panelHeld}
               />
             </div>
           )}

@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../board/ConfirmDialog';
 import { tagName } from '../board/TagSwatches';
 import { levelOf } from '../chat/usage';
 import type { ConnectionStatus } from '../net/socket';
+import { isMac } from '../project/shortcuts';
 import { VIEW_LABELS, type ProjectViewMode } from './project-views';
 
 export interface SessionPanelProps {
@@ -51,6 +52,11 @@ interface OpenMenu {
   point?: { x: number; y: number };
 }
 
+type PanelState = SessionPanelProps & {
+  /** The panel replaced one the owner had the keyboard in: its toggle takes the focus. */
+  focusToggle: boolean;
+};
+
 const NO_GROUPS: Group[] = [];
 const SKELETONS = [0, 1, 2];
 const OFFLINE_TIP = 'Turn on background AI in Settings to see the overview';
@@ -61,6 +67,14 @@ const groupsOf = (board: BoardView | null): Group[] =>
         .map((column) => ({ id: column.id, name: column.name, cards: column.cardIds.flatMap((id) => (board.cards[id] ? [board.cards[id]] : [])) }))
         .filter((group) => group.cards.length > 0)
     : NO_GROUPS;
+
+const toggleKeys = (): string => `${isMac() ? '⌘' : 'Ctrl'} B`;
+
+/** Whether the keyboard was in the panel, or nowhere, so that it can follow the toggle; in the terminal or the board it stays. */
+function focusIsHere(): boolean {
+  const active = typeof document === 'undefined' ? null : document.activeElement;
+  return !active || active === document.body || Boolean((active as Element).closest?.('.spanel'));
+}
 
 const isMenuKey = (event: KeyboardEvent): boolean => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
 
@@ -87,6 +101,10 @@ const VIEW_ICONS: Record<ProjectViewMode, ReactElement> = {
   overview: <svg className="sico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></svg>,
   c4: <svg className="sico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" /><rect x="5" y="5.5" width="6" height="5" rx="1" /></svg>,
 };
+
+/** The view the main area shows, as the views mark it; none while a session is open. */
+const shownView = (openId: string | null, view: ProjectViewMode, views: ProjectViewMode[]): ProjectViewMode | null =>
+  openId !== null ? null : views.includes(view) ? view : null;
 
 /** Where the core is not reachable or not yet connected; nothing when it is open. */
 export function ConnectionPill({ connection }: { connection: ConnectionStatus }) {
@@ -138,18 +156,35 @@ function useRoving(ids: readonly string[], openId: string | null) {
 }
 
 export function SessionPanel(props: SessionPanelProps) {
-  return props.collapsed ? <Rail {...props} /> : <Full {...props} />;
+  // The panel and the rail replace each other, so the toggle the owner pressed goes. Its counterpart takes the focus, as long as the focus was here.
+  const [shown, setShown] = useState(props.collapsed);
+  const [focusToggle, setFocusToggle] = useState(false);
+  if (shown !== props.collapsed) {
+    setShown(props.collapsed);
+    setFocusToggle(focusIsHere());
+  }
+  return props.collapsed ? <Rail {...props} focusToggle={focusToggle} /> : <Full {...props} focusToggle={focusToggle} />;
 }
 
-function Rail({ board, openId, onOpen, onNewSession, onToggleCollapsed }: SessionPanelProps) {
+function Rail({ board, openId, view, views, unavailable, onOpen, onView, onNewSession, onToggleCollapsed, focusToggle }: PanelState) {
   const groups = groupsOf(board);
   const cards = groups.flatMap((group) => group.cards);
   const roving = useRoving(cards.map((card) => card.id), openId);
   const first = board?.columns[0]?.id;
+  const selected = shownView(openId, view, views);
 
   return (
     <aside className="spanel is-collapsed" aria-label="Sessions">
-      <button type="button" className="spanel-rail-btn" aria-label="Show sessions" aria-expanded={false} data-tip="Show sessions" data-keys="⌘B" onClick={onToggleCollapsed}>
+      <button
+        type="button"
+        className="spanel-rail-btn"
+        aria-label="Show sessions"
+        aria-expanded={false}
+        data-tip="Show sessions"
+        data-keys={toggleKeys()}
+        autoFocus={focusToggle}
+        onClick={onToggleCollapsed}
+      >
         <PanelIcon />
       </button>
       <button
@@ -162,6 +197,24 @@ function Rail({ board, openId, onOpen, onNewSession, onToggleCollapsed }: Sessio
       >
         <PlusIcon />
       </button>
+      <div className="spanel-rail-views" role="group" aria-label="Project view">
+        {views.map((entry) => (
+          <button
+            key={entry}
+            type="button"
+            className="spanel-rail-btn spanel-rail-view"
+            aria-label={VIEW_LABELS[entry]}
+            aria-current={selected === entry ? 'page' : undefined}
+            aria-disabled={unavailable(entry) || undefined}
+            data-tip={unavailable(entry) ? OFFLINE_TIP : VIEW_LABELS[entry]}
+            onClick={() => {
+              if (!unavailable(entry)) onView(entry);
+            }}
+          >
+            {VIEW_ICONS[entry]}
+          </button>
+        ))}
+      </div>
       <ul className="spanel-dots" aria-busy={board === null ? true : undefined}>
         {cards.map((card) => {
           const chip = statusChip(card);
@@ -174,7 +227,7 @@ function Rail({ board, openId, onOpen, onNewSession, onToggleCollapsed }: Sessio
                 data-card-id={card.id}
                 data-tip={card.title}
                 data-sub={chip.tone === 'idle' ? ENGINE_NAMES[card.engine] : `${chip.text} · ${ENGINE_NAMES[card.engine]}`}
-                aria-label={card.title}
+                aria-label={chip.tone === 'idle' ? card.title : `${card.title}, ${chip.text}`}
                 aria-current={openId === card.id ? 'true' : undefined}
                 tabIndex={roving.stop === card.id ? 0 : -1}
                 onFocus={roving.onFocus(card.id)}
@@ -194,8 +247,8 @@ function Rail({ board, openId, onOpen, onNewSession, onToggleCollapsed }: Sessio
 
 function Full({
   project, name, branch, detached = false, board, openId, view, views, unavailable, connection, models, accounts, accountLabel, tabId, paneId, onToggleCollapsed,
-  onOpen, onView, onNewSession, send,
-}: SessionPanelProps) {
+  onOpen, onView, onNewSession, send, focusToggle,
+}: PanelState) {
   const ids = useId();
   const groups = groupsOf(board);
   const cards = groups.flatMap((group) => group.cards);
@@ -227,7 +280,7 @@ function Full({
   const accountCard = accountMenu ? board?.cards[accountMenu.cardId] : undefined;
   const confirmCard = confirming ? board?.cards[confirming] : undefined;
 
-  const selected: ProjectViewMode | null = openId !== null ? null : views.includes(view) ? view : null;
+  const selected = shownView(openId, view, views);
   const available = views.filter((entry) => !unavailable(entry));
   const viewStop = selected ?? available[0] ?? null;
 
@@ -298,13 +351,13 @@ function Full({
   };
 
   const onViewKey = (event: KeyboardEvent<HTMLButtonElement>, entry: ProjectViewMode): void => {
+    // Arrows only move the focus: Enter, Space or a click select, so passing over Overview does not close the session that is open.
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     const next = step !== 0
       ? available[(available.indexOf(entry) + step + available.length) % available.length]
       : event.key === 'Home' ? available[0] : event.key === 'End' ? available[available.length - 1] : undefined;
     if (next === undefined) return;
     event.preventDefault();
-    onView(next);
     tabs.current.get(next)?.focus();
   };
 
@@ -314,7 +367,16 @@ function Full({
         <div className="spanel-id">
           {project.color && <span className="tag-dot spanel-tag" data-tag={project.color} aria-hidden="true" />}
           <h1 className="spanel-name" title={project.root}>{name}</h1>
-          <button type="button" className="spanel-collapse" aria-label="Hide sessions" aria-expanded={true} data-tip="Hide sessions" data-keys="⌘B" onClick={onToggleCollapsed}>
+          <button
+            type="button"
+            className="spanel-collapse"
+            aria-label="Hide sessions"
+            aria-expanded={true}
+            data-tip="Hide sessions"
+            data-keys={toggleKeys()}
+            autoFocus={focusToggle}
+            onClick={onToggleCollapsed}
+          >
             <PanelIcon />
           </button>
         </div>
@@ -357,7 +419,7 @@ function Full({
           </button>
         ))}
       </div>
-      <div className="spanel-list" aria-busy={board === null ? true : undefined}>
+      <div className="spanel-list" role="group" aria-label="Sessions by column" aria-describedby={hintId} aria-busy={board === null ? true : undefined}>
         {board === null && SKELETONS.map((index) => (
           <div key={index} className="spanel-skel" aria-hidden="true">
             <span className="spanel-skel-dot" />
@@ -401,7 +463,6 @@ function Full({
                             className="spanel-row"
                             data-card-id={card.id}
                             aria-current={open ? 'true' : undefined}
-                            aria-describedby={hintId}
                             tabIndex={roving.stop === card.id ? 0 : -1}
                             onFocus={roving.onFocus(card.id)}
                             onKeyDown={(event) => onRowKey(event, card)}

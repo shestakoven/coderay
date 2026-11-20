@@ -303,6 +303,7 @@
 }
 
 .ptop-menu {
+  -webkit-app-region: no-drag;
   position: fixed;
   z-index: 60;
   min-width: 224px;
@@ -660,6 +661,21 @@
   gap: var(--space-1);
   padding: var(--space-2) 0;
 }
+
+.spanel-rail-views {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.spanel-rail-view[aria-current='page'] { background: var(--raised); color: var(--fg); }
+.spanel-rail-view[aria-disabled='true'] { opacity: 0.5; cursor: default; }
+.spanel-rail-view[aria-disabled='true']:hover { background: none; color: var(--muted); }
 
 .spanel-dots {
   display: flex;

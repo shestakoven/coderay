@@ -890,11 +890,7 @@ svg.tag-disc {
   padding: 10px var(--space-4);
   background: var(--sidebar);
   border-bottom: 1px solid var(--border);
-  -webkit-app-region: drag;
 }
-
-/* :where keeps this below `.pboard.away *`, so a hidden project's header owns no region. */
-.bsess-head :where(button, input, a, [role='tab']) { -webkit-app-region: no-drag; }
 
 .bsess .bsess-back {
   display: inline-flex;

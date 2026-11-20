@@ -62,10 +62,11 @@ async function dragAt(page: Page, head: string, controls: string): Promise<{ str
 
 const CONTROLS = 'button, [role="tab"], input, a';
 
-test('the session header is a window drag strip and its buttons are not', async ({ page }) => {
+// The window is dragged by the project bar above; a strip of its own 40px lower would move it from the middle of the screen.
+test('the session header is not a window drag region, and its buttons are not either', async ({ page }) => {
   await load(page, `<div class="pboard">${sessionHead('42% context', 'main')}</div>`);
   const found = await dragAt(page, '.bsess-head', CONTROLS);
-  expect(found.strip).toBe('header.bsess-head');
+  expect(found.strip).toBeNull();
   expect(found.controls.map((hit) => hit.control)).toEqual(['Board', 'hi', 'me@example.com', 'Scheme']);
   expect(found.controls.filter((hit) => hit.drag !== null)).toEqual([]);
 });

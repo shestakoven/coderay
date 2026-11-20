@@ -22,7 +22,7 @@ export interface SessionViewProps {
   card: CardView;
   hub: TerminalHub;
   visible: boolean;
-  send: (message: BoardClientMessage) => void;
+  send: (message: BoardClientMessage) => boolean;
   onBack: () => void;
   /** How the session's permissions are set, in the Settings wording; shown for agent cards, empty (nothing shown) when the CLI's own settings apply. */
   permissionLabel: string;
@@ -58,6 +58,8 @@ export interface SessionViewProps {
   onScheme?: (memory: SchemeMemory) => void;
   /** Bumped by the board's Cmd+\: each change opens or closes the pane. */
   schemeRequest?: number;
+  /** The owner is dragging the sessions panel's edge: the terminal keeps its size until the board fits it once, when the drag ends. */
+  holdFit?: boolean;
 }
 
 // One cell of the hub's xterm (12.5px SF Mono, 1.6 line height, measured at 2x): the size a resumed session starts at, until its first fit.
@@ -65,6 +67,8 @@ const CELL_WIDTH = 7.5;
 const CELL_HEIGHT = 24;
 // A resume or restart the core never answers frees its button again after this long.
 const RESUME_WAIT_MS = 10_000;
+// Opening a stopped card resumes it only if the owner stays: running past a row on the way to another one starts nothing.
+const OPEN_DWELL_MS = 250;
 // A switch waits for the CLI to exit and its conversation to be copied: opencode's export and import may take up to a minute each.
 const SWITCH_WAIT_MS = 150_000;
 const REVIEW_WAIT_MS = 15_000;
@@ -148,7 +152,7 @@ const BranchIcon = () => (
 
 export function SessionView({
   card, hub, visible, send, onBack, permissionLabel, tab, error, accounts = NO_ACCOUNTS, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
-  onOpenSettings, onNotice, scheme, onScheme, schemeRequest,
+  onOpenSettings, onNotice, scheme, onScheme, schemeRequest, holdFit = false,
 }: SessionViewProps) {
   const element = useRef<HTMLDivElement | null>(null);
   // The host as state too: the terminal's size is watched from the moment it is there.
@@ -174,11 +178,23 @@ export function SessionView({
   const resumable = card.resumable ?? card.engineSessionId !== null;
   const { id } = card;
   const stopped = !isLive(card);
-  const live = useRef({ visible, stopped, send });
-  live.current = { visible, stopped, send };
-  // What opening a stopped card does by itself: a resumable agent resumes and a shell starts a new one; a failed card waits for the owner.
-  const autoOpen: Relaunch | null = card.status !== 'stopped' ? null : card.engine === 'shell' ? 'board.session.restart' : resumable ? 'board.session.resume' : null;
+  const live = useRef({ visible, stopped, send, holdFit });
+  live.current = { visible, stopped, send, holdFit };
+  // What opening a stopped card does by itself: a resumable agent resumes, which brings its conversation back. A shell does not start again, as that
+  // would wipe the screen of the one that exited; a failed card waits for the owner too.
+  const autoOpen: Relaunch | null = card.status === 'stopped' && card.engine !== 'shell' && resumable ? 'board.session.resume' : null;
   const opening = useRef<{ type: Relaunch | null; relaunch: (type: Relaunch) => () => void } | null>(null);
+  // A card the owner has watched stop (the Stop button, the CLI exiting, the core restarting under the open view) stays stopped when its project is
+  // shown again; it is cleared when the card runs. One that stopped out of sight is resumed when it is shown.
+  const watchedStop = useRef(false);
+  const lastStatus = useRef(card.status);
+  useEffect(() => {
+    const before = lastStatus.current;
+    lastStatus.current = card.status;
+    const ended = card.status === 'stopped' || card.status === 'failed';
+    if (!ended) watchedStop.current = false;
+    else if (visible && before !== 'stopped' && before !== 'failed') watchedStop.current = true;
+  }, [card.status, visible]);
   // How many times the terminal has been attached, and the count when Resume or Start again was pressed: the session it starts takes the
   // focus once its new terminal is attached and the card runs, whichever comes first.
   const attaches = useRef(0);
@@ -374,7 +390,7 @@ export function SessionView({
   useEffect(() => {
     if (!screenHost) return;
     const observer = new ResizeObserver(() => {
-      if (!dragging.current) hub.fit(id);
+      if (!dragging.current && !live.current.holdFit) hub.fit(id);
     });
     observer.observe(screenHost);
     return () => observer.disconnect();
@@ -389,14 +405,19 @@ export function SessionView({
   // the focus where it is, so typing that runs past the exit cannot press the button.
   useEffect(() => {
     if (!visible) return;
-    const timer = setTimeout(() => {
+    const settle = setTimeout(() => {
       hub.fit(id);
       if (live.current.stopped) action.current?.focus();
       else hub.focus(id);
-      // Only an opening resumes: a card that stops while it is shown keeps its bar, and a refused resume is not asked again.
-      if (opening.current?.type) opening.current.relaunch(opening.current.type)();
     }, 0);
-    return () => clearTimeout(timer);
+    // Only an opening resumes, once the owner has stayed: a card that stops while it is shown keeps its bar, and a refused resume is not asked again.
+    const resume = setTimeout(() => {
+      if (opening.current?.type && !watchedStop.current) opening.current.relaunch(opening.current.type)();
+    }, OPEN_DWELL_MS);
+    return () => {
+      clearTimeout(settle);
+      clearTimeout(resume);
+    };
   }, [visible, id, hub]);
 
   useEffect(() => {
@@ -461,10 +482,11 @@ export function SessionView({
   const relaunch = (type: Relaunch) => () => {
     if (pending !== null) return;
     const requestId = crypto.randomUUID();
-    setPending({ requestId, type });
     setFailure(null);
+    // A core that is not connected takes nothing: the bar must not wait for an answer that cannot come.
+    if (!send({ type, requestId, cardId: id, ...sizeOf(element.current) })) return;
+    setPending({ requestId, type });
     focusAfter.current = attaches.current;
-    send({ type, requestId, cardId: id, ...sizeOf(element.current) });
   };
 
   opening.current = { type: autoOpen, relaunch };
