@@ -450,7 +450,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     if (!active || !openCard || settingsOpen || newIn !== null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, .spanel, [role="dialog"], [role="menu"]')) return;
+      if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, .spanel, .spanel-grip, [role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       back();
     };
