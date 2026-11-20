@@ -33,6 +33,7 @@ interface Extras {
   error?: { requestId: string | null; message: string } | null;
   accounts?: EngineAccountsView[];
   permissionLabel?: string;
+  projectName?: string;
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
@@ -45,7 +46,7 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
     return (
       <SessionView
         card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel={state.permissionLabel ?? ''}
-        tab={state.tab} error={state.error} accounts={state.accounts}
+        tab={state.tab} error={state.error} accounts={state.accounts} projectName={state.projectName}
       />
     );
   }
@@ -461,9 +462,13 @@ describe('SessionView', () => {
 
   it('the session header shows a colour dot only for a coloured card', () => {
     const view = card('p1', 'working');
-    const { screen, update } = mountView(view, false);
+    const { screen, update } = mountView(view, false, { projectName: 'demo' });
     const classesOf = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
     const dots = () => screen.all((host) => classesOf(host).includes('tag-dot'));
+
+    // The project is in the top bar: the header starts with the Board button and the title, and does not name the project again.
+    const head = screen.find((host) => host.tag === 'header')!;
+    expect([textOf(screen.find((host) => classesOf(host).includes('bsess-back'))!).trim(), screen.all((host) => classesOf(host).includes('bsess-project')).length, textOf(head).includes('demo')]).toEqual(['Board', 0, false]);
 
     expect(dots()).toHaveLength(0);
     update({ card: { ...view, color: 'orange' } });
