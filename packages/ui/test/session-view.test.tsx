@@ -355,6 +355,18 @@ describe('SessionView', () => {
     expect(resumes()).toHaveLength(2);
   });
 
+  it('a card that stopped while its project was hidden is resumed when the project is shown', () => {
+    const live = card('d1', 'working', { engineSessionId: 'sess-1' });
+    const { update, resumes } = mountView(live, false);
+
+    update({ card: { ...live, status: 'stopped' } });
+    settle();
+    expect(resumes()).toEqual([]);
+    update({ visible: true });
+    settle();
+    expect(resumes()).toHaveLength(1);
+  });
+
   it('a refused resume is not retried and leaves the bar with the failure', () => {
     const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true);
     const alert = () => screen.find((host) => host.props.role === 'alert');
