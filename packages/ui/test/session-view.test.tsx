@@ -268,7 +268,8 @@ describe('SessionView', () => {
   it('focuses the terminal after resume, whichever of the new tab and the new status arrives first', () => {
     const tab = (generation: number): TerminalTab => ({ id: 'd1', kind: 'board', title: 'claude', exited: false, generation });
     for (const order of ['tab first', 'status first']) {
-      const { screen, hub, update, button } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true);
+      // A failed card keeps its Resume bar on open; a stopped one that can resume would be resumed by itself.
+      const { screen, hub, update, button } = mountView(card('d1', 'failed', { engineSessionId: 'sess-1', failure: 'Error: Session not found' }), true);
       // The focus the view takes when it opens settles on the Resume button before anything below runs.
       vi.runOnlyPendingTimers();
 
@@ -288,6 +289,86 @@ describe('SessionView', () => {
       vi.runOnlyPendingTimers();
       expect([order, hub.focus.mock.calls.map(([id]) => id).includes('d1')]).toEqual([order, true]);
     }
+  });
+
+  // The view measures its terminal host a moment after it opens, and the automatic request goes out then. A second is long enough for that and
+  // far short of the 10 s after which a core that never answers frees the button.
+  const settle = () => vi.advanceTimersByTime(1_000);
+  const busy = (host: { props: Record<string, unknown> } | undefined) => host?.props['aria-busy'] === true;
+  const asked = (cardId: string) => ({ requestId: expect.any(String), cardId, cols: expect.any(Number), rows: expect.any(Number) });
+
+  it("opening a stopped session that can resume sends the resume by itself, with the terminal's size", () => {
+    const { send, button } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true);
+    settle();
+
+    expect(send.mock.calls.map(([message]) => message)).toEqual([{ type: 'board.session.resume', ...asked('d1') }]);
+    expect(busy(button('Resume'))).toBe(true);
+  });
+
+  it('opening a stopped shell card starts a new shell by itself', () => {
+    const { send } = mountView(card('s1', 'stopped', { engine: 'shell', engineSessionId: null }), true);
+    settle();
+
+    expect(send.mock.calls.map(([message]) => message)).toEqual([{ type: 'board.session.restart', ...asked('s1') }]);
+  });
+
+  it('a failed card and a stopped agent that cannot resume send nothing on open and keep their bar', () => {
+    const failed = mountView(card('f1', 'failed', { engineSessionId: 'sess-1', failure: 'Error: Session not found' }), true);
+    const orphan = mountView(card('d2', 'stopped', { engineSessionId: null }), true);
+    settle();
+
+    expect([failed.send.mock.calls, orphan.send.mock.calls]).toEqual([[], []]);
+    expect([failed.button('Resume') !== undefined, orphan.button('Start again') !== undefined, busy(failed.button('Resume')), busy(orphan.button('Start again'))])
+      .toEqual([true, true, false, false]);
+  });
+
+  it('a session that stops while it is shown is not resumed', () => {
+    const live = card('d1', 'working', { engineSessionId: 'sess-1' });
+    const { send, update, button } = mountView(live, true);
+    settle();
+
+    update({ card: { ...live, status: 'stopped' } });
+    vi.advanceTimersByTime(15_000);
+    expect(send.mock.calls).toEqual([]);
+    expect([button('Resume') !== undefined, busy(button('Resume'))]).toEqual([true, false]);
+  });
+
+  it('a project that is not shown resumes its stopped session when it is shown, once', () => {
+    const { update, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), false);
+    settle();
+    expect(resumes()).toEqual([]);
+
+    update({ visible: true });
+    settle();
+    expect(resumes()).toHaveLength(1);
+
+    // The core stays silent: the button frees itself after a while, and neither that nor a render with nothing new asks again.
+    vi.advanceTimersByTime(15_000);
+    update({});
+    settle();
+    expect(resumes()).toHaveLength(1);
+
+    // Another project and back is another opening.
+    update({ visible: false });
+    update({ visible: true });
+    settle();
+    expect(resumes()).toHaveLength(2);
+  });
+
+  it('a refused resume is not retried and leaves the bar with the failure', () => {
+    const { screen, update, button, resumes } = mountView(card('d1', 'stopped', { engineSessionId: 'sess-1' }), true);
+    const alert = () => screen.find((host) => host.props.role === 'alert');
+    settle();
+    expect(resumes()).toHaveLength(1);
+
+    update({ error: { requestId: resumes()[0]!.requestId, message: 'Could not resume' } });
+    vi.advanceTimersByTime(15_000);
+    update({});
+    expect([resumes().length, busy(button('Resume')), alert() && textOf(alert()!)]).toEqual([1, false, 'Could not resume']);
+
+    // The button still works.
+    screen.fire(button('Resume')!, 'onClick');
+    expect(resumes()).toHaveLength(2);
   });
 
   it('keeps the last screen dimmed when stopped', () => {
