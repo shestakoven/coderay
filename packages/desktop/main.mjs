@@ -271,6 +271,8 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({
       width: 1440,
       height: 900,
+      // The click that brings the window to the front also reaches the page, so a link opens on the first click.
+      acceptFirstMouse: true,
       // Like PyCharm: the traffic lights sit inside the app's own top bar instead of a separate title bar.
       titleBarStyle: 'hidden',
       trafficLightPosition: { x: 14, y: 13 },
