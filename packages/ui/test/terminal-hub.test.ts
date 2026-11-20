@@ -15,7 +15,9 @@ const xterm = vi.hoisted(() => {
     rows = 24;
     dataListener: (data: string) => void = () => {};
     keyHandler: ((event: unknown) => boolean) | null = null;
-    constructor() {
+    options: { linkHandler?: { activate?: unknown; allowNonHttpProtocols?: unknown } } | undefined;
+    constructor(options?: FakeTerminal['options']) {
+      this.options = options;
       FakeTerminal.all.push(this);
     }
     loadAddon(addon: { terminal?: FakeTerminal }) {
@@ -52,13 +54,20 @@ const xterm = vi.hoisted(() => {
       this.terminal.rows = FakeFit.host.rows;
     };
   }
-  class FakeLinks {}
-  return { FakeTerminal, FakeFit, FakeLinks };
+  class FakeLinks {
+    static handlers: unknown[] = [];
+    constructor(handler?: unknown) {
+      FakeLinks.handlers.push(handler);
+    }
+  }
+  const openLink = vi.fn();
+  return { FakeTerminal, FakeFit, FakeLinks, openLink };
 });
 
 vi.mock('@xterm/xterm', () => ({ Terminal: xterm.FakeTerminal }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: xterm.FakeFit }));
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: xterm.FakeLinks }));
+vi.mock('../src/terminal/open-link', () => ({ openLink: xterm.openLink }));
 
 const info = (id: string, overrides: Partial<TerminalInfo> = {}): TerminalInfo => ({ id, kind: 'shell', title: id, exited: false, scrollback: '', ...overrides });
 const AGENT = (overrides: Partial<TerminalInfo> = {}) => info('agent', { kind: 'agent', title: 'claude', ...overrides });
@@ -85,6 +94,7 @@ const inputsOf = (sent: ClientMessage[]) => sent.flatMap((message) => (message.t
 
 beforeEach(() => {
   xterm.FakeTerminal.all.length = 0;
+  xterm.FakeLinks.handlers.length = 0;
   xterm.FakeFit.host = { cols: 80, rows: 24 };
 });
 
@@ -321,5 +331,18 @@ describe('TerminalHub after a board terminal closed', () => {
     hub.opened(info('plain'));
     hub.closed('plain');
     expect([terminalOf(2).disposed, hub.tabs().map((tab) => tab.id)]).toEqual([true, ['card-1']]);
+  });
+});
+
+describe('TerminalHub links', () => {
+  it('the terminal opens links with openLink, for plain URLs and for OSC 8 links, and never allows non-http protocols', () => {
+    const { hub } = hubWithSpies();
+    hub.opened(info('a'));
+
+    const linkHandler = terminalOf(0).options?.linkHandler;
+    expect(xterm.FakeLinks.handlers).toHaveLength(1);
+    expect(xterm.FakeLinks.handlers[0]).toBe(xterm.openLink);
+    expect(linkHandler?.activate).toBe(xterm.openLink);
+    expect(linkHandler?.allowNonHttpProtocols).not.toBe(true);
   });
 });
