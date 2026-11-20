@@ -348,9 +348,10 @@ describe('ProjectBoard and the sessions panel', () => {
     const afterPalette = settled();
     expect([afterEnter > opened, afterClick > afterEnter, afterPalette > afterClick, board.session() !== undefined]).toEqual([true, true, true, true]);
 
-    // Escape in the list, on the grip or in the rail is the panel's; anywhere else it goes back to the board.
+    // Escape in the list, on the grip or in the rail is the panel's; anywhere else it goes back to the board. The grip sits beside the panel, not in it.
     const inPanel = press({ key: 'Escape' }, '.spanel');
-    expect([inPanel.preventDefault.mock.calls.length, board.session() !== undefined]).toEqual([0, true]);
+    const onGrip = press({ key: 'Escape' }, '.spanel-grip');
+    expect([inPanel.preventDefault.mock.calls.length, onGrip.preventDefault.mock.calls.length, board.session() !== undefined]).toEqual([0, 0, true]);
     press({ key: 'Escape' });
     expect(board.session()).toBeUndefined();
   });
