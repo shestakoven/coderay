@@ -14,6 +14,7 @@ import { memoryStorage } from './memory-storage';
 //   row is a role="group" of role="menuitemradio" swatches named by aria-label ("Violet", "No colour"), then a role="menuitem" "Close project".
 // - drag is React pointer events like the classic tabs: onPointerDown on the tab, onPointerMove and onPointerUp on the tab or an ancestor; the tab's width
 //   comes from currentTarget.offsetWidth (or getBoundingClientRect().width). The fake DOM has no layout, so the drag test hands the handlers a 100 px tab.
+// - an arrow, Home or End moves the focus by calling focus() on the tab element the bar holds by ref (a callback ref per tab); Enter and Space on a tab activate it.
 // - the room for the tabs comes from a ResizeObserver on an element the bar holds by ref (clientWidth, or the entry's contentRect.width). The first effects
 //   of a component run before refs are filled, so the observer is set up by a callback ref or by an effect that runs again when the projects or the shown
 //   project change; the overflow test renders the bar with fewer projects first and then with all of them to wake it. Before any measure every tab shows.
@@ -118,6 +119,9 @@ describe('ProjectBar', () => {
     expect(tabs.map((host) => within(host, 'ptop-mark').length)).toEqual([1, 1, 1]);
     expect(tabs.map((host) => String(host.props['aria-selected']))).toEqual(['true', 'false', 'false']);
     expect(tabs.map((host) => host.props.tabIndex)).toEqual([0, -1, -1]);
+    // With no project shown the first tab is still the one tab stop, so the bar can be reached by keyboard.
+    const none = mountBar({ activeId: null });
+    expect(none.screen.all((host) => host.props.role === 'tab').map((host) => host.props.tabIndex)).toEqual([0, -1, -1]);
 
     screen.fire(tab('p-beta'), 'onClick');
 
@@ -179,11 +183,11 @@ describe('ProjectBar', () => {
     expect([onColor.mock.calls, menu(), onClose.mock.calls.length, onActivate.mock.calls.length]).toEqual([[['p-beta', 'violet'], ['p-beta', null]], undefined, 0, 0]);
 
     // The keyboard opens the menu of the focused tab: the ContextMenu key, and Shift+F10 where there is no such key.
-    screen.fire(tab('p-gamma'), 'onKeyDown', { key: 'ContextMenu' });
+    screen.fire(tab('p-alpha'), 'onKeyDown', { key: 'ContextMenu' });
     screen.fire(radio('Red'), 'onClick');
-    screen.fire(tab('p-alpha'), 'onKeyDown', { key: 'F10', shiftKey: true });
+    screen.fire(tab('p-gamma'), 'onKeyDown', { key: 'F10', shiftKey: true });
     screen.fire(closeItem(), 'onClick');
-    expect([onColor.mock.calls.at(-1), onClose.mock.calls, menu(), onActivate.mock.calls.length]).toEqual([['p-gamma', 'red'], [['p-alpha']], undefined, 0]);
+    expect([onColor.mock.calls.at(-1), onClose.mock.calls, menu(), onActivate.mock.calls.length]).toEqual([['p-alpha', 'red'], [['p-gamma']], undefined, 0]);
   });
 
   it('middle-click and the close button close a project, and one project has no close button', () => {
@@ -239,6 +243,12 @@ describe('ProjectBar', () => {
     screen.fire(tab('p-beta'), 'onClick');
     expect([onReorder.mock.calls.length, onActivate.mock.calls]).toEqual([0, [['p-beta']]]);
 
+    // A drag that ends in the tab's own slot reorders nothing.
+    pointer('p-beta', 'onPointerDown', 300);
+    pointer('p-beta', 'onPointerMove', 330);
+    pointer('p-beta', 'onPointerUp', 330);
+    expect(onReorder).not.toHaveBeenCalled();
+
     pointer('p-alpha', 'onPointerDown', 100);
     pointer('p-alpha', 'onPointerMove', 160);
     pointer('p-alpha', 'onPointerMove', 220);
@@ -256,17 +266,24 @@ describe('ProjectBar', () => {
     const { screen, tab, onActivate } = mountBar({ activeId: 'p-beta' });
     const press = (id: string, key: string) => screen.fire(tab(id), 'onKeyDown', { key });
 
-    const right = press('p-beta', 'ArrowRight');
+    // The focus moves with the arrow: the tab element the bar holds by ref (a callback ref per tab) gets focus().
+    const beta = tab('p-beta');
+    const focus = vi.fn();
+    (tab('p-gamma').props.ref as (node: unknown) => void)({ focus });
+    const right = screen.fire(beta, 'onKeyDown', { key: 'ArrowRight' });
+    expect(focus).toHaveBeenCalledTimes(1);
     press('p-beta', 'ArrowLeft');
     expect([onActivate.mock.calls, right.prevented]).toEqual([[['p-gamma'], ['p-alpha']], true]);
 
-    // The ends do not wrap round; Home and End jump to the first and last tab.
+    // The ends do not wrap round; Home and End jump to the first and last tab; Enter and Space activate the focused tab.
     press('p-alpha', 'ArrowLeft');
     press('p-gamma', 'ArrowRight');
     expect(onActivate.mock.calls).toHaveLength(2);
     press('p-gamma', 'Home');
     press('p-alpha', 'End');
-    expect(onActivate.mock.calls.slice(2)).toEqual([['p-alpha'], ['p-gamma']]);
+    press('p-gamma', 'Enter');
+    press('p-gamma', ' ');
+    expect(onActivate.mock.calls.slice(2)).toEqual([['p-alpha'], ['p-gamma'], ['p-gamma'], ['p-gamma']]);
   });
 
   it('tabs that do not fit go behind an overflow button that names how many are hidden and passes their ids', () => {
@@ -274,12 +291,13 @@ describe('ProjectBar', () => {
     const ids = all.map((entry) => entry.id);
     const calls = handlers();
     const wake: { next?: () => void } = {};
+    const menu = { open: false };
     // Renders the bar with eleven projects and the first one shown, then (on wake) with all twelve and the last one shown, so a measure that waits for the refs runs.
     function Harness() {
       const [step, setStep] = useState(0);
       wake.next = () => setStep(1);
       const projects = step === 0 ? all.slice(0, 11) : all;
-      return <ProjectBar projects={projects} labels={labelsFor(all)} activeId={step === 0 ? ids[0]! : ids[11]!} statusOf={() => IDLE} badges={{}} mac {...calls} />;
+      return <ProjectBar projects={projects} labels={labelsFor(all)} activeId={step === 0 ? ids[0]! : ids[11]!} statusOf={() => IDLE} badges={{}} mac overflowOpen={menu.open} {...calls} />;
     }
     const screen = mountTree(<Harness />);
     wake.next!();
@@ -291,7 +309,8 @@ describe('ProjectBar', () => {
     expect(shown()).toEqual(ids);
     expect(overflow()).toBeUndefined();
 
-    resizeTo(300);
+    // Twelve tabs at their 96 px minimum need 1152 px: at 1000 some spill into the menu, and the shown (last) tab stays.
+    resizeTo(1000);
     const visible = shown();
     const hidden = ids.filter((id) => !visible.includes(id));
     expect(hidden.length).toBeGreaterThan(0);
@@ -299,11 +318,14 @@ describe('ProjectBar', () => {
     expect(visible).toEqual(ids.filter((id) => visible.includes(id)));
     const button = overflow()!;
     expect([button.props['aria-haspopup'], String(button.props['aria-expanded'])]).toEqual(['menu', 'false']);
-    expect([textOf(button), String(button.props['aria-label'] ?? ''), String(button.props['data-tip'] ?? '')].join(' ')).toMatch(new RegExp(`\\b${hidden.length}\\b`));
+    // The count is in what a screen reader reads (the label when there is one, else the text) and in the tooltip.
+    for (const words of [button.props['aria-label'] ?? textOf(button), button.props['data-tip']].filter((text) => text !== undefined)) expect(String(words)).toMatch(new RegExp(`\\b${hidden.length}\\b`));
     screen.fire(button, 'onClick');
     expect(calls.onOverflow).toHaveBeenCalledTimes(1);
     expect(calls.onOverflow.mock.calls[0]![0]).toBeDefined();
     expect(calls.onOverflow.mock.calls[0]![1]).toEqual(hidden);
+    menu.open = true;
+    expect(String(overflow()!.props['aria-expanded'])).toBe('true');
 
     resizeTo(4000);
     expect([shown(), overflow()]).toEqual([ids, undefined]);
