@@ -176,6 +176,9 @@ export function SessionView({
   const stopped = !isLive(card);
   const live = useRef({ visible, stopped, send });
   live.current = { visible, stopped, send };
+  // What opening a stopped card does by itself: a resumable agent resumes and a shell starts a new one; a failed card waits for the owner.
+  const autoOpen: Relaunch | null = card.status !== 'stopped' ? null : card.engine === 'shell' ? 'board.session.restart' : resumable ? 'board.session.resume' : null;
+  const opening = useRef<{ type: Relaunch | null; relaunch: (type: Relaunch) => () => void } | null>(null);
   // How many times the terminal has been attached, and the count when Resume or Start again was pressed: the session it starts takes the
   // focus once its new terminal is attached and the card runs, whichever comes first.
   const attaches = useRef(0);
@@ -390,6 +393,8 @@ export function SessionView({
       hub.fit(id);
       if (live.current.stopped) action.current?.focus();
       else hub.focus(id);
+      // Only an opening resumes: a card that stops while it is shown keeps its bar, and a refused resume is not asked again.
+      if (opening.current?.type) opening.current.relaunch(opening.current.type)();
     }, 0);
     return () => clearTimeout(timer);
   }, [visible, id, hub]);
@@ -461,6 +466,8 @@ export function SessionView({
     focusAfter.current = attaches.current;
     send({ type, requestId, cardId: id, ...sizeOf(element.current) });
   };
+
+  opening.current = { type: autoOpen, relaunch };
 
   useEffect(() => {
     if (renaming || !refocusTitle.current) return;
