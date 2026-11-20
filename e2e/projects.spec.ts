@@ -11,12 +11,12 @@ test.afterEach(async () => {
   }
 });
 
-const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Projects' });
-const tab = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true });
-const tabs = (page: Page) => sidebar(page).locator('.sh-side-project');
+const bar = (page: Page) => page.getByRole('banner', { name: 'Projects' });
+const tab = (page: Page, name: string) => bar(page).getByRole('tab', { name, exact: true });
+const tabs = (page: Page) => bar(page).getByRole('tab');
 
 async function expectShown(page: Page, name: string): Promise<void> {
-  await expect(tab(page, name)).toHaveAttribute('aria-current', 'page');
+  await expect(tab(page, name)).toHaveAttribute('aria-selected', 'true');
   await expect(page).toHaveTitle(`${name} · CodeRay`);
 }
 
@@ -29,10 +29,10 @@ test('shows a tab per project of the hub and switches by click and by keyboard',
 
   await tab(page, 'alpha').click();
   await expectShown(page, 'alpha');
-  await expect(tab(page, 'beta')).not.toHaveAttribute('aria-current', 'page');
+  await expect(tab(page, 'beta')).toHaveAttribute('aria-selected', 'false');
   await tab(page, 'beta').click();
   await expectShown(page, 'beta');
-  await expect(tab(page, 'alpha')).not.toHaveAttribute('aria-current', 'page');
+  await expect(tab(page, 'alpha')).toHaveAttribute('aria-selected', 'false');
 
   await page.keyboard.press('ControlOrMeta+1');
   await expectShown(page, 'alpha');

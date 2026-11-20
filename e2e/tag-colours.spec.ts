@@ -22,9 +22,9 @@ const swatch = (group: Locator, name: string): Locator => group.getByRole('menui
 test('the project menu colour row is one stop for the arrow keys; Space and Enter pick, the row keeps the focus and the colour comes back after a reload', async ({ page }) => {
   hub = await startHub(['alpha', 'beta']);
   await page.goto(hub.url);
-  const sidebar = page.getByRole('complementary', { name: 'Projects' });
-  const alpha = sidebar.getByRole('button', { name: 'alpha', exact: true });
-  const beta = sidebar.getByRole('button', { name: 'beta', exact: true });
+  const bar = page.getByRole('banner', { name: 'Projects' });
+  const alpha = bar.getByRole('tab', { name: 'alpha', exact: true });
+  const beta = bar.getByRole('tab', { name: 'beta', exact: true });
   const menu = page.getByRole('menu');
   const colours = menu.getByRole('group', { name: 'Project colour' });
   const close = menu.getByRole('menuitem', { name: /Close project/ });

@@ -290,7 +290,7 @@
   align-items: center;
 }
 
-.bmenu .tag-swatches, .sh-side-menu .tag-swatches { margin: 2px 0; }
+.bmenu .tag-swatches, .ptop-menu .tag-swatches { margin: 2px 0; }
 
 .tag-swatch {
   display: inline-flex;

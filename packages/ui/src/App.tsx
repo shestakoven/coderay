@@ -12,7 +12,7 @@ import { ProjectPalette } from './project/ProjectPalette';
 import { ProjectTabs } from './project/ProjectTabs';
 import { ProjectView } from './project/ProjectView';
 import { ProjectBoard, type OpenRequest } from './shell/ProjectBoard';
-import { ProjectSidebar } from './shell/ProjectSidebar';
+import { ProjectBar } from './shell/ProjectBar';
 import { UpdateToast } from './desktop/UpdateToast';
 import { Notices } from './project/Notices';
 import { noticesReducer } from './project/notice-state';
@@ -253,7 +253,7 @@ export function App() {
   }, [requestClose]);
 
   const openNewMenu = useCallback(() => {
-    const button = document.querySelector<HTMLElement>('.pbar-new, .sh-side-new');
+    const button = document.querySelector<HTMLElement>('.pbar-new, .ptop-new');
     if (button) setMenu({ kind: 'new', anchor: anchorOf(button) });
   }, []);
   useEffect(() => {
@@ -446,7 +446,7 @@ export function App() {
   }
   return (
     <div className="app frame">
-      <ProjectSidebar
+      <ProjectBar
         projects={projects.projects}
         labels={labels}
         activeId={projects.activeId}
@@ -454,6 +454,7 @@ export function App() {
         badges={needsYou}
         mac={mac}
         newOpen={menu?.kind === 'new'}
+        overflowOpen={menu?.kind === 'overflow'}
         settingsCount={active ? (badges[active.id] ?? 0) : 0}
         limits={active ? limits[active.id] : undefined}
         onActivate={activate}
@@ -461,6 +462,7 @@ export function App() {
         onReorder={reorder}
         onColor={colorProject}
         onNew={(anchor) => setMenu((current) => (current?.kind === 'new' ? null : { kind: 'new', anchor: anchorOf(anchor) }))}
+        onOverflow={(anchor, ids) => setMenu((current) => (current?.kind === 'overflow' ? null : { kind: 'overflow', anchor: anchorOf(anchor), ids }))}
         onSettings={() => setSettingsRequest((count) => count + 1)}
         onSearch={() => { setMenu(null); setPalette(true); }}
       />

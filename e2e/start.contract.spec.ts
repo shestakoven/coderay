@@ -40,7 +40,7 @@ async function chooseFolder(page: Page, path: string): Promise<void> {
   await expect(field).toHaveValue(path);
 }
 
-const projectRow = (page: Page, name: string): Locator => page.getByRole('complementary', { name: 'Projects' }).getByRole('button', { name, exact: true });
+const projectRow = (page: Page, name: string): Locator => page.getByRole('banner', { name: 'Projects' }).getByRole('tab', { name, exact: true });
 
 async function create(page: Page, parent: string, name: string): Promise<void> {
   await page.getByRole('button', { name: /^Create A new folder/ }).click();

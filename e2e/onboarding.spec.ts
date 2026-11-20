@@ -35,8 +35,8 @@ test('the first project shows the engines found, keeps the focus inside, fits a 
   await buttons.first().focus();
   await page.keyboard.press('Shift+Tab');
   await expect(buttons.last()).toBeFocused();
-  // The project behind is inert: from the last control of the sidebar, Tab goes into the screen.
-  await page.getByRole('button', { name: 'Sidebar' }).focus();
+  // The project behind is inert: from the last control of the projects bar, Tab goes into the screen.
+  await page.getByRole('banner', { name: 'Projects' }).getByRole('button', { name: /^Settings/ }).focus();
   await page.keyboard.press('Tab');
   expect(await focusInside()).toBe(true);
 

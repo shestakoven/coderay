@@ -1,10 +1,9 @@
-/* App frame: project sidebar | the project's board, a session, Overview or C4. Tokens only (DESIGN.md). */
+/* App frame: the projects' top bar above the project's board, a session, Overview or C4. Tokens only (DESIGN.md). */
 
 .app.frame {
-  flex-direction: row;
+  flex-direction: column;
   /* The desktop sets --tabs-inset to 0 while its traffic lights show (x 14 to 66, y 13 to 25); a browser and full screen keep 12px. */
   --lights: calc((12px - var(--tabs-inset, 12px)) * 6); /* 72px of room beside the lights, else 0 */
-  --lights-top: calc((12px - var(--tabs-inset, 12px)) * 2.5); /* 30px of room above, for the collapsed sidebar */
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-ui);
@@ -14,7 +13,7 @@
 }
 
 /* Only the frame's own controls drop the app's default button look; dialogs and the settings panel keep it. */
-:where(.sh-side, .pb-head, .pb-toast) button {
+:where(.pbar-top, .pb-head, .pb-toast) button {
   font: inherit;
   color: inherit;
   background: none;
@@ -45,137 +44,140 @@
 .frame-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   position: relative;
 }
 
-/* Sidebar */
+/* Top bar: the open projects as tabs, then the window's actions. Empty space and the gaps between tabs drag the desktop window. */
 
-.sh-side {
+.pbar-top {
   flex: none;
-  width: 232px;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 0 10px 10px;
-  background: var(--sidebar);
-  border-right: 1px solid var(--border);
-  user-select: none;
-}
-
-.sh-side-head {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  height: 38px;
-  margin: 0 -10px var(--space-2);
-  padding: 0 10px 0 calc(20px + var(--lights));
+  gap: var(--space-3);
+  height: 40px;
+  padding: 0 var(--space-2) 0 calc(var(--space-3) + var(--lights));
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
   -webkit-app-region: drag;
 }
 
-.sh-side-head button, .sh-side-list, .sh-side-search, .sh-side-foot { -webkit-app-region: no-drag; }
+.pbar-top :where(button, [role='tab'], .usage-meters) { -webkit-app-region: no-drag; }
 
-.sh-side-logo { color: var(--needs-you); }
+.ptop-logo { color: var(--needs-you); }
 
-.sh-side-brand {
+.ptop-wrap {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  font-size: var(--fs-title);
-  font-weight: 600;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sh-side-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: var(--radius-control);
-  color: var(--fg-2);
-  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.sh-side-icon:hover, .sh-side-icon.on { background: var(--raised); color: var(--fg); }
-.sh-side-icon:active { background: var(--surface); }
-.sh-side-new { margin-left: auto; }
-
-.sh-side-row {
-  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 10px;
+  gap: 2px;
+}
+
+/* The tabs' room is set here: a flex container sizes itself from its items' content, not from their basis, and the tabs would stop at their text. */
+.ptop-list {
+  flex: 0 1 calc(var(--tabs, 1) * 202px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ptop-tab {
+  position: relative;
+  flex: 0 1 200px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 96px;
+  max-width: 200px;
+  height: 28px;
+  padding: 0 6px;
   border-radius: var(--radius-control);
+  --tab-bg: var(--sidebar);
   color: var(--fg-2);
-  text-align: left;
+  cursor: default;
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-normal) var(--ease-out);
 }
 
-.sh-side-row:hover { background: color-mix(in oklch, var(--raised) 70%, var(--sidebar)); color: var(--fg); }
-.sh-side-row.on { background: var(--raised); color: var(--fg); }
-.sh-side-row .sico { color: var(--muted); }
-.sh-side-row.on .sico, .sh-side-row:hover .sico { color: var(--fg-2); }
+.ptop-tab:hover, .ptop-tab:has(.ptop-x:focus-visible) { --tab-bg: color-mix(in oklch, var(--raised) 70%, var(--sidebar)); background: var(--tab-bg); color: var(--fg); }
+.ptop-tab.on { --tab-bg: var(--raised); background: var(--tab-bg); color: var(--fg); }
+.ptop-tab:focus-visible { outline-offset: -2px; }
 
-/* A tagged project: the folder takes the colour with a faint fill; the status marks keep their own hues. */
-.sh-side-project[data-tag] > .sico {
-  color: var(--tag);
-  fill: color-mix(in oklch, var(--tag) 14%, transparent);
+/* The mark is the project's monogram; a tagged project colours it, and the status marks keep their own hues. */
+.ptop-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1;
 }
 
-.sh-side-name {
-  flex: 1;
+.ptop-tab.on .ptop-mark { border-color: var(--muted); color: var(--fg); }
+
+.ptop-tab[data-tag] .ptop-mark {
+  border-color: color-mix(in oklab, var(--tag) 45%, var(--border-strong));
+  background: color-mix(in oklch, var(--tag) 14%, transparent);
+  color: var(--tag);
+}
+
+.ptop-tab[data-tag].on .ptop-mark { border-color: var(--tag); }
+
+/* The name keeps its own width so the status mark sits right after it. */
+.ptop-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.sh-side-letter { display: none; }
-
-.sh-side-kbd {
-  flex: none;
-  padding: 0 5px;
-  border: 1px solid var(--border-strong);
+/* The close button takes no room: on hover or focus it covers the tab's end, the name fading out under it, so a narrow tab keeps its name. */
+.ptop-x {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
   border-radius: var(--radius-control);
+  background: var(--tab-bg);
   color: var(--muted);
-  font-family: var(--font-ui);
-  font-size: var(--fs-caption);
-  line-height: 16px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.sh-side-label {
-  padding: var(--space-4) 10px 6px;
-  color: var(--muted);
-  font-size: var(--fs-small);
+.ptop-x::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 100%;
+  bottom: 0;
+  width: 16px;
+  background: linear-gradient(to right, transparent, var(--tab-bg));
+  pointer-events: none;
 }
 
-.sh-side-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  overflow-y: auto;
-  margin: 0 -4px;
-  padding: 0 4px;
-}
+.ptop-tab:hover .ptop-x, .ptop-tab:focus-visible .ptop-x, .ptop-x:focus-visible { opacity: 1; }
+.ptop-x:hover { background: color-mix(in oklch, var(--fg) 12%, var(--tab-bg)); color: var(--fg); }
 
-.sh-side-list.is-dragging .sh-side-row { transition: transform var(--dur-normal) var(--ease-out); }
-.sh-side-list.is-dragging .sh-side-row:hover:not(.dragging) { background: none; }
+/* The status mark gives way to the close button, so a mark at the tab's end is never half under it. */
+.ptop-tab:has(.ptop-x):hover :where(.ptop-badge, .ptop-dot),
+.ptop-tab:has(.ptop-x):focus-visible :where(.ptop-badge, .ptop-dot),
+.ptop-tab:has(.ptop-x:focus-visible) :where(.ptop-badge, .ptop-dot) { opacity: 0; }
 
-.sh-side-row.dragging {
-  z-index: 1;
-  background: var(--raised);
-  box-shadow: var(--shadow-float);
-  transition: none;
-  cursor: grabbing;
-}
-
-.sh-side-badge {
+.ptop-badge {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -189,40 +191,107 @@
   font-size: var(--fs-caption);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
-.sh-side-dot {
+.ptop-dot {
   flex: none;
   width: 7px;
   height: 7px;
-  margin-right: 5px;
   border-radius: 50%;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
-.sh-side-dot.working { background: var(--working); }
-.sh-side-dot.error, .sh-side-dot.failed { background: var(--missing); }
-.sh-side-dot.unread { background: var(--muted); }
+.ptop-dot.working { background: var(--working); }
+.ptop-dot.error, .ptop-dot.failed { background: var(--missing); }
+.ptop-dot.unread { background: var(--muted); }
+.ptop-dot.attention { background: var(--needs-you); }
 
-.sh-side-foot {
+.ptop-list.is-dragging .ptop-tab:hover:not(.dragging) { background: none; }
+
+.ptop-tab.dragging {
+  z-index: 1;
+  --tab-bg: var(--raised);
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: var(--shadow-float);
+  transition: none;
+  cursor: grabbing;
+}
+
+.ptop-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.ptop-icon:hover, .ptop-icon.on { background: var(--raised); color: var(--fg); }
+.ptop-icon:active { background: var(--surface); }
+.ptop-new { margin-left: 2px; }
+
+.ptop-ovf {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px 0 5px;
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.ptop-ovf:hover, .ptop-ovf.on { background: var(--raised); color: var(--fg); }
+
+.ptop-right {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-top: auto;
-  padding: 10px 0 0;
-  border-top: 1px solid var(--border);
 }
 
-.sh-side-foot .usage-meters {
-  min-width: 0;
-  overflow: hidden;
+.ptop-right .usage-meters {
   color: var(--muted);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
 }
 
-.sh-side-collapse { margin-left: auto; }
+.ptop-search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
 
-.sh-side-gear-dot {
+.ptop-search:hover { background: var(--raised); border-color: var(--border-strong); color: var(--fg); }
+.ptop-search-text { min-width: 40px; text-align: left; }
+
+.ptop-kbd {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-caption);
+  line-height: 16px;
+}
+
+.ptop-gear-dot {
   position: absolute;
   top: 5px;
   right: 5px;
@@ -233,7 +302,7 @@
   box-shadow: 0 0 0 2px var(--sidebar);
 }
 
-.sh-side-menu {
+.ptop-menu {
   position: fixed;
   z-index: 60;
   min-width: 224px;
@@ -241,11 +310,11 @@
   border-radius: var(--radius-control);
   background: var(--raised);
   box-shadow: var(--shadow-float);
-  animation: sh-side-menu-in var(--dur-fast) var(--ease-out);
+  animation: ptop-menu-in var(--dur-fast) var(--ease-out);
   transform-origin: top left;
 }
 
-.sh-side-menu-item {
+.ptop-menu-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -258,20 +327,20 @@
   text-align: left;
 }
 
-.sh-side-menu-item:hover, .sh-side-menu-item:focus-visible { background: color-mix(in oklch, var(--fg) 8%, transparent); outline: none; }
+.ptop-menu-item:hover, .ptop-menu-item:focus-visible { background: color-mix(in oklch, var(--fg) 8%, transparent); outline: none; }
 
-.sh-side-menu-sep {
+.ptop-menu-sep {
   height: 1px;
   margin: var(--space-1) 2px;
   background: var(--border);
 }
 
-@keyframes sh-side-menu-in {
+@keyframes ptop-menu-in {
   from { opacity: 0; transform: scale(0.98); }
 }
 
 /* Read by screen readers only. */
-.sh-side-sr {
+.ptop-sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -481,44 +550,16 @@
   from { opacity: 0; transform: translate(-50%, 8px); }
 }
 
-/* Collapsed (by the toggle, or by itself below 900px) the sidebar keeps only the marks. */
-.sh-side.is-collapsed { width: max(56px, var(--lights)); padding: 0 8px 10px; }
-.sh-side.is-collapsed .sh-side-head { justify-content: center; margin-left: -8px; margin-right: -8px; padding: var(--lights-top) 0 0; height: calc(38px + var(--lights-top)); }
-.sh-side.is-collapsed :where(.sh-side-logo, .sh-side-brand, .sh-side-label, .sh-side-name, .sh-side-kbd, .sh-side-foot .usage-meters) { display: none; }
-.sh-side.is-collapsed .sh-side-project > .sico { display: none; }
-.sh-side.is-collapsed .sh-side-new { margin-left: 0; }
-.sh-side.is-collapsed .sh-side-row { justify-content: center; padding: 6px 0; }
-.sh-side.is-collapsed .sh-side-letter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  color: var(--fg-2);
-  font-size: var(--fs-small);
-  font-weight: 600;
-}
-.sh-side.is-collapsed .sh-side-row.on .sh-side-letter { border-color: var(--muted); color: var(--fg); }
-.sh-side.is-collapsed .sh-side-project[data-tag] .sh-side-letter {
-  border-color: color-mix(in oklab, var(--tag) 45%, var(--border-strong));
-  background: color-mix(in oklch, var(--tag) 14%, transparent);
-  color: var(--tag);
-}
-
-.sh-side.is-collapsed .sh-side-project[data-tag].on .sh-side-letter { border-color: var(--tag); }
-.sh-side.is-collapsed .sh-side-badge { position: absolute; top: 0; right: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--fs-caption); box-shadow: 0 0 0 2px var(--sidebar); }
-.sh-side.is-collapsed .sh-side-dot { position: absolute; top: 4px; right: 4px; margin: 0; box-shadow: 0 0 0 2px var(--sidebar); }
-.sh-side.is-collapsed .sh-side-foot { flex-direction: column; justify-content: center; gap: 2px; }
-.sh-side.is-collapsed .sh-side-collapse { margin-left: 0; }
-
+/* Narrow windows: the search button keeps only its icon and the usage line goes. */
 @media (max-width: 899px) {
   .pb-head { padding-left: var(--space-4); padding-right: var(--space-4); }
+  .ptop-search { padding: 0; width: 28px; justify-content: center; border-color: transparent; }
+  .ptop-search :where(.ptop-search-text, .ptop-kbd) { display: none; }
+  .ptop-right .usage-meters { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sh-side-row, .sh-side-list.is-dragging .sh-side-row { transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear; }
-  .sh-side-menu { animation: none; }
+  .ptop-tab, .ptop-list.is-dragging .ptop-tab { transition: background-color var(--dur-fast) linear, color var(--dur-fast) linear; }
+  .ptop-menu { animation: none; }
   @keyframes pb-toast-in { from { opacity: 0; } }
 }
