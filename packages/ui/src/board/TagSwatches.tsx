@@ -4,7 +4,7 @@ import './board.css';
 
 const OPTIONS: readonly (TagColor | null)[] = [null, ...TAG_COLORS];
 
-const nameOf = (color: TagColor | null): string => (color === null ? 'No colour' : color.charAt(0).toUpperCase() + color.slice(1));
+export const tagName = (color: TagColor | null): string => (color === null ? 'No colour' : color.charAt(0).toUpperCase() + color.slice(1));
 
 /** The colour tag of a project or a session: "No colour", then the eight colours, one tab stop for the group. */
 export function TagSwatches({ value, onPick, label, inMenu = false }: {
@@ -35,7 +35,7 @@ export function TagSwatches({ value, onPick, label, inMenu = false }: {
   return (
     <div className="tag-swatches" role={inMenu ? 'group' : 'radiogroup'} aria-label={label}>
       {OPTIONS.map((color, index) => {
-        const name = nameOf(color);
+        const name = tagName(color);
         return (
           <button
             key={color ?? 'none'}

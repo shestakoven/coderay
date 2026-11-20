@@ -1097,15 +1097,6 @@ svg.tag-disc {
   white-space: nowrap;
 }
 
-.bsess-project {
-  flex: none;
-  max-width: 24ch;
-  overflow: hidden;
-  color: var(--muted);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .bsess .bsess-toggle {
   display: inline-flex;
   flex: none;

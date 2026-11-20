@@ -13,8 +13,6 @@ const sessionHead = (context: string, branch: string): string => `
   <div class="bsess"><header class="bsess-head">
     <button type="button" class="bsess-back">${ICON}Board</button>
     <span class="bsess-slash" aria-hidden="true">/</span>
-    <span class="bsess-project">KVARK</span>
-    <span class="bsess-slash" aria-hidden="true">/</span>
     <h2 class="bsess-title"><button type="button" class="bsess-title-btn" aria-haspopup="menu"><span class="bsess-title-text">hi</span>${CHEVRON}</button></h2>
     <span class="bchip idle bsess-chip"><span class="bdot idle" aria-hidden="true"></span>Idle</span>
     <div class="bsess-right">
@@ -28,13 +26,10 @@ const sessionHead = (context: string, branch: string): string => `
     </div>
   </header></div>`;
 
-const projectHead = (hidden = false): string => `
-  <header class="pb-head"${hidden ? ' hidden' : ''}>
-    <div class="pb-title"><h1 class="pb-name">KVARK</h1><span class="pb-branch"><span class="pb-mono">main</span></span></div>
-    <div class="pb-views" role="tablist" aria-label="Project view">
-      <button type="button" role="tab" aria-selected="true" class="pb-view">Board</button>
-      <button type="button" role="tab" aria-selected="false" class="pb-view">Plans</button>
-    </div>
+const projectBar = `
+  <header class="pbar-top" aria-label="Projects">
+    <div class="ptop-list" role="tablist"><button type="button" role="tab" aria-selected="true" class="ptop-tab on">KVARK</button><button type="button" role="tab" aria-selected="false" class="ptop-tab">IDE</button></div>
+    <button type="button" class="ptop-icon ptop-new" aria-label="Open project">+</button>
   </header>`;
 
 async function load(page: Page, body: string, width = 1440): Promise<void> {
@@ -68,24 +63,23 @@ async function dragAt(page: Page, head: string, controls: string): Promise<{ str
 const CONTROLS = 'button, [role="tab"], input, a';
 
 test('the session header is a window drag strip and its buttons are not', async ({ page }) => {
-  await load(page, `<div class="pboard">${projectHead(true)}${sessionHead('42% context', 'main')}</div>`);
+  await load(page, `<div class="pboard">${sessionHead('42% context', 'main')}</div>`);
   const found = await dragAt(page, '.bsess-head', CONTROLS);
   expect(found.strip).toBe('header.bsess-head');
   expect(found.controls.map((hit) => hit.control)).toEqual(['Board', 'hi', 'me@example.com', 'Scheme']);
   expect(found.controls.filter((hit) => hit.drag !== null)).toEqual([]);
 });
 
-test('the project header is a window drag strip and its tabs are not', async ({ page }) => {
-  await load(page, `<div class="pboard">${projectHead()}</div>`);
-  const found = await dragAt(page, '.pb-head', CONTROLS);
-  expect(found.strip).toBe('header.pb-head');
-  expect(found.controls.map((hit) => hit.control)).toEqual(['Board', 'Plans']);
+test('the project bar is a window drag strip and its tabs are not', async ({ page }) => {
+  await load(page, `<div class="app frame">${projectBar}</div>`);
+  const found = await dragAt(page, '.pbar-top', CONTROLS);
+  expect(found.strip).toBe('header.pbar-top');
+  expect(found.controls.map((hit) => hit.control)).toEqual(['KVARK', 'IDE', '+']);
   expect(found.controls.filter((hit) => hit.drag !== null)).toEqual([]);
 });
 
 test('a project that is not shown owns no drag region, whichever header it has', async ({ page }) => {
-  await load(page, `<div class="pboard away">${projectHead()}${sessionHead('42% context', 'main')}</div>`);
-  expect((await dragAt(page, '.away .pb-head', CONTROLS)).strip).toBeNull();
+  await load(page, `<div class="pboard away">${sessionHead('42% context', 'main')}</div>`);
   expect((await dragAt(page, '.away .bsess-head', CONTROLS)).strip).toBeNull();
 });
 
@@ -122,8 +116,8 @@ async function layout(page: Page): Promise<Layout> {
 
 for (const width of [1440, 900]) {
   test(`the session header clips nothing and spaces its items evenly at ${width}px`, async ({ page }) => {
-    // The window less the 240px project sidebar is what the board gets.
-    await load(page, `<div style="width:${width - 240}px; margin-left:240px">${sessionHead('100% context', 'main')}</div>`, width);
+    // The window less the 264px sessions panel is what the session gets.
+    await load(page, `<div style="width:${width - 264}px; margin-left:264px">${sessionHead('100% context', 'main')}</div>`, width);
     const found = await layout(page);
     expect.soft(found.clipped).toEqual([]);
     expect(found.gaps.length).toBeGreaterThan(1);

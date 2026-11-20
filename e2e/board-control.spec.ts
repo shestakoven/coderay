@@ -93,7 +93,7 @@ test('a plan proposed by the agent shows on the card within two seconds and appr
 
   await expect(chip(page)).toHaveText('Needs you · plan ready');
   await backToBoard(page);
-  const opened = page.locator('[data-card-id]');
+  const opened = page.locator('.bcard');
   await expect(boardChip(opened)).toHaveText('Plan ready · stops by instruction', { timeout: 2000 });
   await opened.click();
   await showPane(page);
@@ -124,7 +124,7 @@ test('a review from the agent counts the real diff', async ({ page }) => {
 
   await backToBoard(page);
   // The card's chip changes with its state, so the card is found by its id from here on.
-  const claude = page.locator(`[data-card-id="${await page.locator('[data-card-id]').getAttribute('data-card-id')}"]`);
+  const claude = page.locator(`.bcard[data-card-id="${await page.locator('.bcard').getAttribute('data-card-id')}"]`);
   await startSession(page, 'Terminal');
   await typeLine(page, `echo x >> ${GATE}/scope.ts`);
   await typeLine(page, 'echo y > packages/core/src/new.ts');
@@ -181,7 +181,7 @@ test('a permission prompt makes the card need you', async ({ page }) => {
   await expect(screen(page)).toContainText('Allow Bash? (y/n)');
   await expect(chip(page)).toHaveText('Needs you');
   await backToBoard(page);
-  const opened = page.locator('[data-card-id]');
+  const opened = page.locator('.bcard');
   await expect(boardChip(opened)).toHaveText('Needs you', { timeout: 2000 });
 
   await opened.click();

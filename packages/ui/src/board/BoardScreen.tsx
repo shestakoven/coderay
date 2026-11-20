@@ -6,7 +6,7 @@ import { CardMenu, type MenuClose } from './CardMenu';
 import { AddColumn, ColumnHeader, PlusIcon, type ColumnTone, type Via } from './ColumnHeader';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
-  deleteQuestion, FILTER_EMPTY, FILTERS, filterCards, filterCounts, filteredMove, heirOf, insertionIndex, moveCardIn, neighbourCard, placeOf, withoutColumn,
+  deleteQuestion, FILTER_EMPTY, FILTERS, filterCards, filterCounts, filteredMove, heirOf, insertionIndex, moveCardIn, neighbourCard, placeOf, SWITCH_SIZE, withoutColumn,
   type ArrowKey, type BoardFilter, type CardPlace,
 } from './board-model';
 import { useSettle } from './use-settle';
@@ -87,8 +87,6 @@ function whereIs(board: BoardView, place: CardPlace): string {
   return column ? `${column.name}, position ${place.toIndex + 1} of ${column.cardIds.length}` : '';
 }
 
-// The size a switched session starts at, until its terminal is shown and fits.
-const SWITCH_SIZE = { cols: 80, rows: 24 };
 const NO_ACCOUNTS: EngineAccountsView[] = [];
 
 export function BoardScreen({ board, send, onOpen, onNewSession, models, accountLabel, accounts = NO_ACCOUNTS }: BoardScreenProps) {

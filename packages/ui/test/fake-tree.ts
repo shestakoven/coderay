@@ -21,8 +21,18 @@ const useCallback = <T>(callback: T, deps?: readonly unknown[]): T => useMemo(()
 let nextId = 0;
 const useId = (): string => useMemo(() => `:r${nextId++}:`, []);
 
+// A store read once per render, then again when it announces a change, as the real one does for a store that changes between a render and its effects.
+function useSyncExternalStore<T>(subscribe: (notify: () => void) => () => void, getSnapshot: () => T): T {
+  const [value, set] = useState(getSnapshot);
+  useEffect(() => {
+    set(getSnapshot());
+    return subscribe(() => set(getSnapshot()));
+  }, [subscribe]);
+  return value;
+}
+
 /** The hooks a mocked 'react' module needs for these trees. */
-export const hooks = { useState, useRef, useEffect, useLayoutEffect: useEffect, useMemo, useCallback, useId };
+export const hooks = { useState, useRef, useEffect, useLayoutEffect: useEffect, useMemo, useCallback, useId, useSyncExternalStore };
 
 export interface Host {
   tag: string;

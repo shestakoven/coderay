@@ -78,7 +78,7 @@ test('the card menu colour row is one stop for the arrow keys; Space picks and t
   await expect(page.locator('.bsess-term .xterm-rows')).toContainText('FAKE CLAUDE INTERACTIVE', { timeout: 30_000 });
   await page.getByRole('button', { name: 'Board', exact: true }).click();
 
-  const card = page.locator('[data-card-id]').first();
+  const card = page.locator('.bcard').first();
   const menu = page.getByRole('menu');
   const colours = menu.getByRole('group', { name: 'Session colour' });
   await card.focus();

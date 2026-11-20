@@ -519,12 +519,6 @@ export function SessionView({
           Board
         </button>
         <span className="bsess-slash" aria-hidden="true">/</span>
-        {projectName && (
-          <>
-            <span className="bsess-project" title={root}>{projectName}</span>
-            <span className="bsess-slash" aria-hidden="true">/</span>
-          </>
-        )}
         {renaming ? (
           <NameInput initial={card.title} label="Session title" maxLength={MAX_CARD_TITLE} className="bsess-input" onSave={renamed} onCancel={(via) => renamed(null, via)} />
         ) : (

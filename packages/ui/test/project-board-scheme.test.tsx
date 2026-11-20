@@ -265,27 +265,29 @@ describe('ProjectBoard and an account switch', () => {
     const tab = (name: string) => screen.all((host) => host.props.role === 'tab').find((host) => textOf(host).trim() === name)!;
     const selected = () => ['Board', 'Overview'].map((name) => String(tab(name).props['aria-selected']));
     const session = () => screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess'));
+    const current = () => String(screen.find((host) => host.props['data-card-id'] === 'p1' && host.props['aria-current'] !== undefined)?.props['aria-current']);
 
     screen.fire(tab('Overview'), 'onClick');
     expect([selected(), session()]).toEqual([['false', 'true'], undefined]);
     state.openRequest = { projectId: 'proj', cardId: 'p1', seq: 1 };
     void screen.tree;
-    expect([selected(), session() !== undefined]).toEqual([['true', 'false'], true]);
+    // The session is the main area now: no view is selected, and the list marks the session as the current one.
+    expect([selected(), session() !== undefined, current()]).toEqual([['false', 'false'], true, 'true']);
   });
 });
 
 describe('ProjectBoard header', () => {
   it('the project header shows a colour dot only for a coloured project', () => {
-    // The dot is an element with class tag-dot and data-tag, in the header (header.pb-head) before the name (h1.pb-name).
+    // The dot is an element with class tag-dot and data-tag, in the sessions panel's head (.spanel-head) before the name (h1.spanel-name).
     const classesOf = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
     const headerOf = (shown: HubProject) => {
       const screen = mountTree(<ProjectBoard project={shown} token="x" active settingsRequest={0} onBadge={noop} onBusy={noop} onStatus={noop} onReview={noop} onLimits={noop} />);
       link.onStatus!('open');
       link.onMessage!({ type: 'board.snapshot', board: boardOf(card('p1', 'idle')) });
-      const head = screen.find((host) => host.tag === 'header' && classesOf(host).includes('pb-head'))!;
+      const head = screen.find((host) => classesOf(host).includes('spanel-head'))!;
       const inHead = [head, ...descendants(head)];
       const dots = inHead.filter((host) => classesOf(host).includes('tag-dot'));
-      return { dots: dots.map((host) => host.props['data-tag']), dotBeforeName: inHead.findIndex((host) => classesOf(host).includes('tag-dot')) < inHead.findIndex((host) => classesOf(host).includes('pb-name')) };
+      return { dots: dots.map((host) => host.props['data-tag']), dotBeforeName: inHead.findIndex((host) => classesOf(host).includes('tag-dot')) < inHead.findIndex((host) => classesOf(host).includes('spanel-name')) };
     };
 
     expect(headerOf({ ...project, color: null })).toMatchObject({ dots: [] });

@@ -1,6 +1,9 @@
 import { ENGINE_NAMES as PRODUCT_NAMES, type BoardView, type CardControl, type CardEngine, type CardView, type ModelInfo } from '@ide/protocol';
 import { modelLabel } from '../chat/chats';
 
+/** The size a session switched to another account starts at, until its terminal is shown and fits. */
+export const SWITCH_SIZE = { cols: 80, rows: 24 };
+
 /** Engine names as the products spell them, on cards, in the session header and in the New session dialog. */
 export const ENGINE_NAMES: Record<CardEngine, string> = { ...PRODUCT_NAMES, shell: 'Terminal' };
 

@@ -13,7 +13,7 @@
 }
 
 /* Only the frame's own controls drop the app's default button look; dialogs and the settings panel keep it. */
-:where(.pbar-top, .pb-head, .pb-toast) button {
+:where(.pbar-top, .spanel, .pb-toast) button {
   font: inherit;
   color: inherit;
   background: none;
@@ -367,44 +367,74 @@
 .pboard-body {
   flex: 1;
   display: flex;
-  flex-direction: column;
   min-height: 0;
-}
-
-.pb-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
-  min-height: 52px;
-  padding: 9px var(--space-6);
-  border-bottom: 1px solid var(--border);
-  -webkit-app-region: drag;
-}
-
-/* On the board the filters row under the header closes it with its own rule. */
-.pb-head.on-board { padding-bottom: 0; border-bottom: 0; }
-.pb-head[hidden] { display: none; }
-.pb-head :where(button, input, a, [role='tab']) { -webkit-app-region: no-drag; }
-
-.pb-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
   min-width: 0;
 }
 
-.pb-name {
+/* Sessions panel: the project's name and views, then its sessions by column; a 44px rail when hidden. */
+
+.spanel {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: var(--spanel-w, 264px);
+  max-width: 50%;
+  min-height: 0;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  user-select: none;
+}
+
+.spanel-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3) var(--space-2) var(--space-2) var(--space-4);
+}
+
+.spanel-id {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 28px;
+}
+
+.spanel-name {
+  min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: var(--fs-heading);
+  font-size: var(--fs-title);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.pb-branch {
+.spanel-collapse, .spanel-rail-btn, .spanel-more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.spanel-collapse { margin-left: auto; }
+.spanel-collapse:hover, .spanel-rail-btn:hover:not(:disabled), .spanel-more:hover { background: var(--raised); color: var(--fg); }
+.spanel-collapse:active, .spanel-rail-btn:active:not(:disabled) { background: var(--surface); }
+.spanel-rail-btn:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+
+.spanel-branch {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -413,35 +443,254 @@
   font-size: var(--fs-small);
 }
 
-.pb-mono {
+.spanel-mono {
   overflow: hidden;
   font-family: var(--font-mono);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.pb-views {
-  display: inline-flex;
-  gap: 2px;
-  margin-left: auto;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-}
+.spanel-head .pb-conn { margin-top: var(--space-1); }
 
-.app.frame .pb-view {
-  height: 26px;
+.spanel-new {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 30px;
+  margin: var(--space-2) var(--space-2) var(--space-1);
   padding: 0 10px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);
   color: var(--fg-2);
-  font-size: var(--fs-small);
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.app.frame .pb-view:hover { color: var(--fg); }
-.app.frame .pb-view[aria-selected='true'] { background: var(--raised); color: var(--fg); }
-.app.frame .pb-view[aria-disabled='true'] { color: var(--muted); cursor: default; }
-.app.frame .pb-view[aria-disabled='true']:hover { color: var(--muted); }
+.spanel-new:hover:not(:disabled) { background: var(--raised); color: var(--fg); }
+.spanel-new:active:not(:disabled) { background: var(--surface); }
+.spanel-new:disabled { color: var(--muted); cursor: default; }
+
+.spanel-views {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
+.spanel-view {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.spanel-view .sico { color: var(--muted); }
+.spanel-view:hover { background: color-mix(in oklch, var(--raised) 60%, var(--sidebar)); color: var(--fg); }
+.spanel-view[aria-selected='true'] { background: var(--raised); color: var(--fg); }
+.spanel-view[aria-selected='true'] .sico { color: var(--fg-2); }
+.spanel-view[aria-disabled='true'] { color: var(--muted); cursor: default; }
+.spanel-view[aria-disabled='true']:hover { background: none; color: var(--muted); }
+
+.spanel-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* A row scrolled or focused into view stops below the sticky column label. */
+  scroll-padding-top: 32px;
+  border-top: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* The column's label stays at the top of the list while its sessions scroll under it. */
+.spanel-col {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  padding: 10px var(--space-2) var(--space-1);
+  background: var(--sidebar);
+  color: var(--muted);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.spanel-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+
+.spanel-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spanel-item { position: relative; }
+
+.spanel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--fg-2);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.spanel-row:focus-visible { outline-offset: -2px; }
+.spanel-row .bdot { margin-top: 5px; }
+.spanel-row:hover, .spanel-item.has-menu .spanel-row { background: color-mix(in oklch, var(--raised) 60%, var(--sidebar)); }
+.spanel-row[aria-current='true'] { background: var(--raised); color: var(--fg); }
+.spanel-item:hover .spanel-row, .spanel-item:focus-within .spanel-row, .spanel-item.has-menu .spanel-row { padding-right: 34px; }
+
+.spanel-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.spanel-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* The second line starts under the title, past the colour dot. */
+.spanel-text.tagged .spanel-sub { padding-left: 14px; }
+
+.spanel-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.spanel-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.spanel-state {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.spanel-state.needs-you, .spanel-state.plan { color: var(--needs-you-text); }
+.spanel-state.working { color: var(--working-text); }
+.spanel-state.failed { color: var(--missing-text); }
+.spanel-state.warn { color: var(--off-plan-text); }
+.spanel-state.unread { color: var(--fg); }
+
+.spanel-meta { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The empty alternative text keeps the dot out of the row's spoken name. */
+.spanel-state + .spanel-meta::before { content: '·' / ''; margin-right: 6px; }
+.spanel-pct.warn { color: var(--off-plan-text); }
+.spanel-pct.high { color: var(--missing-text); }
+
+.spanel-more {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+
+.spanel-item:hover .spanel-more, .spanel-item:focus-within .spanel-more, .spanel-item.has-menu .spanel-more { opacity: 1; }
+.spanel-item.has-menu .spanel-more { background: var(--raised); color: var(--fg); }
+
+.spanel-edit { display: flex; align-items: center; gap: 10px; padding: 6px var(--space-2); }
+.spanel-edit .bdot { margin-top: 0; }
+
+.spanel-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: -2px -6px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  outline: none;
+  user-select: text;
+}
+
+.spanel-input:focus { border-color: var(--needs-you); }
+
+/* Before the first board snapshot: the rows' outlines. */
+.spanel-skel { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 var(--space-2); margin-top: var(--space-2); }
+.spanel-skel-dot { flex: none; width: 8px; height: 8px; border: 1px dashed var(--border-strong); border-radius: 50%; }
+.spanel-skel-bar { height: 8px; border-radius: 4px; background: color-mix(in oklch, var(--fg) 7%, transparent); }
+
+.spanel-empty { margin: 0; padding: var(--space-3) var(--space-2); color: var(--muted); font-size: var(--fs-small); }
+
+/* The drag handle sits on the panel's right edge; the splitter inside it is the scheme pane's. */
+.spanel-grip { position: relative; z-index: 4; flex: none; width: 0; }
+.spanel-grip .ssplit:focus-visible { outline: none; }
+
+.spanel.is-collapsed {
+  width: 44px;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+}
+
+.spanel-dots {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 0;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) 0 0;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--border);
+  scrollbar-width: none;
+}
+
+.spanel-dot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  border-radius: var(--radius-control);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.spanel-dot:focus-visible { outline-offset: -2px; }
+.spanel-dot:hover { background: color-mix(in oklch, var(--raised) 60%, var(--sidebar)); }
+.spanel-dot[aria-current='true'] { background: var(--raised); }
+.spanel-dot .bdot { margin: 0; }
+.spanel-dot .tag-dot { position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; }
 
 .pb-conn {
   display: inline-flex;
@@ -451,8 +700,6 @@
   font-size: var(--fs-small);
 }
 
-.pb-views + .pb-conn { margin-left: 0; }
-.pb-title + .pb-conn { margin-left: auto; }
 .pb-conn-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--muted); }
 .pb-conn.closed { color: var(--missing-text); }
 .pb-conn.closed .pb-conn-dot { border: 0; background: var(--missing); }
@@ -463,6 +710,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 
 .pb-pane {
@@ -476,7 +724,7 @@
 
 .pb-pane[hidden] { display: none; }
 
-/* While a session is open its header replaces the project's, so the connection state sits above it. */
+/* With the sessions panel hidden its header is gone, so the connection state sits above the main area. */
 .pb-conn-bar {
   display: flex;
   align-items: center;
@@ -495,7 +743,6 @@
   flex-direction: column;
   gap: var(--space-4);
   padding: 62px var(--space-6) var(--space-6);
-  border-top: 1px solid var(--border);
 }
 
 .pb-wait-cols {
@@ -552,7 +799,6 @@
 
 /* Narrow windows: the search button keeps only its icon and the usage line goes. */
 @media (max-width: 899px) {
-  .pb-head { padding-left: var(--space-4); padding-right: var(--space-4); }
   .ptop-search { padding: 0; width: 28px; justify-content: center; border-color: transparent; }
   .ptop-search :where(.ptop-search-text, .ptop-kbd) { display: none; }
   .ptop-right .usage-meters { display: none; }

@@ -144,5 +144,5 @@ test('a hidden project leaves no window drag region over the shown session heade
 
   await tab(page, 'alpha').click();
   await expectShown(page, 'alpha');
-  expect(await probe(page, '.pboard:not(.away) .pb-name')).toEqual([{ label: 'alpha', top: true, drag: 'h1.pb-name' }]);
+  expect(await probe(page, '.pboard:not(.away) .spanel-name')).toEqual([{ label: 'alpha', top: true, drag: null }]);
 });

@@ -12,7 +12,7 @@ test.afterEach(async () => {
 });
 
 const column = (page: Page, name: string): Locator => page.getByRole('group', { name, exact: true });
-const card = (page: Page, title: string): Locator => page.locator('[data-card-id]', { hasText: title });
+const card = (page: Page, title: string): Locator => page.locator('.bcard', { hasText: title });
 const screen = (page: Page): Locator => page.locator('.bsess-term .xterm-rows');
 
 async function open(page: Page, scenario = 'multi-turn', env: Record<string, string> = {}, fixture = 'tiny'): Promise<Core> {
@@ -41,14 +41,19 @@ test('a new claude session runs in the terminal and moves through its statuses',
   await page.keyboard.press('Enter');
   await expect(screen(page)).toContainText('thinking slowly');
   await expect(page.locator('.bsess-chip')).toHaveText('Working');
+  const row = page.getByRole('complementary', { name: 'Sessions' }).locator('.spanel-row', { hasText: 'hello from the board' });
+  await expect(row).toHaveAttribute('aria-current', 'true');
+  await expect(row.locator('.spanel-state')).toHaveText('Working');
 
   await page.getByRole('button', { name: 'Board', exact: true }).click();
+  await expect(row).not.toHaveAttribute('aria-current', 'true');
   const opened = card(page, 'hello from the board');
   await expect(opened).toBeVisible();
   await expect(opened.locator('.bchip')).toHaveText('Working');
   await expect(opened.locator('.bchip')).toHaveText('Unread', { timeout: 15_000 });
 
-  await opened.click();
+  await row.click();
+  await expect(row).toHaveAttribute('aria-current', 'true');
   await expect(screen(page)).toContainText('fake answer to: hello from the board');
   await page.getByRole('button', { name: 'Board', exact: true }).click();
   await expect(opened.locator('.bchip')).toHaveText('Idle');

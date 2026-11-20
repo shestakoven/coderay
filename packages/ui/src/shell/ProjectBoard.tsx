@@ -1,5 +1,5 @@
 import { ReactFlowProvider } from '@xyflow/react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type {
   BackgroundAiChoice, BackgroundAiStatus, BoardClientMessage, BoardView, CardView, ClientMessage, EngineAccountsView, EngineStatus, GitStatus, HubProject,
   LaunchSettingsView, LimitWindow, MapSnapshot, McpServerState, ModelInfo, PermissionChoice, PlanNote, SettingsView,
@@ -16,11 +16,15 @@ import { OverviewPending, OverviewView } from '../overview/OverviewView';
 import { IDLE, type ProjectStatus } from '../project/project-status';
 import { isMac } from '../project/shortcuts';
 import { freshMemory, showsToggle, type AskedQuestion, type SchemeMemory, type SchemeResult } from '../scheme/SchemePane';
+import { Splitter } from '../scheme/Splitter';
 import type { ProviderList } from '../settings/accounts';
 import type { CategoryId } from '../settings/categories';
 import { PERMISSIONS } from '../settings/SessionsBlock';
 import { SettingsPanel, type SettingsResult } from '../settings/SettingsPanel';
 import { TerminalHub, type TerminalTab } from '../terminal/terminal-hub';
+import type { ProjectViewMode } from './project-views';
+import { ConnectionPill, SessionPanel } from './SessionPanel';
+import { PANEL_WIDTH, useSessionPanelLayout } from './session-panel-layout';
 import './shell.css';
 
 export interface ProjectBoardProps {
@@ -50,10 +54,8 @@ export interface OpenRequest {
   seq: number;
 }
 
-type ProjectViewMode = 'board' | 'overview' | 'c4';
 type BoardError = { requestId: string | null; message: string };
 
-const VIEW_LABELS: Record<ProjectViewMode, string> = { board: 'Board', overview: 'Overview', c4: 'C4' };
 const permissionLabel = (choice: PermissionChoice): string => (choice === 'cli' ? '' : PERMISSIONS.find((option) => option.value === choice)?.label ?? choice);
 // Until a terminal has been fitted, a new session starts at about the size of a board session on a laptop screen.
 const START_SIZE = { cols: 120, rows: 32 };
@@ -97,12 +99,6 @@ function statusFrom(connection: ConnectionStatus, cards: CardView[]): ProjectSta
   if (unread.length > 0) return { kind: 'unread', line: unread.length === 1 ? `${unread[0]!.title} finished` : `${unread.length} sessions finished` };
   return IDLE;
 }
-
-const BranchIcon = () => (
-  <svg className="sico small" viewBox="0 0 16 16" aria-hidden="true">
-    <circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4" />
-  </svg>
-);
 
 export function ProjectBoard({ project, token, url, active, settingsRequest, openRequest = null, onCards, onBadge, onBusy, onStatus, onReview, onLimits }: ProjectBoardProps) {
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
@@ -152,6 +148,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   // The card, or with '' the board, that takes the focus once a session view has closed.
   const focusCard = useRef<string | null>(null);
   const ids = useId();
+  const layout = useSessionPanelLayout();
 
   const showError = useCallback((next: BoardError) => {
     setError(next);
@@ -273,9 +270,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     setNotice('Not connected to the CodeRay core. It reconnects on its own; try again in a moment.');
     return false;
   };
-  const sendBoard = (message: BoardClientMessage): void => {
+  const sendBoard = (message: BoardClientMessage): boolean => {
     if (message.type === 'board.session.switch-account') switches.current.add(message.requestId);
-    if (!send(message) && message.type === 'board.session.switch-account') switches.current.delete(message.requestId);
+    const sent = send(message);
+    if (!sent && message.type === 'board.session.switch-account') switches.current.delete(message.requestId);
+    return sent;
   };
   // The settings panel shows its own failures: the board's toast sits under its backdrop.
   const sendSettings = (message: BoardClientMessage): boolean => {
@@ -407,6 +406,15 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     focusCard.current = live.current.openId;
     setOpenId(null);
   }, []);
+  const openSession = useCallback((cardId: string) => {
+    setView('board');
+    setOpenId(cardId);
+  }, []);
+  // A project view takes the main area, so a session open in it closes.
+  const showView = useCallback((entry: ProjectViewMode) => {
+    setView(entry);
+    setOpenId(null);
+  }, []);
   useLayoutEffect(() => {
     if (openId !== null || focusCard.current === null) return;
     const id = focusCard.current;
@@ -461,6 +469,24 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Cmd+B hides and shows the sessions panel, from the terminal too; Ctrl+B there is the shell's own (tmux's prefix, readline's backward-char).
+  const togglePanel = useRef(layout.toggle);
+  togglePanel.current = layout.toggle;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.code !== 'KeyB' && event.key.toLowerCase() !== 'b') || event.altKey || event.shiftKey || event.repeat || event.defaultPrevented) return;
+      const mac = isMac();
+      if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
+      if (!live.current.active || live.current.settingsOpen || live.current.dialogOpen) return;
+      const inside = (selector: string) => (event.target as HTMLElement | null)?.closest?.(selector);
+      if (inside('[role="dialog"], [role="menu"]') || (!mac && inside('.xterm'))) return;
+      event.preventDefault();
+      togglePanel.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Views.
   const c4 = snapshot?.c4 && snapshot.c4.containers.length > 0 ? snapshot.c4 : null;
   // With the background AI off and nothing built, the Overview tab says how to get it instead of opening an empty card.
@@ -477,67 +503,47 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const draftKey = openCard && plan ? `${openCard.id}:${plan.id}:${plan.revision}` : null;
   const review = openCard?.control.review ?? null;
   const questionKey = openCard && review ? `${openCard.id}:${review.id}` : null;
-  const tabbed = views.length > 1;
   const tabId = (entry: ProjectViewMode) => `${ids}-tab-${entry}`;
   const paneId = (entry: ProjectViewMode) => `${ids}-pane-${entry}`;
-  const pane = (entry: ProjectViewMode) => (tabbed ? { id: paneId(entry), role: 'tabpanel', 'aria-labelledby': tabId(entry) } : {});
-  const conn = connection !== 'open' && (
-    <span className={`pb-conn ${connection}`} role="status">
-      <span className="pb-conn-dot" aria-hidden="true" />
-      {connection === 'closed' ? 'Core not reachable · reconnecting' : 'Connecting…'}
-    </span>
-  );
+  const pane = (entry: ProjectViewMode) => ({ id: paneId(entry), role: 'tabpanel', 'aria-labelledby': tabId(entry) });
 
   return (
-    <div className={`pboard${active ? '' : ' away'}`} inert={!active}>
+    <div className={`pboard${active ? '' : ' away'}`} inert={!active} style={{ '--spanel-w': `${layout.width}px` } as CSSProperties}>
       <div className="pboard-body" inert={onboarding}>
-        <header className={shownView === 'board' ? 'pb-head on-board' : 'pb-head'} hidden={sessionShown}>
-          <div className="pb-title">
-            {project.color && <span className="tag-dot pb-tag" data-tag={project.color} aria-hidden="true" />}
-            <h1 className="pb-name" title={project.root}>{name}</h1>
-            {branch && (
-              <span className="pb-branch" title={gitStatus?.detached ? `Detached at ${branch}` : branch}>
-                <BranchIcon />
-                <span className="pb-mono">{branch}</span>
-              </span>
-            )}
+        <SessionPanel
+          project={project}
+          name={name}
+          branch={branch}
+          detached={gitStatus?.detached}
+          board={board}
+          openId={sessionShown && openCard ? openCard.id : null}
+          view={shownView}
+          views={views}
+          unavailable={unavailable}
+          connection={connection}
+          models={models}
+          accounts={settings?.accounts.engines ?? NO_ACCOUNTS}
+          accountLabel={accountLabel}
+          tabId={tabId}
+          paneId={paneId}
+          collapsed={layout.collapsed}
+          onToggleCollapsed={layout.toggle}
+          onOpen={openSession}
+          onView={showView}
+          onNewSession={setNewIn}
+          send={sendBoard}
+        />
+        {!layout.collapsed && (
+          <div className="spanel-grip">
+            <Splitter orientation="vertical" value={layout.width} min={PANEL_WIDTH.min} max={PANEL_WIDTH.max} onChange={layout.setWidth} label="Resize sessions panel" />
           </div>
-          {views.length > 1 && (
-            <div className="pb-views" role="tablist" aria-label="Project view">
-              {views.map((entry) => (
-                <button
-                  key={entry}
-                  id={tabId(entry)}
-                  type="button"
-                  role="tab"
-                  aria-controls={entry === 'board' || entry === shownView ? paneId(entry) : undefined}
-                  className="pb-view"
-                  aria-selected={shownView === entry}
-                  aria-disabled={unavailable(entry) || undefined}
-                  title={unavailable(entry) ? 'Turn on background AI in Settings to see the overview' : undefined}
-                  tabIndex={shownView === entry ? 0 : -1}
-                  onClick={() => { if (!unavailable(entry)) setView(entry); }}
-                  onKeyDown={(event) => {
-                    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-                    if (step === 0) return;
-                    event.preventDefault();
-                    const next = available[(available.indexOf(entry) + step + available.length) % available.length]!;
-                    setView(next);
-                    (event.currentTarget.parentElement?.children[views.indexOf(next)] as HTMLElement | undefined)?.focus();
-                  }}
-                >
-                  {VIEW_LABELS[entry]}
-                </button>
-              ))}
-            </div>
-          )}
-          {conn}
-        </header>
+        )}
         <div className="pb-main">
+          {layout.collapsed && connection !== 'open' && <div className="pb-conn-bar"><ConnectionPill connection={connection} /></div>}
           <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (
               <BoardScreen
-                board={board} send={sendBoard} onOpen={(cardId) => setOpenId(cardId)} onNewSession={setNewIn} models={models} accountLabel={accountLabel}
+                board={board} send={sendBoard} onOpen={openSession} onNewSession={setNewIn} models={models} accountLabel={accountLabel}
                 accounts={settings?.accounts.engines ?? NO_ACCOUNTS}
               />
             ) : (
@@ -551,7 +557,6 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
           </div>
           {sessionShown && openCard && (
             <div className="pb-pane pb-session">
-              {conn && <div className="pb-conn-bar">{conn}</div>}
               <SessionView
                 key={openCard.id}
                 card={openCard}
