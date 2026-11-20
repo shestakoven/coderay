@@ -2,6 +2,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import { AGENT_TERMINAL_ID, type ClientMessage, type TerminalInfo, type TerminalKind } from '@ide/protocol';
+import { openLink } from './open-link';
 
 export interface TerminalTab {
   id: string;
@@ -165,10 +166,11 @@ export class TerminalHub {
       scrollback: 5000,
       theme: TERMINAL_THEME,
       allowProposedApi: true,
+      linkHandler: { activate: openLink },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(new WebLinksAddon(openLink));
     const tab: TerminalTab = { id: info.id, kind: info.kind, title: info.title, exited: info.exited, generation: this.generation };
     const entry: Entry = { tab, term, fit, host: null, replay: info.scrollback ? info.scrollback.slice(-MAX_REPLAY) : null, typed: [] };
     term.onData((data) => this.input(entry, data));
