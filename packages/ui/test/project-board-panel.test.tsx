@@ -68,17 +68,24 @@ class FakeNode {}
 type Listener = (event: unknown) => void;
 const listeners = new Map<string, Set<Listener>>();
 
+// Animation frames wait until a test lets them run, nested ones too.
+const frames: (() => void)[] = [];
+const flushFrames = () => {
+  while (frames.length > 0) frames.shift()!();
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   listeners.clear();
   made.hubs.length = 0;
   made.resizes.length = 0;
+  frames.length = 0;
   link.send = vi.fn((_message: ClientMessage) => true);
   const store = memoryStorage();
   vi.stubGlobal('window', {
     addEventListener: (type: string, listener: Listener) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(listener),
     removeEventListener: (type: string, listener: Listener) => void listeners.get(type)?.delete(listener),
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
     cancelAnimationFrame: noop,
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     clearTimeout: (handle: number) => clearTimeout(handle),
@@ -228,6 +235,14 @@ describe('ProjectBoard and the sessions panel', () => {
     expect([refused.map((event) => event.defaultPrevented), hidden()]).toEqual([[false, false, false], [false, false]]);
     expect([press({ ...KEY_B, ctrlKey: true }).defaultPrevented, hidden()]).toEqual([true, [true, true]]);
     expect([focused(toggle('Show sessions')), keys('Show sessions')]).toEqual([true, 'CtrlB']);
+
+    // From the terminal the key works, though the terminal's own input is a textarea, and the focus stays where the owner is typing.
+    vi.stubGlobal('navigator', { platform: 'MacIntel' });
+    const terminalInput = { tagName: 'TEXTAREA', closest: (selector: string) => (selector.split(',').map((part) => part.trim()).includes('.xterm') ? {} : null) };
+    focusIs(holder(terminalInput));
+    expect([press({ ...KEY_B, metaKey: true }, '.xterm', terminalInput).defaultPrevented, hidden(), focused(toggle('Hide sessions'))]).toEqual([true, [false, false], false]);
+    expect([press({ ...KEY_B, metaKey: true }, '.xterm', terminalInput).defaultPrevented, hidden(), focused(toggle('Show sessions'))]).toEqual([true, [true, true], false]);
+    focusIs(null);
   });
 
   it('the grip beside the panel resizes it by keyboard and keeps the width, and goes while the panel is hidden by its button', async () => {
@@ -295,11 +310,18 @@ describe('ProjectBoard and the sessions panel', () => {
     layoutMoved();
     edge('onPointerMove', { clientX: 350 });
     layoutMoved();
-    // Moving it asks nothing of the terminals and tells no other project.
-    expect([fits() - before, kept('width'), widthOf(other)]).toEqual([0, null, '264px']);
+    // The panel follows the pointer; moving it asks nothing of the terminals and tells no other project.
+    expect([fits() - before, kept('width'), widthOf(other), widthOf(shown)]).toEqual([0, null, '264px', '314px']);
 
     edge('onPointerUp', { clientX: 350 });
-    expect([fits() - before, kept('width'), widthOf(other), shown.grip()!.props['aria-valuenow']]).toEqual([1, '314', '314px', 314]);
+    const ended = fits();
+    expect([ended - before, kept('width'), widthOf(other), shown.grip()!.props['aria-valuenow']]).toEqual([1, '314', '314px', 314]);
+
+    // A little later the terminal follows its box again, as it does for any other change of the window.
+    flushFrames();
+    void shown.screen.tree;
+    layoutMoved();
+    expect(fits()).toBeGreaterThan(ended);
   });
 
   it("Enter on the open session's row, and Escape on a row, leave the open session open and focus its terminal", async () => {
