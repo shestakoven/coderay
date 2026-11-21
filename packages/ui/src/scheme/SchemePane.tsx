@@ -1,6 +1,7 @@
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import type { BackgroundAiStatus, CardControl, CardView, ClientMessage, FileDiff, MapSnapshot, PlanNote } from '@ide/protocol';
+import { isLive } from '../board/board-model';
 import { C4View } from '../c4/C4View';
 import { OverviewPending, OverviewView } from '../overview/OverviewView';
 import { NO_PLAN_OVERLAY, PlanOverlayContext } from '../plan/overlay';
@@ -50,9 +51,10 @@ export const showsToggle = (card: CardView, _snapshot: MapSnapshot | null): bool
 export const openingTab = (control: CardControl, tabs: SchemeTab[], last: SchemeTab | null): SchemeTab =>
   last !== null && tabs.includes(last) ? last : control.plan ? 'plan' : 'review';
 
-/** What the board keeps of a card's pane while the card is closed: whether it was open, its last tab, and the plan and review it has shown. */
+/** What the board keeps of a card's pane while the card is closed: whether it was open, whether it filled the screen, its last tab, and the plan and review it has shown. */
 export interface SchemeMemory {
   open: boolean;
+  expanded: boolean;
   tab: SchemeTab | null;
   plan: number | null;
   review: number | null;
@@ -61,6 +63,7 @@ export interface SchemeMemory {
 /** A card this window has not shown yet: a plan or review waiting for an answer counts as not shown, so the pane opens on it. */
 export const freshMemory = (control: CardControl): SchemeMemory => ({
   open: false,
+  expanded: false,
   tab: null,
   plan: control.plan && control.plan.status !== 'pending' ? control.plan.proposedAt : null,
   review: control.review && control.review.status !== 'pending' ? control.review.computedAt : null,
@@ -71,6 +74,9 @@ export interface SchemePaneProps {
   tab: SchemeTab;
   onTab: (tab: SchemeTab) => void;
   onClose: () => void;
+  /** The pane fills the whole session body, the terminal hidden; the splitter is not shown. */
+  expanded: boolean;
+  onExpand: (expanded: boolean) => void;
   /** The size along the split (a height when stacked). */
   width: number;
   onWidth: (px: number) => void;
@@ -111,13 +117,21 @@ const CloseIcon = () => (
   <svg className="bico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
 );
 
+const ExpandIcon = ({ expanded }: { expanded: boolean }) => (
+  <svg className="bico" viewBox="0 0 16 16" aria-hidden="true">
+    {expanded ? <path d="M9.5 3v3.5H13M9.5 6.5L14 2M6.5 13V9.5H3M6.5 9.5L2 14" /> : <path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9" />}
+  </svg>
+);
+
+const NOT_RUNNING = 'Resume the session to use the full screen';
+
 const GHOSTS = [0, 1, 2, 3, 4, 5];
 const NO_QUESTIONS: AskedQuestion[] = [];
 
 export const shortcutLabel = (): string => (isMac() ? '⌘\\' : 'Ctrl+\\');
 
 export function SchemePane({
-  card, tab, onTab, onClose, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, backgroundAi, onOpenSettings, reviewAsk,
+  card, tab, onTab, onClose, expanded, onExpand, width, onWidth, min, max, stacked, snapshot, send, results, drafts, onDrafts, questions, onQuestions, hub, backgroundAi, onOpenSettings, reviewAsk,
   onDragStart, onDragEnd, onEscape, onResume,
 }: SchemePaneProps) {
   const ids = useId();
@@ -177,6 +191,15 @@ export function SchemePane({
     toWork();
   };
 
+  // A stopped card's terminal section holds the Resume bar, so only a running card gives the pane the whole screen.
+  const running = isLive(card);
+  const expandLabel = expanded ? 'Restore scheme' : 'Expand scheme';
+  // A double-click on the header's own background does what the button does; the tabs and buttons keep their clicks.
+  const headDoubleClick = (event: MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    if (running && !target.closest('button, h2')) onExpand(!expanded);
+  };
+
   const plan = shown === 'plan' ? card.control.plan : null;
   const review = shown === 'review' ? card.control.review : null;
   const [ownQuestions, setOwnQuestions] = useState<Record<string, AskedQuestion[]>>({});
@@ -192,25 +215,32 @@ export function SchemePane({
   const heading = plan?.title.trim() ? plan.title : review ? reviewHeading(review) : TAB_LABELS[shown];
 
   return (
-    <aside className={stacked ? 'scheme is-stacked' : 'scheme'} style={stacked ? { height: width } : { width }} aria-label="Scheme" onKeyDown={onKeyDown}>
-      <Splitter
-        orientation={stacked ? 'horizontal' : 'vertical'}
-        value={width}
-        min={limits.min}
-        max={limits.max}
-        onChange={onWidth}
-        label={stacked ? 'Scheme height' : 'Scheme width'}
-        pane="after"
-        onDragStart={() => {
-          dragging.current = true;
-          onDragStart?.();
-        }}
-        onDragEnd={(px) => {
-          dragging.current = false;
-          onDragEnd?.(px);
-        }}
-      />
-      <div className="scheme-head">
+    <aside
+      className={['scheme', stacked && 'is-stacked', expanded && 'is-max'].filter(Boolean).join(' ')}
+      style={expanded ? undefined : stacked ? { height: width } : { width }}
+      aria-label="Scheme"
+      onKeyDown={onKeyDown}
+    >
+      {!expanded && (
+        <Splitter
+          orientation={stacked ? 'horizontal' : 'vertical'}
+          value={width}
+          min={limits.min}
+          max={limits.max}
+          onChange={onWidth}
+          label={stacked ? 'Scheme height' : 'Scheme width'}
+          pane="after"
+          onDragStart={() => {
+            dragging.current = true;
+            onDragStart?.();
+          }}
+          onDragEnd={(px) => {
+            dragging.current = false;
+            onDragEnd?.(px);
+          }}
+        />
+      )}
+      <div className="scheme-head" onDoubleClick={headDoubleClick}>
         <h2 className={review?.summary?.trim() ? 'scheme-title is-wrapping' : 'scheme-title'} title={heading}>{heading}</h2>
         <div className="scheme-tabs" role="tablist" aria-label="Scheme view">
           {tabs.map((entry) => (
@@ -230,6 +260,17 @@ export function SchemePane({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="scheme-expand"
+          aria-pressed={expanded}
+          aria-label={expandLabel}
+          title={running ? expandLabel : NOT_RUNNING}
+          disabled={!running}
+          onClick={() => onExpand(!expanded)}
+        >
+          <ExpandIcon expanded={expanded} />
+        </button>
         <button type="button" className="scheme-close" aria-label="Close scheme" title={`Close scheme (${shortcutLabel()})`} onClick={onClose}>
           <CloseIcon />
         </button>

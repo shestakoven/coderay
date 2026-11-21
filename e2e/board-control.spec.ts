@@ -216,6 +216,42 @@ test('the scheme pane stacks under the terminal at 900px', async ({ page }) => {
   await expect(pane(page).getByRole('separator', { name: 'Scheme height' })).toHaveAttribute('aria-orientation', 'horizontal');
 });
 
+test('the scheme pane fills the session and the terminal comes back running, at 1600px and stacked at 900px', async ({ page }) => {
+  await open(page);
+  await startSession(page);
+  await propose(page, SCOPE_PLAN);
+  await showPane(page);
+  const body = page.locator('.bsess-body');
+  const terminal = page.locator('.bsess-term');
+  const expand = pane(page).getByRole('button', { name: 'Expand scheme' });
+
+  for (const width of [1600, 900]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expand.click();
+    await expect(body).toHaveClass(/is-scheme-max/);
+    await expect(terminal).toBeHidden();
+    const [bodyBox, paneBox] = await Promise.all([body.boundingBox(), pane(page).boundingBox()]);
+    expect(Math.abs(paneBox!.width - bodyBox!.width)).toBeLessThan(2);
+    expect(Math.abs(paneBox!.height - bodyBox!.height)).toBeLessThan(2);
+    await expect(pane(page).getByRole('separator')).toHaveCount(0);
+
+    // Esc restores the terminal and gives it the keyboard.
+    await pane(page).getByRole('tab', { name: 'Plan', selected: true }).focus();
+    await page.keyboard.press('Escape');
+    await expect(body).not.toHaveClass(/is-scheme-max/);
+    await expect(terminal).toBeVisible();
+    await expect(page.locator('.bsess-term .xterm-helper-textarea')).toBeFocused();
+  }
+
+  // Hidden, not unmounted: what the session printed meanwhile is still on the screen, and it still answers.
+  await expand.click();
+  await expect(terminal).toBeHidden();
+  await pane(page).getByRole('button', { name: 'Restore scheme' }).click();
+  await expect(screen(page)).toContainText('✓ mcp__coderay__propose_plan done');
+  await typeLine(page, 'still here');
+  await answered(page, 'fake answer to: still here');
+});
+
 test('the scheme toggle opens an on-demand review', async ({ page }) => {
   const project = await open(page);
   await startSession(page);

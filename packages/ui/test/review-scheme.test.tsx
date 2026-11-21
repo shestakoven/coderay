@@ -167,7 +167,7 @@ async function open(review: CardReviewView, options: Options = {}) {
   function Board() {
     return (
       <SchemePane
-        card={state.card} tab="review" onTab={noop} onClose={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        card={state.card} tab="review" onTab={noop} onClose={noop} expanded={false} onExpand={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
         drafts={[]} onDrafts={noop} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
       />
     );

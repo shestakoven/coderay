@@ -180,8 +180,7 @@ export function SessionView({
   const resumable = card.resumable ?? card.engineSessionId !== null;
   const { id } = card;
   const stopped = !isLive(card);
-  const live = useRef({ visible, stopped, send, holdFit });
-  live.current = { visible, stopped, send, holdFit };
+  const live = useRef({ visible, stopped, send, holdFit, hidden: false });
   // What opening a stopped card does by itself: a resumable agent resumes, which brings its conversation back. A shell does not start again, as that
   // would wipe the screen of the one that exited; a failed card waits for the owner too.
   const autoOpen: Relaunch | null = card.status === 'stopped' && card.engine !== 'shell' && resumable ? 'board.session.resume' : null;
@@ -212,6 +211,10 @@ export function SessionView({
   const agent = showsToggle(card, snapshot);
   const tabs = availableTabs(control, snapshot);
   const [open, setOpen] = useState(scheme?.open ?? false);
+  // The pane fills the whole body, the terminal hidden behind it; a stopped card's terminal section holds the Resume bar, so it never does then.
+  const [expanded, setExpanded] = useState(scheme?.expanded ?? false);
+  const full = open && showsToggle(card, snapshot) && expanded && !stopped;
+  live.current = { visible, stopped, send, holdFit, hidden: full };
   const [lastTab, setLastTab] = useState<SchemeTab | null>(scheme?.tab ?? null);
   const shownTab = openingTab(control, tabs, lastTab);
   const planAt = control.plan?.proposedAt ?? null;
@@ -298,8 +301,26 @@ export function SessionView({
   const reportScheme = useRef(onScheme);
   reportScheme.current = onScheme;
   useEffect(() => {
-    reportScheme.current?.({ open, tab: lastTab, plan: planAt, review: reviewAt });
-  }, [open, lastTab, planAt, reviewAt]);
+    reportScheme.current?.({ open, expanded, tab: lastTab, plan: planAt, review: reviewAt });
+  }, [open, expanded, lastTab, planAt, reviewAt]);
+
+  useEffect(() => {
+    if (stopped) setExpanded(false);
+  }, [stopped]);
+
+  // The terminal comes back from hidden: it is fitted once, and takes the focus when the owner asked for the restore (Esc, the button, closing the pane).
+  const wasFull = useRef(full);
+  const focusRestored = useRef(false);
+  useEffect(() => {
+    if (wasFull.current === full) return;
+    wasFull.current = full;
+    if (full) return;
+    hub.fit(id);
+    if (focusRestored.current) {
+      focusRestored.current = false;
+      focusWork();
+    }
+  }, [full, id, hub]);
 
   const focusWork = () => {
     if (live.current.stopped) action.current?.focus();
@@ -312,7 +333,14 @@ export function SessionView({
       dragging.current = false;
     }
     setOpen(false);
-    focusWork();
+    setExpanded(false);
+    // An expanded pane hides the terminal until it has rendered again: the focus follows then.
+    if (full) focusRestored.current = true;
+    else focusWork();
+  };
+  const expandPane = (next: boolean) => {
+    if (!next) focusRestored.current = true;
+    setExpanded(next);
   };
   const togglePane = (fromKeyboard: boolean) => {
     if (open) {
@@ -412,7 +440,7 @@ export function SessionView({
   useEffect(() => {
     if (!screenHost) return;
     const observer = new ResizeObserver(() => {
-      if (!dragging.current && !live.current.holdFit) hub.fit(id);
+      if (!dragging.current && !live.current.holdFit && !live.current.hidden) hub.fit(id);
     });
     observer.observe(screenHost);
     return () => observer.disconnect();
@@ -428,6 +456,7 @@ export function SessionView({
   useEffect(() => {
     if (!visible) return;
     const settle = setTimeout(() => {
+      if (live.current.hidden) return;
       hub.fit(id);
       if (live.current.stopped) action.current?.focus();
       else hub.focus(id);
@@ -649,7 +678,7 @@ export function SessionView({
           <button type="button" className="bsess-small" onClick={connect}>Connect</button>
         </div>
       )}
-      <div ref={setBody} className={open && agent && stacked ? 'bsess-body is-stacked' : 'bsess-body'}>
+      <div ref={setBody} className={['bsess-body', open && agent && stacked && 'is-stacked', full && 'is-scheme-max'].filter(Boolean).join(' ')}>
         <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
           <div className={stopped ? 'bsess-screen is-stopped' : 'bsess-screen'}>
             <div key={id} ref={hostRef} className="bsess-host" onMouseDown={() => hub.focus(id)} />
@@ -679,6 +708,8 @@ export function SessionView({
             tab={shownTab}
             onTab={setLastTab}
             onClose={closePane}
+            expanded={full}
+            onExpand={expandPane}
             width={paneSize}
             onWidth={resizePane}
             min={limits.min}
@@ -697,7 +728,7 @@ export function SessionView({
             reviewAsk={wantsReview && reviewAsk ? { ...reviewAsk, retry: askReview } : undefined}
             onDragStart={dragStart}
             onDragEnd={dragEnd}
-            onEscape={focusWork}
+            onEscape={() => (full ? expandPane(false) : focusWork())}
             onResume={relaunch('board.session.resume')}
           />
         )}

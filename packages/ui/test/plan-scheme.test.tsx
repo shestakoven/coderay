@@ -127,7 +127,7 @@ async function open(plan: CardPlanView, options: Options = {}) {
   function Board() {
     return (
       <SchemePane
-        card={state.card} tab="plan" onTab={noop} onClose={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        card={state.card} tab="plan" onTab={noop} onClose={noop} expanded={false} onExpand={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
         drafts={state.drafts} onDrafts={onDrafts} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
       />
     );

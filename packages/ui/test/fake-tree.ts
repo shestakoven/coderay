@@ -139,7 +139,8 @@ export function mountTree(root: ReactElement) {
       else if (ref && typeof ref === 'object') (ref as { current: unknown }).current = dom;
     } else {
       const component = componentOf(type);
-      const key = `${path}<${component.name}>`;
+      // A key on a component starts it afresh when it changes, as React does.
+      const key = `${path}<${component.name}${node.key === null ? '' : `#${node.key}`}>`;
       seen.add(key);
       let instance = instances.get(key);
       if (instance?.component !== component) {

@@ -70,7 +70,7 @@ const CHECKING: BackgroundAiStatus = { state: 'checking' };
 const MAX_RESULTS = 100;
 
 const sameMemory = (a: SchemeMemory | undefined, b: SchemeMemory): boolean =>
-  a !== undefined && a.open === b.open && a.tab === b.tab && a.plan === b.plan && a.review === b.review;
+  a !== undefined && a.open === b.open && a.expanded === b.expanded && a.tab === b.tab && a.plan === b.plan && a.review === b.review;
 
 function withResult(results: ReadonlyMap<string, SchemeResult>, requestId: string, result: SchemeResult): ReadonlyMap<string, SchemeResult> {
   const next = new Map(results);

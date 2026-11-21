@@ -78,7 +78,8 @@
 .bsess .scheme-tab[aria-selected='true'] { background: var(--raised); color: var(--fg); }
 .bsess .scheme .scheme-tab:focus-visible { outline-offset: 0; }
 
-.bsess .scheme-close {
+.bsess .scheme-close,
+.bsess .scheme-expand {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -90,8 +91,21 @@
   transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
-.bsess .scheme-close:hover { background: var(--raised); color: var(--fg); }
-.bsess .scheme-close:active { background: var(--surface); }
+.bsess .scheme-close:hover,
+.bsess .scheme-expand:hover:not(:disabled) { background: var(--raised); color: var(--fg); }
+.bsess .scheme-close:active,
+.bsess .scheme-expand:active:not(:disabled) { background: var(--surface); }
+.bsess .scheme-expand[aria-pressed='true'] { color: var(--fg); }
+.bsess .scheme-expand:disabled { opacity: 0.4; cursor: default; }
+
+/* Filling the screen: the terminal waits, hidden (its process and screen keep running), and the pane takes the whole body, stacked or not. */
+.bsess-body.is-scheme-max > .bsess-term { display: none; }
+.bsess-body.is-scheme-max > .scheme {
+  flex: 1;
+  width: auto;
+  height: auto;
+  border: 0;
+}
 
 .scheme-body {
   flex: 1;
@@ -974,5 +988,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .scheme, .scheme.is-stacked { animation-name: scheme-fade; }
-  .bsess .scheme-tab, .bsess .scheme-close, .ssplit::after, .spart, .bsess .pscheme-remove, .bsess .rscheme-file, .bsess .sghost { transition-property: opacity; }
+  .bsess .scheme-tab, .bsess .scheme-close, .bsess .scheme-expand, .ssplit::after, .spart, .bsess .pscheme-remove, .bsess .rscheme-file, .bsess .sghost { transition-property: opacity; }
 }
