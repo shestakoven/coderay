@@ -154,6 +154,7 @@ const probeOf = (host: Host): { focus: ReturnType<typeof vi.fn> } => {
 interface Options {
   status?: CardStatus;
   filesChanged?: number | null;
+  expanded?: boolean;
 }
 
 async function open(review: CardReviewView, options: Options = {}) {
@@ -163,11 +164,12 @@ async function open(review: CardReviewView, options: Options = {}) {
   };
   const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
   const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+  const onExpand = vi.fn<(expanded: boolean) => void>();
   // Stands for the board above the pane: it keeps the card and the results of the core and hands them back down.
   function Board() {
     return (
       <SchemePane
-        card={state.card} tab="review" onTab={noop} onClose={noop} expanded={false} onExpand={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        card={state.card} tab="review" onTab={noop} onClose={noop} expanded={options.expanded ?? false} onExpand={onExpand} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
         drafts={[]} onDrafts={noop} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
       />
     );
@@ -231,12 +233,34 @@ async function open(review: CardReviewView, options: Options = {}) {
   };
   const idOf = (message: ClientMessage | undefined): string => (message as { requestId: string }).requestId;
   return {
-    screen, send, hub, state, settle, buttons, button, partButton, field, sendBackField, paneText, heading, legend, sent, answers, diffs, refreshes, rowOf, askOf, diffHost, back, click,
+    screen, send, hub, onExpand, state, settle, buttons, button, partButton, field, sendBackField, paneText, heading, legend, sent, answers, diffs, refreshes, rowOf, askOf, diffHost, back, click,
     type, press, update, decide, result, idOf,
   };
 }
 
 describe('review scheme', () => {
+  it('while expanded, the terminal hint is a button that shows the terminal, and Ask why shows it after sending', async () => {
+    const hintOf = (view: Awaited<ReturnType<typeof open>>) => view.buttons().find((host) => textOf(host).includes('answer in the terminal'));
+    // Beside the terminal the hint is a plain line, and the agent's answer to Ask why appears there.
+    const split = await open(reviewOf());
+    expect([hintOf(split), split.paneText().includes('or answer in the terminal')]).toEqual([undefined, true]);
+    split.click(split.askOf(SETTINGS), 'the Ask why button of settings.ts');
+    split.result(split.idOf(split.answers()[0]), { error: null });
+    expect(split.onExpand).not.toHaveBeenCalled();
+
+    // With the terminal hidden the hint is the way to it, and a question the agent answers there takes the owner to it.
+    const full = await open(reviewOf(), { expanded: true });
+    expect(hintOf(full), 'the hint is a button').toBeDefined();
+    full.click(hintOf(full), 'the terminal hint');
+    expect(full.onExpand.mock.calls).toEqual([[false]]);
+
+    const asking = await open(reviewOf(), { expanded: true });
+    asking.click(asking.askOf(SETTINGS), 'the Ask why button of settings.ts');
+    expect(asking.answers()).toHaveLength(1);
+    asking.result(asking.idOf(asking.answers()[0]), { error: null });
+    expect(asking.onExpand.mock.calls).toEqual([[false]]);
+  });
+
   it('draws the parts with the real counts, the worth a look rows and the answer bar', async () => {
     const view = await open(reviewOf(), { filesChanged: 8 });
     const text = view.paneText();

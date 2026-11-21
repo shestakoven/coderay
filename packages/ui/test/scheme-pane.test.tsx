@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ComponentProps, type ReactElement } from 'react';
 import { EMPTY_CONTROL } from '@ide/protocol';
-import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, MapOverview, MapSnapshot, OverviewGroup } from '@ide/protocol';
+import type { BackgroundAiStatus, C4Container, C4Model, CardControl, CardPlanView, CardReviewView, CardView, ClientMessage, EngineAccountsView, MapOverview, MapSnapshot, OverviewGroup } from '@ide/protocol';
 import { SessionView } from '../src/board/SessionView';
 import type { PlanOverlay } from '../src/plan/overlay';
 import { availableTabs, freshMemory, SchemePane, showsToggle, type SchemeMemory, type SchemeResult, type SchemeTab } from '../src/scheme/SchemePane';
@@ -158,6 +158,11 @@ const classesOf = (host: Host): string[] => String(host.props.className ?? '').s
 const selected = (host: Host): boolean => String(host.props['aria-selected']) === 'true';
 /** The element a ref holds: the test's stand-in DOM node, whose focus() is a spy. */
 const refOf = (host: Host) => (host.props.ref as { current: { focus: ReturnType<typeof vi.fn> } } | undefined)?.current;
+/** The stand-in DOM node a ResizeObserver watches, found by the class of its element: the terminal's host, the session body. */
+const observedNode = (className: string) =>
+  [...FakeResizeObserver.live].flatMap((observer) => observer.targets).find((target) => String((target as { getAttribute?: (name: string) => unknown }).getAttribute?.('className') ?? '').split(' ').includes(className)) as
+    | { clientWidth: number; clientHeight: number; querySelector: ReturnType<typeof vi.fn> }
+    | undefined;
 
 // The elements a component returned, before anything below it is rendered: what React hands to its children when only that component has rendered again.
 const elementsOf = (node: unknown): ReactElement<Record<string, unknown>>[] => {
@@ -176,11 +181,12 @@ const paneProps = (view: CardView, overrides: Partial<ComponentProps<typeof Sche
 // How long a press lets the fake clock run: past the pane's 220 ms opening.
 const SETTLE_MS = 300;
 
-function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; scheme?: SchemeMemory; root?: string } = {}) {
+function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; scheme?: SchemeMemory; root?: string; accounts?: EngineAccountsView[]; prepare?: () => void } = {}) {
   const state = { card: initial, snapshot: extras.snapshot ?? null };
   const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: ClientMessage) => boolean>(() => true);
   const onBack = vi.fn();
+  const onRestart = vi.fn<(cardId: string, size?: { cols: number; rows: number }) => string | null>(() => 'restart-1');
   // Stands for the layers above the session view (the board's Esc handler): whatever the pane does not stop reaches it.
   const outerKeys = vi.fn();
   const results = new Map<string, SchemeResult>();
@@ -191,7 +197,7 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
     return (
       <div onKeyDown={outerKeys}>
         <SessionView
-          card={state.card} hub={hub as unknown as TerminalHub} visible send={send} sendAny={send} onBack={onBack} onRestart={vi.fn()} permissionLabel=""
+          card={state.card} hub={hub as unknown as TerminalHub} visible send={send} sendAny={send} onBack={onBack} onRestart={onRestart} accounts={extras.accounts} permissionLabel=""
           snapshot={state.snapshot} projectName="demo" root={extras.root ?? '/work/demo'} results={results} drafts={[]} onDrafts={vi.fn()} backgroundAi={ready}
           onOpenSettings={vi.fn()} scheme={extras.scheme} onScheme={onScheme} onNotice={onNotice}
         />
@@ -199,6 +205,8 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
     );
   }
   const screen = mountTree(<Harness />);
+  // The nodes exist now and the timers have not run: a test can stand in for what a node answers before the view asks.
+  extras.prepare?.();
   // The focus the view takes when it opens settles before anything below runs.
   vi.runOnlyPendingTimers();
   hub.focus.mockClear();
@@ -223,7 +231,7 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
     screen.fire(host, 'onClick');
     vi.advanceTimersByTime(SETTLE_MS);
   };
-  return { screen, hub, send, onBack, outerKeys, results, onScheme, onNotice, update, button, toggle, pressed, pane, tabs, separator, closeButton, expandButton, terminal, maximised, liveText, sent, press };
+  return { screen, hub, send, onBack, onRestart, outerKeys, results, onScheme, onNotice, update, button, toggle, pressed, pane, tabs, separator, closeButton, expandButton, terminal, maximised, liveText, sent, press };
 }
 
 describe('scheme pane', () => {
@@ -799,9 +807,10 @@ describe('scheme pane', () => {
     const split = paneWith(false);
     const full = paneWith(true);
 
-    expect([split, full].map(({ expand }) => [expand?.props.type, String(expand?.props['aria-pressed']), expand?.props['aria-label'], expand?.props.title])).toEqual([
-      ['button', 'false', 'Expand scheme', 'Expand scheme'],
-      ['button', 'true', 'Restore scheme', 'Restore scheme'],
+    // The label states the action, so there is no pressed state to contradict it; the expanded look is a class.
+    expect([split, full].map(({ expand }) => [expand?.props.type, expand?.props['aria-pressed'], expand?.props['aria-label'], expand?.props.title, classesOf(expand!).includes('is-max')])).toEqual([
+      ['button', undefined, 'Expand scheme', 'Expand scheme', false],
+      ['button', undefined, 'Restore scheme', 'Restore scheme (Esc)', true],
     ]);
     // It sits in the header, left of the close button.
     const header = split.close!.parent!;
@@ -830,8 +839,14 @@ describe('scheme pane', () => {
     const running = paneWith(card('p1', 'working'));
     for (const host of running.others) running.screen.fire(host!, 'onDoubleClick');
     expect(running.onExpand).not.toHaveBeenCalled();
+    const expandHost = running.others[2]!;
+    expect(refOf(expandHost), 'the expand button keeps its node in a ref').toBeDefined();
+    const focused = refOf(expandHost)!.focus.mock.calls.length;
     running.screen.fire(running.head, 'onDoubleClick');
     expect(running.onExpand.mock.calls).toEqual([[true]]);
+    // The mouse leaves the focus on nothing: the button the pane now shows as Restore takes it, so Esc and Enter have somewhere to start.
+    vi.runOnlyPendingTimers();
+    expect(refOf(expandHost)!.focus.mock.calls.length - focused).toBe(1);
 
     const full = paneWith(card('p1', 'working'), true);
     full.screen.fire(full.head, 'onDoubleClick');
@@ -859,6 +874,7 @@ describe('scheme pane', () => {
       expand(mounted);
       expect([mounted.maximised(), mounted.terminal() !== undefined, mounted.separator(), mounted.expandButton()!.props['aria-label']]).toEqual([true, true, undefined, 'Restore scheme']);
       expect(memory(mounted)).toMatchObject({ open: true, expanded: true });
+      expect(mounted.liveText()).toContain('Scheme fills the screen');
       // The hidden terminal measures nothing: its observer must not turn that into a size. The keyboard stays on the button that was pressed.
       resizeBodyTo(0);
       vi.advanceTimersByTime(SETTLE_MS);
@@ -868,6 +884,55 @@ describe('scheme pane', () => {
       expect([mounted.maximised(), mounted.separator() !== undefined, mounted.expandButton()!.props['aria-label']]).toEqual([false, true, 'Expand scheme']);
       expect([mounted.hub.fit.mock.calls, mounted.hub.focus.mock.calls.map(([id]) => id).includes('p1')]).toEqual([[['p1']], true]);
       expect(memory(mounted)).toMatchObject({ open: true, expanded: false });
+      expect(mounted.liveText()).toContain('Terminal shown');
+    });
+
+    it('Esc on the expanded pane itself restores the terminal instead of leaving the session', () => {
+      const mounted = mountView(card('p1', 'working'));
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      expand(mounted);
+      mounted.hub.focus.mockClear();
+
+      // A click on blank content has to land on the pane, or the key goes to the layers above.
+      expect(mounted.pane()!.props.tabIndex).toBe(-1);
+      mounted.screen.fire(mounted.pane()!, 'onKeyDown', { key: 'Escape' });
+      expect([mounted.maximised(), mounted.pane() !== undefined, mounted.hub.focus.mock.calls.map(([id]) => id).includes('p1')]).toEqual([false, true, true]);
+      expect([mounted.outerKeys.mock.calls.length, mounted.onBack.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it('a restart or account switch while the scheme is expanded sends the last real terminal size', () => {
+      const accounts: EngineAccountsView[] = [{ engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }] }];
+      const mounted = mountView(card('p1', 'idle'), { accounts });
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      // Shown, the terminal's host measures 900 x 480: 120 columns and 20 rows.
+      const host = observedNode('bsess-host')!;
+      host.clientWidth = 900;
+      host.clientHeight = 480;
+      resizeBodyTo(900);
+      expand(mounted);
+      // Hidden, it measures nothing.
+      host.clientWidth = 0;
+      host.clientHeight = 0;
+      const items = () => mounted.screen.all((entry) => String(entry.props.role).startsWith('menuitem'));
+      const menus = () => mounted.screen.all((entry) => entry.props['aria-haspopup'] === 'menu');
+
+      mounted.screen.fire(menus().find((entry) => textOf(entry).includes('Session p1'))!, 'onClick');
+      mounted.screen.fire(items().find((entry) => textOf(entry) === 'Restart')!, 'onClick');
+      expect(mounted.onRestart.mock.calls.at(-1)).toEqual(['p1', { cols: 120, rows: 20 }]);
+
+      mounted.screen.fire(menus().find((entry) => !textOf(entry).includes('Session p1'))!, 'onClick');
+      mounted.screen.fire(items().find((entry) => textOf(entry).includes('ann@x.test'))!, 'onClick');
+      expect(mounted.sent().at(-1)).toMatchObject({ type: 'board.session.switch-account', cardId: 'p1', accountId: 'a1', cols: 120, rows: 20 });
+    });
+
+    it("a session that opens expanded focuses the pane's selected tab", () => {
+      const tab = { focus: vi.fn() };
+      const mounted = mountView(card('p1', 'working'), {
+        scheme: { open: true, expanded: true, tab: 'review', plan: null, review: null },
+        prepare: () => observedNode('bsess-body')!.querySelector.mockImplementation((selector: string) => (/role="tab"/.test(selector) ? tab : null)),
+      });
+      // The terminal is hidden and cannot take the keyboard; without a focus of its own the pane leaves it on the page behind.
+      expect([mounted.maximised(), tab.focus.mock.calls.length]).toEqual([true, 1]);
     });
 
     it('a session that opens with its scheme expanded does not fit the hidden terminal until it is restored', () => {
@@ -893,8 +958,8 @@ describe('scheme pane', () => {
       mounted.press(mounted.closeButton(), 'the Close scheme button');
       expect([mounted.pane(), mounted.maximised()]).toEqual([undefined, false]);
       mounted.press(mounted.toggle(), 'the Scheme toggle');
-      expect([mounted.pane() !== undefined, mounted.maximised(), String(mounted.expandButton()?.props['aria-pressed']), memory(mounted)]).toEqual([
-        true, false, 'false', expect.objectContaining({ open: true, expanded: false }),
+      expect([mounted.pane() !== undefined, mounted.maximised(), classesOf(mounted.expandButton()!).includes('is-max'), memory(mounted)]).toEqual([
+        true, false, false, expect.objectContaining({ open: true, expanded: false }),
       ]);
     });
 

@@ -13,6 +13,9 @@ const xterm = vi.hoisted(() => {
     focused = 0;
     cols = 80;
     rows = 24;
+    // What xterm shows: the lines above the viewport and the line the viewport starts at; at the bottom the two are equal.
+    buffer = { active: { baseY: 0, viewportY: 0 } };
+    scrolledToBottom = 0;
     dataListener: (data: string) => void = () => {};
     keyHandler: ((event: unknown) => boolean) | null = null;
     options: { linkHandler?: { activate?: unknown; allowNonHttpProtocols?: unknown } } | undefined;
@@ -40,6 +43,10 @@ const xterm = vi.hoisted(() => {
     focus() {
       this.focused += 1;
     }
+    scrollToBottom() {
+      this.scrolledToBottom += 1;
+      this.buffer.active.viewportY = this.buffer.active.baseY;
+    }
     dispose() {
       this.disposed = true;
     }
@@ -50,6 +57,9 @@ const xterm = vi.hoisted(() => {
     terminal: FakeTerminal | undefined;
     fit = (): void => {
       if (!this.terminal) return;
+      // Fewer rows push the top lines into the scrollback, and the viewport stays where it was: behind the bottom by the rows lost.
+      const lost = this.terminal.rows - FakeFit.host.rows;
+      if (lost > 0) this.terminal.buffer.active.baseY += lost;
       this.terminal.cols = FakeFit.host.cols;
       this.terminal.rows = FakeFit.host.rows;
     };
@@ -96,6 +106,29 @@ beforeEach(() => {
   xterm.FakeTerminal.all.length = 0;
   xterm.FakeLinks.handlers.length = 0;
   xterm.FakeFit.host = { cols: 80, rows: 24 };
+});
+
+describe('TerminalHub fit', () => {
+  it('a fit keeps a terminal that was at the bottom at the bottom', () => {
+    const { hub } = hubWithSpies();
+    hub.restore([AGENT()]);
+    open(hub, 'agent');
+    const { buffer } = terminalOf(0);
+    buffer.active.baseY = 40;
+    buffer.active.viewportY = 40;
+
+    // The window gets shorter, as it does while the terminal is hidden: the lines that no longer fit go up, and the bottom stays in view.
+    xterm.FakeFit.host = { cols: 80, rows: 13 };
+    hub.fit('agent');
+    expect(buffer.active.viewportY).toBe(buffer.active.baseY);
+
+    // A terminal the owner has scrolled up is left where it is.
+    const scrolls = terminalOf(0).scrolledToBottom;
+    buffer.active.viewportY = 10;
+    xterm.FakeFit.host = { cols: 80, rows: 8 };
+    hub.fit('agent');
+    expect([buffer.active.viewportY, terminalOf(0).scrolledToBottom]).toEqual([10, scrolls]);
+  });
 });
 
 describe('TerminalHub generations', () => {

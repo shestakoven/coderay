@@ -252,6 +252,43 @@ test('the scheme pane fills the session and the terminal comes back running, at 
   await answered(page, 'fake answer to: still here');
 });
 
+test('a window that gets shorter while the scheme fills the screen leaves the restored terminal at its last prompt', async ({ page }) => {
+  await open(page);
+  await startSession(page);
+  // Enough turns that the screen has a scrollback above it.
+  for (let turn = 1; turn <= 16; turn += 1) {
+    await typeLine(page, `turn ${turn}`);
+    await answered(page, `fake answer to: turn ${turn}`);
+  }
+  await showPane(page);
+  await pane(page).getByRole('button', { name: 'Expand scheme' }).click();
+  await expect(page.locator('.bsess-body')).toHaveClass(/is-scheme-max/);
+
+  await page.setViewportSize({ width: 1600, height: 650 });
+  await pane(page).getByRole('button', { name: 'Restore scheme' }).click();
+  await expect(page.locator('.bsess-term')).toBeVisible();
+  await expect(screen(page)).toContainText('● fake answer to: turn 16');
+});
+
+test('a double-click on the scheme header fills the screen, and Esc brings the terminal back without leaving the session', async ({ page }) => {
+  await open(page);
+  await startSession(page);
+  await propose(page, SCOPE_PLAN);
+  await showPane(page);
+  const body = page.locator('.bsess-body');
+
+  // The header's own background, where the mouse leaves the keyboard on the page and not on a button.
+  const head = (await pane(page).locator('.scheme-head').boundingBox())!;
+  await page.mouse.dblclick(head.x + head.width / 2, head.y + 4);
+  await expect(body).toHaveClass(/is-scheme-max/);
+  await expect(page.locator('.bsess-term')).toBeHidden();
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.bsess-term')).toBeVisible();
+  await expect(body).not.toHaveClass(/is-scheme-max/);
+  await expect(page.locator('.bsess-term .xterm-helper-textarea')).toBeFocused();
+});
+
 test('the scheme toggle opens an on-demand review', async ({ page }) => {
   const project = await open(page);
   await startSession(page);

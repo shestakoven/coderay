@@ -110,6 +110,7 @@ const detailAround = (view: Awaited<ReturnType<typeof open>>, anchor: Host | und
 interface Options {
   status?: CardStatus;
   drafts?: PlanNote[];
+  expanded?: boolean;
 }
 
 async function open(plan: CardPlanView, options: Options = {}) {
@@ -123,11 +124,12 @@ async function open(plan: CardPlanView, options: Options = {}) {
     state.drafts = notes;
   });
   const hub = { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() };
+  const onExpand = vi.fn<(expanded: boolean) => void>();
   // Stands for the board above the pane: it keeps the drafts and the results of the core and hands them back down.
   function Board() {
     return (
       <SchemePane
-        card={state.card} tab="plan" onTab={noop} onClose={noop} expanded={false} onExpand={noop} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
+        card={state.card} tab="plan" onTab={noop} onClose={noop} expanded={options.expanded ?? false} onExpand={onExpand} width={560} onWidth={noop} stacked={false} snapshot={null} send={send} results={state.results}
         drafts={state.drafts} onDrafts={onDrafts} hub={hub as unknown as TerminalHub} backgroundAi={ready} onOpenSettings={noop}
       />
     );
@@ -179,10 +181,23 @@ async function open(plan: CardPlanView, options: Options = {}) {
   const result = (requestId: string, outcome: SchemeResult) => {
     update({ results: new Map(state.results).set(requestId, outcome) });
   };
-  return { screen, send, hub, onDrafts, state, settle, buttons, button, partButton, partHost, field, noteField, paneText, readable, sent, answers, click, type, press, writeNote, update, result };
+  return { screen, send, hub, onExpand, onDrafts, state, settle, buttons, button, partButton, partHost, field, noteField, paneText, readable, sent, answers, click, type, press, writeNote, update, result };
 }
 
 describe('plan scheme', () => {
+  it('while expanded, the terminal hint is a button that shows the terminal', async () => {
+    const hintOf = (view: Awaited<ReturnType<typeof open>>) => view.buttons().find((host) => textOf(host).includes('answer in the terminal'));
+    // Beside the terminal it is a plain line.
+    const split = await open(planOf());
+    expect([hintOf(split), split.paneText().includes('or answer in the terminal')]).toEqual([undefined, true]);
+
+    // With the terminal hidden it is the way to it.
+    const full = await open(planOf(), { expanded: true });
+    expect(hintOf(full), 'the hint is a button').toBeDefined();
+    full.click(hintOf(full), 'the terminal hint');
+    expect(full.onExpand.mock.calls).toEqual([[false]]);
+  });
+
   it('shows the title, summary and the answer bar', async () => {
     const plan = planOf();
     const view = await open(plan);

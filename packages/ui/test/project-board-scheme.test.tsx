@@ -192,6 +192,24 @@ describe('ProjectBoard and the scheme pane', () => {
     expect([board.press({ key: 'Escape' }).defaultPrevented, board.session()]).toEqual([true, undefined]);
   });
 
+  it("Esc anywhere while the open session's scheme is expanded restores the terminal instead of leaving the session", () => {
+    const board = mountBoard(card('p1', 'working'));
+    const classes = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
+    const maximised = () => classes(board.screen.find((host) => classes(host).includes('bsess-body')) ?? { props: {} }).includes('is-scheme-max');
+    board.open('p1');
+    board.press(cmdBackslash);
+    const expandButton = board.screen.find((host) => host.tag === 'button' && classes(host).includes('scheme-expand'));
+    expect(expandButton, 'the pane has an Expand scheme button').toBeDefined();
+    board.screen.fire(expandButton!, 'onClick');
+    void board.screen.tree;
+    expect(maximised()).toBe(true);
+
+    // With no terminal on screen, the key that would leave the session brings it back, wherever the focus is (a blank click leaves it on the page).
+    expect([board.press({ key: 'Escape' }).defaultPrevented, board.session() !== undefined, maximised()]).toEqual([true, true, false]);
+    // The next one is the old Esc.
+    expect([board.press({ key: 'Escape' }).defaultPrevented, board.session()]).toEqual([true, undefined]);
+  });
+
   it('the expanded state is remembered per session with the rest of the scheme memory', () => {
     const board = mountBoard(card('p1', 'working'), card('p2', 'working'));
     const classes = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
