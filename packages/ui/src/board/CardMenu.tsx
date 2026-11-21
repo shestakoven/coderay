@@ -37,12 +37,13 @@ export function placeMenu(anchor: DOMRect, menu: { width: number; height: number
 }
 
 /** A card's actions, from its … button, a right-click or Shift+F10: arrows, Home and End move, a first letter jumps, Escape or Tab closes. */
-export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccount, onColor, onDelete, onClose }: {
+export function CardMenu({ card, anchor, point, onRename, onRestart, onStop, onSwitchAccount, onColor, onDelete, onClose }: {
   card: CardView;
   anchor: HTMLElement;
   /** Opens at the pointer, for a right-click; without it the menu hangs under the anchor. */
   point?: { x: number; y: number };
   onRename: () => void;
+  onRestart: () => void;
   onStop: () => void;
   onSwitchAccount?: () => void;
   onColor: (color: TagColor | null) => void;
@@ -123,7 +124,10 @@ export function CardMenu({ card, anchor, point, onRename, onStop, onSwitchAccoun
         <button type="button" className="bmenu-item" role="menuitem" data-label="Switch account" onClick={pick(onSwitchAccount)}>Switch account…</button>
       )}
       {isLive(card) && (
-        <button type="button" className="bmenu-item" role="menuitem" data-label="Stop" onClick={pick(onStop)}>Stop</button>
+        <>
+          <button type="button" className="bmenu-item" role="menuitem" data-label="Restart" onClick={pick(onRestart)}>Restart</button>
+          <button type="button" className="bmenu-item" role="menuitem" data-label="Stop" onClick={pick(onStop)}>Stop</button>
+        </>
       )}
       <div className="bmenu-sep" role="separator" />
       <TagSwatches value={card.color ?? null} label="Session colour" inMenu onPick={(color) => { onClose('pick'); onColor(color); }} />

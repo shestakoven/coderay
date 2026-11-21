@@ -636,6 +636,10 @@ try {
           await boards.restart(message.cardId, message.cols, message.rows);
           reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
           return;
+        case 'board.session.reload':
+          await boards.reload(message.cardId, message.cols, message.rows);
+          reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
+          return;
         case 'board.session.switch-account':
           await boards.switchAccount(message.cardId, message.accountId, message.cols, message.rows);
           reply({ type: 'board.session.started', requestId: message.requestId, cardId: message.cardId });
@@ -765,7 +769,7 @@ try {
         await answerProviders(message, profiles, reply);
         return;
       case 'terminal.open':
-        // A card's terminal opens and closes with its session: board.session.resume, board.session.restart, board.session.stop, board.card.delete.
+        // A card's terminal opens and closes with its session: board.session.resume, board.session.restart, board.session.reload, board.session.stop, board.card.delete.
         if (isCard(message.id)) return;
         if (message.kind === 'agent') {
           await watching;
@@ -810,6 +814,7 @@ try {
       case 'board.session.new':
       case 'board.session.resume':
       case 'board.session.restart':
+      case 'board.session.reload':
       case 'board.session.switch-account':
       case 'board.session.stop':
       case 'launch.settings.save':

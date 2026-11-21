@@ -24,6 +24,8 @@ export interface SessionViewProps {
   visible: boolean;
   send: (message: BoardClientMessage) => boolean;
   onBack: () => void;
+  /** Restarts the card's CLI; the size is the terminal's, so the new process starts at the size on screen. */
+  onRestart: (cardId: string, size: { cols: number; rows: number }) => void;
   /** How the session's permissions are set, in the Settings wording; shown for agent cards, empty (nothing shown) when the CLI's own settings apply. */
   permissionLabel: string;
   /** The hub's tab for the card's terminal (its id is the card id); a new tab, as after a resume or a reconnect, is attached again. */
@@ -151,7 +153,7 @@ const BranchIcon = () => (
 );
 
 export function SessionView({
-  card, hub, visible, send, onBack, permissionLabel, tab, error, accounts = NO_ACCOUNTS, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
+  card, hub, visible, send, onBack, onRestart, permissionLabel, tab, error, accounts = NO_ACCOUNTS, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
   onOpenSettings, onNotice, scheme, onScheme, schemeRequest, holdFit = false,
 }: SessionViewProps) {
   const element = useRef<HTMLDivElement | null>(null);
@@ -689,6 +691,10 @@ export function SessionView({
           anchor={menu.anchor}
           point={menu.point}
           onRename={() => setRenaming(true)}
+          onRestart={() => {
+            focusAfter.current = attaches.current;
+            onRestart(id, sizeOf(element.current));
+          }}
           onStop={() => {
             send({ type: 'board.session.stop', cardId: id });
             titleButton.current?.focus();

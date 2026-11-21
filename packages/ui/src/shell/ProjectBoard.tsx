@@ -142,6 +142,8 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const saves = useRef(new Set<string>());
   // Account switches this window asked for: a failed one leaves the session running, so it is told in the toast, not the stopped bar.
   const switches = useRef(new Set<string>());
+  // Restarts of a running session: a refused one is told in the toast, whether or not a session is open.
+  const restarts = useRef(new Set<string>());
   const live = useRef({ active, openId, settingsOpen, dialogOpen: newIn !== null });
   live.current = { active, openId, settingsOpen, dialogOpen: newIn !== null };
   const boardRef = useRef<HTMLDivElement>(null);
@@ -159,7 +161,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     setError(next);
     const id = next.requestId;
     if (id !== null && saves.current.delete(id) && live.current.settingsOpen) return;
-    if (id !== null && switches.current.delete(id)) {
+    if (id !== null && (switches.current.delete(id) || restarts.current.delete(id))) {
       setNotice(next.message);
       return;
     }
@@ -185,6 +187,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
           break;
         case 'board.session.started':
           switches.current.delete(message.requestId);
+          restarts.current.delete(message.requestId);
           if (starts.current.delete(message.requestId)) {
             setOpenId(message.cardId);
             setView('board');
@@ -409,6 +412,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
       starts.current.delete(requestId);
     }
   };
+  const restart = (cardId: string, fitted?: { cols: number; rows: number }): void => {
+    const requestId = crypto.randomUUID();
+    restarts.current.add(requestId);
+    if (!send({ type: 'board.session.reload', requestId, cardId, ...(fitted ?? size.current) })) restarts.current.delete(requestId);
+  };
   const back = useCallback(() => {
     focusCard.current = live.current.openId;
     setOpenId(null);
@@ -547,6 +555,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
           onOpen={openSession}
           onView={showView}
           onNewSession={setNewIn}
+          onRestart={restart}
           send={sendBoard}
         />
         {!layout.collapsed && (
@@ -580,7 +589,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
           <div ref={boardRef} className="pb-pane" hidden={shownView !== 'board' || sessionShown} {...pane('board')}>
             {board ? (
               <BoardScreen
-                board={board} send={sendBoard} onOpen={openSession} onNewSession={setNewIn} models={models} accountLabel={accountLabel}
+                board={board} send={sendBoard} onOpen={openSession} onNewSession={setNewIn} onRestart={restart} models={models} accountLabel={accountLabel}
                 accounts={settings?.accounts.engines ?? NO_ACCOUNTS}
               />
             ) : (
@@ -601,6 +610,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
                 visible={active}
                 send={sendBoard}
                 onBack={back}
+                onRestart={restart}
                 permissionLabel={permissionLabel(openCard.permission)}
                 tab={tabs.find((entry) => entry.id === openCard.id) ?? null}
                 error={error}

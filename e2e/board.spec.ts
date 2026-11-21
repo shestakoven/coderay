@@ -1,6 +1,8 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { startCore, type Core } from './core';
-import { isAlive, terminalLaunches } from './helpers';
+import { flagOf, isAlive, terminalLaunches } from './helpers';
 
 let core: Core | undefined;
 
@@ -57,6 +59,35 @@ test('a new claude session runs in the terminal and moves through its statuses',
   await expect(screen(page)).toContainText('fake answer to: hello from the board');
   await page.getByRole('button', { name: 'Board', exact: true }).click();
   await expect(opened.locator('.bchip')).toHaveText('Idle');
+});
+
+test('Restart in the menu of a running session resumes its conversation in the same card', async ({ page }) => {
+  const c = await open(page);
+  await startSession(page);
+  await page.locator('.bsess-term .xterm').click();
+  await page.keyboard.type('before the restart');
+  await page.keyboard.press('Enter');
+  await expect(screen(page)).toContainText('fake answer to: before the restart');
+  const [first] = terminalLaunches(c.record);
+  const conversation = flagOf(first!.argv, '--session-id')!;
+  // The fake claude keeps no transcript, and the core resumes only a conversation that has one.
+  mkdirSync(c.transcripts, { recursive: true });
+  writeFileSync(join(c.transcripts, `${conversation}.jsonl`), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'before the restart' } })}\n`);
+
+  await page.locator('.bsess-title-btn').click();
+  await page.getByRole('menuitem', { name: 'Restart' }).click();
+  await expect(screen(page)).toContainText('resumed the conversation', { timeout: 30_000 });
+  await expect.poll(() => terminalLaunches(c.record).length).toBe(2);
+  const [, second] = terminalLaunches(c.record);
+  expect(flagOf(second!.argv, '--resume')).toBe(conversation);
+  expect(isAlive(first!.pid)).toBe(false);
+  await expect(page.locator('.bsess-chip')).toHaveText('Idle');
+
+  await page.keyboard.type('after the restart');
+  await page.keyboard.press('Enter');
+  await expect(screen(page)).toContainText('fake answer to: after the restart');
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
+  await expect(page.locator('.bcard')).toHaveCount(1);
 });
 
 test('the board is editable and survives a reload', async ({ page }) => {

@@ -17,6 +17,8 @@ export interface BoardScreenProps {
   send: (message: BoardClientMessage) => void;
   onOpen: (cardId: string) => void;
   onNewSession: (columnId: string) => void;
+  /** Restarts the CLI of a running card in the card. */
+  onRestart: (cardId: string) => void;
   /** The model catalog, so cards name their model; without an entry a model shows as its id. */
   models: ModelInfo[];
   /** The account a card runs under, as its meta line names it; null leaves it out. */
@@ -89,7 +91,7 @@ function whereIs(board: BoardView, place: CardPlace): string {
 
 const NO_ACCOUNTS: EngineAccountsView[] = [];
 
-export function BoardScreen({ board, send, onOpen, onNewSession, models, accountLabel, accounts = NO_ACCOUNTS }: BoardScreenProps) {
+export function BoardScreen({ board, send, onOpen, onNewSession, onRestart, models, accountLabel, accounts = NO_ACCOUNTS }: BoardScreenProps) {
   const [filter, setFilter] = useState<BoardFilter>('all');
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -557,6 +559,10 @@ export function BoardScreen({ board, send, onOpen, onNewSession, models, account
           anchor={menu.anchor}
           point={menu.point}
           onRename={() => setRenaming(menuCard.id)}
+          onRestart={() => {
+            onRestart(menuCard.id);
+            requestFocus('card', menuCard.id);
+          }}
           onStop={() => {
             send({ type: 'board.session.stop', cardId: menuCard.id });
             requestFocus('card', menuCard.id);

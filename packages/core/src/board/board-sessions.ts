@@ -124,6 +124,8 @@ export class BoardSessions {
   private readonly quietMs: number;
   private readonly live = new Map<string, Live>();
   private readonly busy = new Map<string, Promise<void>>();
+  // A card being reloaded stops and starts inside one change: the board never sees it stopped in between.
+  private readonly reloading = new Set<string>();
   private readonly listeners = new Set<(board: BoardView) => void>();
   private readonly signalListeners = new Set<(cardId: string, event: BoardEvent) => void>();
 
@@ -269,6 +271,29 @@ export class BoardSessions {
     });
   }
 
+  /** The card's process stops and starts again in the same card: its conversation resumes when it can, else a new one begins. */
+  reload(cardId: string, cols: number, rows: number): Promise<void> {
+    return this.serial(cardId, async () => {
+      this.reloading.add(cardId);
+      try {
+        await this.halt(cardId);
+        const card = this.cardOf(cardId);
+        if (this.resumable(card)) {
+          this.launch(card, true, cols, rows);
+          this.hear({ cardId, signal: 'start', resumed: true });
+        } else {
+          const engineSessionId = card.engine === 'claude' ? randomUUID() : null;
+          this.launch({ ...card, engineSessionId }, false, cols, rows);
+          this.options.store.updateCard(cardId, { engineSessionId });
+          this.hear({ cardId, signal: 'start', resumed: false });
+        }
+      } finally {
+        this.reloading.delete(cardId);
+        this.emit();
+      }
+    });
+  }
+
   stop(cardId: string): Promise<void> {
     return this.serial(cardId, () => this.halt(cardId));
   }
@@ -343,7 +368,7 @@ export class BoardSessions {
     if (!this.step(live, signal)) return;
     if (failed) live.failure = failureLine(live.screen.exitText) ?? `Exited with code ${code} right after launch.`;
     this.hear({ cardId, signal });
-    this.emit();
+    if (!this.reloading.has(cardId)) this.emit();
   }
 
   event(event: BoardEvent): void {
@@ -657,7 +682,7 @@ export class BoardSessions {
     const live = this.live.get(cardId);
     if (live === undefined || !this.step(live, signal)) return;
     if (signal === 'exit') this.hear({ cardId, signal });
-    this.emit();
+    if (!this.reloading.has(cardId)) this.emit();
   }
 
   private step(live: Live, signal: StatusSignal): boolean {
@@ -675,7 +700,7 @@ export class BoardSessions {
     return true;
   }
 
-  // stop, delete, resume, restart and an account switch of one card run one after another: none acts while another still waits for the process to go.
+  // stop, delete, resume, restart, reload and an account switch of one card run one after another: none acts while another still waits for the process to go.
   private async serial(cardId: string, task: () => Promise<void>): Promise<void> {
     this.cardOf(cardId);
     const run = (this.busy.get(cardId) ?? Promise.resolve()).then(task);

@@ -213,6 +213,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         : null;
     case 'board.session.resume':
     case 'board.session.restart':
+    case 'board.session.reload':
       return isBoardId(cardId) && isSize(cols) && isSize(rows) ? { type, requestId, cardId, cols, rows } : null;
     case 'board.session.switch-account':
       return isBoardId(cardId) && (accountId === null || isAccountId(accountId)) && isSize(cols) && isSize(rows) ? { type, requestId, cardId, accountId, cols, rows } : null;

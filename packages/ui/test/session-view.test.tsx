@@ -195,6 +195,8 @@ describe('SessionView', () => {
       vi.runOnlyPendingTimers();
       expect([throughStopped, hub.focus.mock.calls]).toEqual([throughStopped, []]);
       if (throughStopped) {
+        // The hub has nothing to attach while the old terminal is closed: attach is false for a host it already holds.
+        hub.attach.mockReturnValueOnce(false);
         update({ tab: null });
         update({ card: stopped });
         update({ tab: tab(2) });

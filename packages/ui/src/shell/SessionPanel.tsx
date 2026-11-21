@@ -37,6 +37,8 @@ export interface SessionPanelProps {
   /** A project view was chosen: Board also leaves the open session. */
   onView: (view: ProjectViewMode) => void;
   onNewSession: (columnId: string) => void;
+  /** Restarts the CLI of a running card in the card. */
+  onRestart: (cardId: string) => void;
   send: (message: BoardClientMessage) => boolean;
 }
 
@@ -247,7 +249,7 @@ function Rail({ board, openId, view, views, unavailable, onOpen, onView, onNewSe
 
 function Full({
   project, name, branch, detached = false, board, openId, view, views, unavailable, connection, models, accounts, accountLabel, tabId, paneId, onToggleCollapsed,
-  onOpen, onView, onNewSession, send, focusToggle,
+  onOpen, onView, onNewSession, onRestart, send, focusToggle,
 }: PanelState) {
   const ids = useId();
   const groups = groupsOf(board);
@@ -519,6 +521,10 @@ function Full({
           anchor={menu.anchor}
           point={menu.point}
           onRename={() => setRenaming(menuCard.id)}
+          onRestart={() => {
+            onRestart(menuCard.id);
+            focusRow(menuCard.id);
+          }}
           onStop={() => {
             send({ type: 'board.session.stop', cardId: menuCard.id });
             focusRow(menuCard.id);
