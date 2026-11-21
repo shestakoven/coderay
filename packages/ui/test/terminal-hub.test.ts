@@ -45,11 +45,14 @@ const xterm = vi.hoisted(() => {
       this.focused += 1;
     }
     resize(cols: number, rows: number) {
+      if (this.disposed) throw new Error("Cannot read properties of undefined (reading 'dimensions')");
       this.resizes.push([cols, rows]);
       this.cols = cols;
       this.rows = rows;
     }
     scrollToBottom() {
+      // xterm throws once it is disposed.
+      if (this.disposed) throw new Error("Cannot read properties of undefined (reading 'dimensions')");
       this.scrolledToBottom += 1;
       this.buffer.active.viewportY = this.buffer.active.baseY;
     }
@@ -164,11 +167,12 @@ describe('TerminalHub fit', () => {
       return { hub, term };
     }
 
-    it('a resize at the bottom is settled in the frames after it: a viewport that still lags is nudged by one row and back, in every other case nothing is touched', () => {
+    it('a resize at the bottom is settled in the frames after it: a viewport that still lags is nudged by one column and back, in every other case nothing is touched', () => {
       const lagging = fitted(13, 'lagging');
       expect(lagging.term.resizes).toEqual([]);
       runFrames();
-      expect(lagging.term.resizes).toEqual([[80, 12], [80, 13]]);
+      // Columns, not rows: a row less erases the last line of a screen the program drew, until it draws again.
+      expect(lagging.term.resizes).toEqual([[81, 13], [80, 13]]);
       expect(lagging.term.buffer.active.viewportY).toBe(lagging.term.buffer.active.baseY);
 
       // Painted in time: nothing to correct.
@@ -186,12 +190,25 @@ describe('TerminalHub fit', () => {
       runFrames();
       expect(same.term.resizes).toEqual([]);
 
-      // A terminal that is gone by then is not touched, and a one-row terminal is not made a zero-row one.
+      // A terminal that is gone by then is not touched.
       const gone = fitted(13, 'lagging');
       gone.hub.dispose();
-      const tiny = fitted(1, 'lagging');
       runFrames();
-      expect([gone.term.resizes, tiny.term.resizes]).toEqual([[], []]);
+      expect(gone.term.resizes).toEqual([]);
+    });
+
+    it('the last frame of settle does nothing when the terminal was disposed in between', () => {
+      const { hub, term } = fitted(13, 'lagging');
+      const frame = (): void => frames.splice(0).forEach((task) => task());
+      // The check and the nudge run; the scroll to the bottom waits for one more frame.
+      frame();
+      frame();
+      expect(term.resizes).toEqual([[81, 13], [80, 13]]);
+      const scrolls = term.scrolledToBottom;
+
+      hub.dispose();
+      expect(frame).not.toThrow();
+      expect(term.scrolledToBottom).toBe(scrolls);
     });
   });
 });

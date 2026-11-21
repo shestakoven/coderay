@@ -857,6 +857,18 @@ describe('scheme pane', () => {
     expect(stopped.onExpand).not.toHaveBeenCalled();
   });
 
+  it("the plan's and review's scroll containers are focusable by click (tabIndex -1) so the keyboard scrolls them", () => {
+    const view = card('p1', 'needs-you', { control: controlOf({ plan: planView(), review: reviewView() }) });
+    for (const tab of ['plan', 'review'] as const) {
+      const pane = mountTree(<SchemePane {...paneProps(view, { tab })} />);
+      // A click on blank content focuses the nearest focusable ancestor; with the pane the only one, PageDown and the arrows go nowhere.
+      const scrollers = pane.all((host) => classesOf(host).includes('pscheme-scroll') || classesOf(host).includes('scheme-body'));
+      expect([tab, scrollers.map((host) => classesOf(host).filter((name) => name === 'pscheme-scroll' || name === 'scheme-body')[0]), scrollers.map((host) => host.props.tabIndex)]).toEqual([
+        tab, ['scheme-body', 'pscheme-scroll'], [-1, -1],
+      ]);
+    }
+  });
+
   describe('filling the screen', () => {
     function expand(mounted: ReturnType<typeof mountView>) {
       expect(mounted.expandButton(), 'the pane has an Expand scheme button').toBeDefined();
