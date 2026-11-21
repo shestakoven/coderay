@@ -57,10 +57,13 @@ function mountBoard(options: { view?: BoardView; models?: ModelInfo[]; accounts?
   const send = vi.fn<(message: BoardClientMessage) => void>();
   const onOpen = vi.fn<(cardId: string) => void>();
   const onNewSession = vi.fn<(columnId: string) => void>();
-  const screen = mountTree(<BoardScreen board={options.view ?? board()} models={options.models ?? []} send={send} onOpen={onOpen} onNewSession={onNewSession} accounts={options.accounts} />);
+  const onRestart = vi.fn<(cardId: string, size?: { cols: number; rows: number }) => void>();
+  const screen = mountTree(
+    <BoardScreen board={options.view ?? board()} models={options.models ?? []} send={send} onOpen={onOpen} onNewSession={onNewSession} onRestart={onRestart} accounts={options.accounts} />,
+  );
   const column = (id: string): Host => screen.find((host) => host.props['data-column-id'] === id)!;
   const card = (id: string): Host => screen.find((host) => host.props['data-card-id'] === id)!;
-  return { screen, send, onOpen, onNewSession, column, card };
+  return { screen, send, onOpen, onNewSession, onRestart, column, card };
 }
 
 const labelOf = (host: Host) => host.children.filter((child) => typeof child === 'string' || child.tag !== 'kbd').map(textOf).join('').trim();
@@ -233,11 +236,22 @@ describe('BoardScreen cards', () => {
   it('stops a live card from its menu, and offers no Stop on a stopped or failed one', () => {
     const view = boardWith(cardView('f1', 'failed', { engine: 'codex', failure: 'Error: not signed in' }));
     const labels = [openCardMenu('p1', view).labels(), openCardMenu('d1', view).labels(), openCardMenu('f1', view).labels()];
-    expect(labels).toEqual([['Rename', 'Stop', 'Delete'], ['Rename', 'Delete'], ['Rename', 'Delete']]);
+    expect(labels).toEqual([['Rename', 'Restart', 'Stop', 'Delete'], ['Rename', 'Delete'], ['Rename', 'Delete']]);
 
     const { screen, send, items } = openCardMenu('p1', view);
     screen.fire(items().find((item) => labelOf(item) === 'Stop')!, 'onClick');
     expect([send.mock.calls, screen.all((host) => host.props.role === 'menu')]).toEqual([[[{ type: 'board.session.stop', cardId: 'p1' }]], []]);
+  });
+
+  it("Restart in a card's menu calls onRestart with the card id; only running cards offer it", () => {
+    const view = boardWith(cardView('f1', 'failed', { engine: 'codex', failure: 'Error: not signed in' }), cardView('s1', 'idle', { engine: 'shell' }));
+    const offered = ['p1', 't1', 't2', 't3', 's1', 'd1', 'f1'].map((id) => [id, openCardMenu(id, view).labels().includes('Restart')]);
+    expect(offered).toEqual([['p1', true], ['t1', true], ['t2', true], ['t3', true], ['s1', true], ['d1', false], ['f1', false]]);
+
+    const { screen, send, onOpen, onRestart, items } = openCardMenu('p1', view);
+    screen.fire(items().find((item) => labelOf(item) === 'Restart')!, 'onClick');
+    // The screen does not talk to the core for this: the board that owns the terminal's size does.
+    expect([onRestart.mock.calls.map(([id]) => id), send.mock.calls, onOpen.mock.calls.length, screen.all((host) => host.props.role === 'menu')]).toEqual([['p1'], [], 0, []]);
   });
 
   it('deletes a card after a confirm', () => {
@@ -385,7 +399,7 @@ describe('BoardScreen cards', () => {
 
     const teal = open();
     const rows = descendants(teal.menu()!).flatMap((host) => (host.props.role === 'group' ? [String(host.props['aria-label'])] : host.props.role === 'menuitem' ? [labelOf(host)] : []));
-    expect(rows).toEqual(['Rename', 'Stop', 'Session colour', 'Delete']);
+    expect(rows).toEqual(['Rename', 'Restart', 'Stop', 'Session colour', 'Delete']);
     expect(teal.radios().filter((host) => String(host.props['aria-checked']) === 'true').map((host) => host.props['aria-label'])).toEqual(['Blue']);
     teal.screen.fire(teal.radio('Teal'), 'onClick');
     expect([teal.send.mock.calls, teal.menu()]).toEqual([[[{ type: 'board.card.color', cardId: 'c1', color: 'teal' }]], undefined]);

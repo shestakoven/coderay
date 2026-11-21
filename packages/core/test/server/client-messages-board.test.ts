@@ -50,6 +50,23 @@ describe('parseClientMessage board messages', () => {
     expect(parse({ type: 'board.card.rename', cardId: CARD, title: 'Fix', extra: 1 })).toEqual({ type: 'board.card.rename', cardId: CARD, title: 'Fix' });
   });
 
+  it('board.session.reload parses like resume and refuses a bad card id or size', () => {
+    const reload = { type: 'board.session.reload', requestId: 'req-7', cardId: CARD, cols: 120, rows: 30 };
+    const resume = { ...reload, type: 'board.session.resume' };
+    expect(parse(reload)).toEqual(reload);
+    expect(parse({ ...reload, extra: 1 })).toEqual(reload);
+
+    const bad = [
+      { cardId: undefined }, { cardId: '' }, { cardId: 'x'.repeat(101) }, { cardId: 7 },
+      { cols: 0 }, { cols: -1 }, { cols: 1.5 }, { cols: '120' }, { cols: undefined },
+      { rows: 0 }, { rows: -1 }, { rows: 1.5 }, { rows: '30' }, { rows: undefined },
+    ];
+    for (const change of bad) {
+      expect(parse({ ...reload, ...change }), JSON.stringify(change)).toBeNull();
+      expect(parse({ ...resume, ...change }), JSON.stringify(change)).toBeNull();
+    }
+  });
+
   const OUT_OF_RANGE: [string, unknown][] = [
     ['a column name of 41 characters', { type: 'board.column.add', name: 'n'.repeat(MAX_COLUMN_NAME + 1) }],
     ['a renamed column of 41 characters', { type: 'board.column.rename', columnId: COLUMN, name: 'n'.repeat(MAX_COLUMN_NAME + 1) }],

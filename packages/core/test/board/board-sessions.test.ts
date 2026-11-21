@@ -738,6 +738,143 @@ describe('BoardSessions', () => {
     expect(seen).toEqual([[fresh, fresh]]);
   });
 
+  describe('reload', () => {
+    // CLAUDE_CONFIG_DIR is the owner's: an empty one has no transcript, and a card's conversation is written into it.
+    function claudeConfigDir(): string {
+      const dir = tempDir('ide-board-claude-config-');
+      vi.stubEnv('CLAUDE_CONFIG_DIR', dir);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      return dir;
+    }
+    function writeTranscript(h: Harness, configDir: string, cardId: string): void {
+      const file = join(configDir, 'projects', realpathSync(h.root).replace(/[^A-Za-z0-9]/g, '-'), `${cardOf(h, cardId).engineSessionId}.jsonl`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, '{"type":"user"}\n');
+    }
+    const startsOf = (h: Harness): [string, boolean | undefined][] => {
+      const starts: [string, boolean | undefined][] = [];
+      h.sessions.onSignal((cardId, event) => {
+        if (event.signal === 'start') starts.push([cardId, event.resumed]);
+      });
+      return starts;
+    };
+
+    it("reload stops a running agent's process and resumes the same conversation in the same card", async () => {
+      const h = setup();
+      h.settings.save('project', { permission: 'edits' });
+      const configDir = claudeConfigDir();
+      const id = await startCard(h, 'claude');
+      await send(h, id, 'prompt', { prompt: 'work' });
+      const sessionId = cardOf(h, id).engineSessionId!;
+      writeTranscript(h, configDir, id);
+      h.settings.save('project', { permission: 'all' });
+      const starts = startsOf(h);
+      h.ptys[0]!.holdKill = true;
+      h.changes.length = 0;
+
+      const reload = h.sessions.reload(id, 90, 20);
+      await settle();
+      expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+      expect(h.ptys).toHaveLength(1);
+      h.ptys[0]!.exit(0);
+      await reload;
+
+      expect(h.ptys).toHaveLength(2);
+      expect(h.ptys[1]).toMatchObject({
+        file: '/fake/claude',
+        args: ['--resume', sessionId, '--permission-mode', 'acceptEdits', '--settings', join(h.runDir, `board-${id}.settings.json`), '--mcp-config', join(h.runDir, `board-${id}.mcp.json`)],
+        options: { cols: 90, rows: 20 },
+      });
+      expect(h.terminals.snapshot()).toMatchObject([{ id, kind: 'board', exited: false }]);
+      expect(cardOf(h, id)).toMatchObject({ status: 'idle', failure: null, permission: 'edits', engineSessionId: sessionId });
+      expect(h.store.read().cards[id]!.engineSessionId).toBe(sessionId);
+      expect(Object.keys(h.sessions.view().cards)).toEqual([id]);
+      expect(starts).toEqual([[id, true]]);
+      expect(h.changes.at(-1)!.cards[id]!.status).toBe('idle');
+
+      await h.sessions.stop(id);
+      await h.sessions.reload(id, 80, 24);
+
+      expect(h.ptys).toHaveLength(3);
+      expect(h.ptys[2]!.args.slice(0, 2)).toEqual(['--resume', sessionId]);
+      expect(h.ptys[2]!.kills).toEqual([]);
+      expect(statusOf(h, id)).toBe('idle');
+    });
+
+    it('reload starts a fresh process for a shell card and for a claude card with no transcript yet, and keeps the card', async () => {
+      const h = setup();
+      claudeConfigDir();
+      const account = addAccount(h, 'claude');
+      const accountDir = h.accounts.claude.homeDir(account)!;
+      const id = await h.sessions.start(h.columnId, { engine: 'claude', accountId: account, model: 'opus' }, 100, 30);
+      h.store.updateCard(id, { title: 'Fix login', titleSource: 'owner', color: 'teal' });
+      const first = cardOf(h, id).engineSessionId;
+      const starts = startsOf(h);
+
+      await h.sessions.reload(id, 90, 20);
+
+      expect(starts).toEqual([[id, false]]);
+      expect(h.ptys[0]!.kills).toEqual(['SIGTERM']);
+      expect(h.ptys).toHaveLength(2);
+      const [flag, fresh] = h.ptys[1]!.args;
+      expect([flag, fresh]).toEqual(['--session-id', expect.stringMatching(UUID)]);
+      expect(fresh).not.toBe(first);
+      expect(h.ptys[1]).toMatchObject({ file: '/fake/claude', options: { cols: 90, rows: 20, env: { CLAUDE_CONFIG_DIR: accountDir } } });
+      expect(h.store.read().cards[id]!.engineSessionId).toBe(fresh);
+      expect(cardOf(h, id)).toMatchObject({
+        status: 'idle', failure: null, title: 'Fix login', titleSource: 'owner', color: 'teal', accountId: account, model: 'opus', engineSessionId: fresh,
+      });
+      expect(Object.keys(h.sessions.view().cards)).toEqual([id]);
+      expect(h.sessions.view().columns.find((column) => column.id === h.columnId)!.cardIds).toEqual([id]);
+
+      const shell = await startCard(h, 'shell');
+      starts.length = 0;
+      await h.sessions.reload(shell, 80, 24);
+
+      expect(starts).toEqual([[shell, false]]);
+      expect(h.ptys[2]!.kills).toEqual(['SIGHUP']);
+      expect(h.ptys).toHaveLength(4);
+      expect(h.ptys[3]).toMatchObject({ file: '/bin/sh', args: ['-l'], options: { cols: 80, rows: 24 } });
+      expect(cardOf(h, shell)).toMatchObject({ status: 'idle', engineSessionId: null });
+      expect(h.terminals.snapshot().map((terminal) => terminal.id)).toEqual([id, shell]);
+    });
+
+    it('a reload whose launch fails leaves the card stopped and resumable and reports the failure', async () => {
+      const commands: CardCommands = { ...COMMANDS };
+      const h = setup({ commands });
+      claudeConfigDir();
+      const codex = await startCard(h, 'codex');
+      await send(h, codex, 'turn-end', { sessionId: 'thread-1' });
+      const claude = await startCard(h, 'claude');
+      const first = cardOf(h, claude).engineSessionId;
+      delete commands.codex;
+      const open = vi.spyOn(h.terminals, 'open');
+      h.changes.length = 0;
+
+      await expect(h.sessions.reload(codex, 90, 20)).rejects.toThrow('codex is not installed.');
+      open.mockImplementationOnce(() => {
+        throw new Error('spawn failed');
+      });
+      await expect(h.sessions.reload(claude, 90, 20)).rejects.toThrow('spawn failed');
+
+      expect(h.ptys).toHaveLength(2);
+      expect(h.ptys.map((pty) => pty.exited)).toEqual([true, true]);
+      expect(h.terminals.snapshot()).toEqual([]);
+      expect(h.store.read().cards[codex]!.engineSessionId).toBe('thread-1');
+      expect(cardOf(h, codex)).toMatchObject({ status: 'stopped', engineSessionId: 'thread-1', resumable: true });
+      expect(h.store.read().cards[claude]!.engineSessionId).toBe(first);
+      expect(cardOf(h, claude)).toMatchObject({ status: 'stopped', engineSessionId: first });
+      expect(h.changes.at(-1)!.cards[codex]!.status).toBe('stopped');
+      expect(h.changes.at(-1)!.cards[claude]!.status).toBe('stopped');
+
+      commands.codex = COMMANDS.codex;
+      await h.sessions.resume(codex, 90, 20);
+      expect(h.ptys[2]!.args.slice(0, 2)).toEqual(['resume', 'thread-1']);
+    });
+  });
+
   it('a launch that dies at once is failed', async () => {
     const h = setup();
     const id = await startCard(h, 'codex');

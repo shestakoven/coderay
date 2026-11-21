@@ -43,11 +43,12 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
   const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: BoardClientMessage) => boolean>(() => state.sent !== false);
   const onBack = vi.fn();
+  const onRestart = vi.fn<(cardId: string, size?: { cols: number; rows: number }) => void>();
   // The screen is rendered from `state`, which the tests change before reading the tree again, as a parent passing new props does.
   function Harness() {
     return (
       <SessionView
-        card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} permissionLabel={state.permissionLabel ?? ''}
+        card={state.card} hub={hub as unknown as TerminalHub} visible={state.visible} send={send} onBack={onBack} onRestart={onRestart} permissionLabel={state.permissionLabel ?? ''}
         tab={state.tab} error={state.error} accounts={state.accounts} projectName={state.projectName}
       />
     );
@@ -61,7 +62,7 @@ function mountView(initial: CardView, initiallyVisible = true, extras: Extras = 
   const button = (label: string) => buttons().find((host) => textOf(host).trim() === label);
   const seen = () => send.mock.calls.map(([message]) => message).filter((message) => message.type === 'board.card.seen');
   const resumes = () => send.mock.calls.map(([message]) => message).flatMap((message) => (message.type === 'board.session.resume' ? [message] : []));
-  return { screen, hub, send, update, button, seen, resumes };
+  return { screen, hub, send, onRestart, update, button, seen, resumes };
 }
 
 describe('SessionView', () => {
@@ -149,7 +150,7 @@ describe('SessionView', () => {
     const sent = () => send.mock.calls.map(([message]) => message);
 
     screen.fire(trigger(), 'onClick');
-    expect(items().map((host) => textOf(host).replace(/(F2|⌫)$/, ''))).toEqual(['Rename', 'Stop', 'Delete']);
+    expect(items().map((host) => textOf(host).replace(/(F2|⌫)$/, ''))).toEqual(['Rename', 'Restart', 'Stop', 'Delete']);
     screen.fire(item('Stop'), 'onClick');
     expect([sent(), items()]).toEqual([[{ type: 'board.session.stop', cardId: 'p1' }], []]);
 
@@ -166,6 +167,55 @@ describe('SessionView', () => {
     expect(sent()).toHaveLength(2);
     screen.fire(button('Delete')!, 'onClick');
     expect([sent().at(-1), screen.find((host) => host.props.role === 'dialog')]).toEqual([{ type: 'board.card.delete', cardId: 'p1' }, undefined]);
+  });
+
+  it("Restart in the title menu of a running session asks onRestart with the terminal's size and gives the terminal the focus when it is back; a stopped session's menu has no Restart", () => {
+    const tab = (generation: number): TerminalTab => ({ id: 'p1', kind: 'board', title: 'claude', exited: false, generation });
+    const running = card('p1', 'working', { engineSessionId: 'sess-1' });
+    const stopped = card('p1', 'stopped', { engineSessionId: 'sess-1' });
+    const openMenu = (screen: ReturnType<typeof mountView>['screen']) => {
+      screen.fire(screen.find((host) => host.props['aria-haspopup'] === 'menu')!, 'onClick');
+      const items = () => screen.all((host) => host.props.role === 'menuitem');
+      return { items, labels: () => items().map((host) => textOf(host).replace(/(F2|⌫)$/, '')) };
+    };
+
+    // The core may show the card stopped between the old process and the new one, or not at all; the view is right either way.
+    for (const throughStopped of [false, true]) {
+      const { screen, hub, send, onRestart, update, button, resumes } = mountView(running, true, { tab: tab(1) });
+      vi.runOnlyPendingTimers();
+      hub.focus.mockClear();
+      const { items, labels } = openMenu(screen);
+
+      expect([throughStopped, labels()]).toEqual([throughStopped, ['Rename', 'Restart', 'Stop', 'Delete']]);
+      screen.fire(items().find((host) => textOf(host) === 'Restart')!, 'onClick');
+      expect([throughStopped, onRestart.mock.calls, items()]).toEqual([throughStopped, [['p1', { cols: expect.any(Number), rows: expect.any(Number) }]], []]);
+      expect(send.mock.calls.filter(([message]) => message.type.startsWith('board.session'))).toEqual([]);
+
+      // The old terminal is still on screen: the focus waits for the new one.
+      vi.runOnlyPendingTimers();
+      expect([throughStopped, hub.focus.mock.calls]).toEqual([throughStopped, []]);
+      if (throughStopped) {
+        update({ tab: null });
+        update({ card: stopped });
+        update({ tab: tab(2) });
+        vi.runOnlyPendingTimers();
+        expect([throughStopped, hub.focus.mock.calls, resumes()]).toEqual([throughStopped, [], []]);
+        update({ card: running });
+      } else {
+        update({ tab: tab(2) });
+      }
+      vi.runOnlyPendingTimers();
+      expect([throughStopped, hub.focus.mock.calls.map(([id]) => id).includes('p1'), resumes()]).toEqual([throughStopped, true, []]);
+
+      // Nothing is left waiting for the restart: when the session stops later, Resume goes out at once.
+      update({ card: stopped });
+      screen.fire(button('Resume')!, 'onClick');
+      expect([throughStopped, resumes().length]).toEqual([throughStopped, 1]);
+    }
+
+    for (const view of [stopped, card('p1', 'failed', { engineSessionId: null, failure: 'Error: boom' })]) {
+      expect([view.status, openMenu(mountView(view, false).screen).labels()]).toEqual([view.status, ['Rename', 'Delete']]);
+    }
   });
 
   it('the account menu asks first while working', () => {

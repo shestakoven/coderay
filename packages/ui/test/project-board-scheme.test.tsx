@@ -27,8 +27,15 @@ vi.mock('../src/net/socket', () => ({
   },
   fitsFrame: () => true,
 }));
+// The hub's send, as the board gave it: what a fitted terminal sends the core.
+const hubLink = vi.hoisted(() => ({ send: null as null | ((message: unknown) => boolean) }));
+
 vi.mock('../src/terminal/terminal-hub', () => ({
   TerminalHub: class {
+    constructor(send: (message: unknown) => boolean) {
+      hubLink.send = send;
+    }
+
     attach = vi.fn(() => true);
     fit = vi.fn();
     focus = vi.fn();
@@ -251,6 +258,37 @@ describe('ProjectBoard and an account switch', () => {
     expect([toast() && textOf(toast()!), board.session() !== undefined]).toEqual([
       ['Could not carry the conversation to ann@x.test: No transcript for this session.'].join(''), true,
     ]);
+  });
+
+  it('a restart sends board.session.reload with the last fitted size, and a refused one shows its message as a toast even while a session is open', () => {
+    const board = mountBoard(card('p1', 'working', { title: 'First', titleSource: 'owner', engineSessionId: 'sess-1' }), card('p2', 'working', { title: 'Second', titleSource: 'owner' }));
+    const toast = () => board.screen.find((host) => String(host.props.className ?? '').split(' ').includes('pb-toast'));
+    const reloads = () => board.sent().flatMap((message) => (message.type === 'board.session.reload' ? [message] : []));
+    const restart = () => {
+      const item = board.screen.all((host) => host.props.role === 'menuitem').find((host) => textOf(host).replace(/(F2|⌫)$/, '') === 'Restart');
+      expect(item, 'the menu offers Restart').toBeDefined();
+      board.screen.fire(item!, 'onClick');
+    };
+
+    // From a row of the panel, with the terminal last fitted at 150 x 40.
+    hubLink.send!({ type: 'terminal.resize', id: 'p2', cols: 150, rows: 40 });
+    const panel = board.screen.find((host) => host.tag === 'aside' && String(host.props.className ?? '').split(' ').includes('spanel'))!;
+    board.screen.fire(descendants(panel).find((host) => host.props['aria-label'] === 'Actions for Second')!, 'onClick');
+    restart();
+    expect(reloads()).toEqual([{ type: 'board.session.reload', requestId: expect.any(String), cardId: 'p2', cols: 150, rows: 40 }]);
+
+    // From the open session's title menu: the error that answers it is told although the session stays open, and no other request's error is.
+    board.open('p1');
+    board.screen.fire(board.screen.all((host) => host.props['aria-haspopup'] === 'menu').find((host) => textOf(host).includes('First'))!, 'onClick');
+    restart();
+    const ask = reloads()[1];
+    expect(ask).toMatchObject({ type: 'board.session.reload', cardId: 'p1', cols: expect.any(Number), rows: expect.any(Number) });
+    expect(ask!.requestId).not.toBe(reloads()[0]!.requestId);
+
+    link.onMessage!({ type: 'board.error', requestId: 'someone-else', message: 'Another failure' });
+    expect([toast(), board.session() !== undefined]).toEqual([undefined, true]);
+    link.onMessage!({ type: 'board.error', requestId: ask!.requestId, message: 'claude is not installed.' });
+    expect([toast() && textOf(toast()!), board.session() !== undefined]).toEqual(['claude is not installed.', true]);
   });
 
   it('opens a session chosen in the palette while the Overview tab is shown', () => {

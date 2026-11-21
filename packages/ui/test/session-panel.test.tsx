@@ -70,6 +70,7 @@ function mountPanel(extra: Partial<SessionPanelProps> = {}) {
     onView: vi.fn<(view: ProjectViewMode) => void>(),
     onNewSession: vi.fn<(columnId: string) => void>(),
     onToggleCollapsed: vi.fn<() => void>(),
+    onRestart: vi.fn<(cardId: string, size?: { cols: number; rows: number }) => void>(),
     send: vi.fn<(message: BoardClientMessage) => boolean>(() => true),
   };
   const props: SessionPanelProps = {
@@ -218,7 +219,7 @@ describe('SessionPanel sessions', () => {
     expect([hasClass(button, 'spanel-more'), button.props['aria-haspopup'], isTrue(button.props['aria-expanded'])]).toEqual([true, 'menu', false]);
     first.screen.fire(button, 'onClick');
     expect([first.menu()?.props['aria-label'], first.items(), isTrue(more(first.screen, 'Session p1').props['aria-expanded'])]).toEqual([
-      'Session p1 actions', ['Rename', 'Stop', 'Delete'], true,
+      'Session p1 actions', ['Rename', 'Restart', 'Stop', 'Delete'], true,
     ]);
     first.screen.fire(first.screen.all((host) => host.props.role === 'menuitem').find((host) => labelOf(host) === 'Stop')!, 'onClick');
     expect([first.send.mock.calls, first.menu(), first.onOpen.mock.calls.length]).toEqual([[[{ type: 'board.session.stop', cardId: 'p1' }]], undefined, 0]);
@@ -235,7 +236,22 @@ describe('SessionPanel sessions', () => {
     expect([third.menu()?.props['aria-label'], third.items()]).toEqual(['Session d1 actions', ['Rename', 'Delete']]);
     const fourth = mountPanel();
     fourth.screen.fire(fourth.row('t1'), 'onKeyDown', { key: 'F10', shiftKey: true });
-    expect([fourth.menu()?.props['aria-label'], fourth.items()]).toEqual(['Session t1 actions', ['Rename', 'Stop', 'Delete']]);
+    expect([fourth.menu()?.props['aria-label'], fourth.items()]).toEqual(['Session t1 actions', ['Rename', 'Restart', 'Stop', 'Delete']]);
+  });
+
+  it("Restart in a row's menu calls onRestart with the card id and the row keeps the focus", () => {
+    const { screen, onRestart, onOpen, send, menu } = mountPanel();
+    screen.fire(screen.find((host) => host.props['aria-label'] === 'Actions for Session p1')!, 'onClick');
+    // One read of the tree: the probe stays in the row's ref until the next read, which the click does not make.
+    const hosts = descendants(screen.tree);
+    const restart = hosts.find((host) => host.props.role === 'menuitem' && labelOf(host) === 'Restart');
+    expect(restart, 'the menu of a running session offers Restart').toBeDefined();
+    const focus = focusProbe(hosts.find((host) => host.tag === 'button' && hasClass(host, 'spanel-row') && idOf(host) === 'p1')!);
+
+    screen.fire(restart!, 'onClick');
+
+    // The panel does not talk to the core for this: the board that owns the terminal's size does.
+    expect([onRestart.mock.calls.map(([id]) => id), send.mock.calls, onOpen.mock.calls.length, menu(), focus.mock.calls.length]).toEqual([['p1'], [], 0, undefined, 1]);
   });
 
   it('the menu renames a session, and deletes it only after a confirm', () => {

@@ -85,6 +85,8 @@ test('the card menu colour row is one stop for the arrow keys; Space picks and t
   await page.keyboard.press('Shift+F10');
   await expect(menu.getByRole('menuitem', { name: /^Rename/ })).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: /^Restart/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: /^Stop/ })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(swatch(colours, 'No colour')).toBeFocused();
