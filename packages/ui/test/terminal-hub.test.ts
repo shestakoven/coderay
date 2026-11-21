@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ClientMessage, TerminalInfo } from '@ide/protocol';
 import { TerminalHub, type TerminalTab } from '../src/terminal/terminal-hub';
 
@@ -16,6 +16,7 @@ const xterm = vi.hoisted(() => {
     // What xterm shows: the lines above the viewport and the line the viewport starts at; at the bottom the two are equal.
     buffer = { active: { baseY: 0, viewportY: 0 } };
     scrolledToBottom = 0;
+    resizes: [number, number][] = [];
     dataListener: (data: string) => void = () => {};
     keyHandler: ((event: unknown) => boolean) | null = null;
     options: { linkHandler?: { activate?: unknown; allowNonHttpProtocols?: unknown } } | undefined;
@@ -42,6 +43,11 @@ const xterm = vi.hoisted(() => {
     }
     focus() {
       this.focused += 1;
+    }
+    resize(cols: number, rows: number) {
+      this.resizes.push([cols, rows]);
+      this.cols = cols;
+      this.rows = rows;
     }
     scrollToBottom() {
       this.scrolledToBottom += 1;
@@ -128,6 +134,65 @@ describe('TerminalHub fit', () => {
     xterm.FakeFit.host = { cols: 80, rows: 8 };
     hub.fit('agent');
     expect([buffer.active.viewportY, terminalOf(0).scrolledToBottom]).toEqual([10, scrolls]);
+  });
+
+  describe('when the viewport is painted late', () => {
+    // A terminal that was hidden is painted a frame after it is shown: the frames of this test are run by hand.
+    const frames: (() => void)[] = [];
+    const runFrames = (): void => {
+      for (let round = 0; round < 6 && frames.length > 0; round += 1) frames.splice(0).forEach((task) => task());
+    };
+    beforeEach(() => {
+      frames.length = 0;
+      vi.stubGlobal('requestAnimationFrame', (task: () => void) => frames.push(task));
+      onTestFinished(() => void vi.unstubAllGlobals());
+    });
+
+    // A terminal at the bottom of 40 lines of scrollback, fitted to a host of `rows` rows; `state` says where its viewport is when the frames come.
+    function fitted(rows: number, state: 'lagging' | 'at the bottom' | 'scrolled up', before: 'at the bottom' | 'scrolled up' = 'at the bottom') {
+      xterm.FakeFit.host = { cols: 80, rows: 24 };
+      const { hub } = hubWithSpies();
+      hub.restore([AGENT()]);
+      open(hub, 'agent');
+      const term = terminalOf(xterm.FakeTerminal.all.length - 1);
+      term.buffer.active.baseY = 40;
+      term.buffer.active.viewportY = before === 'at the bottom' ? 40 : 10;
+      xterm.FakeFit.host = { cols: 80, rows };
+      hub.fit('agent');
+      if (state === 'lagging') term.buffer.active.viewportY = term.buffer.active.baseY - 3;
+      if (state === 'scrolled up') term.buffer.active.viewportY = 10;
+      return { hub, term };
+    }
+
+    it('a resize at the bottom is settled in the frames after it: a viewport that still lags is nudged by one row and back, in every other case nothing is touched', () => {
+      const lagging = fitted(13, 'lagging');
+      expect(lagging.term.resizes).toEqual([]);
+      runFrames();
+      expect(lagging.term.resizes).toEqual([[80, 12], [80, 13]]);
+      expect(lagging.term.buffer.active.viewportY).toBe(lagging.term.buffer.active.baseY);
+
+      // Painted in time: nothing to correct.
+      const painted = fitted(13, 'at the bottom');
+      runFrames();
+      expect(painted.term.resizes).toEqual([]);
+
+      // The owner had scrolled up before the fit: the viewport is theirs, however far behind it is.
+      const scrolled = fitted(13, 'lagging', 'scrolled up');
+      runFrames();
+      expect(scrolled.term.resizes).toEqual([]);
+
+      // A fit that changes nothing has nothing to settle.
+      const same = fitted(24, 'lagging');
+      runFrames();
+      expect(same.term.resizes).toEqual([]);
+
+      // A terminal that is gone by then is not touched, and a one-row terminal is not made a zero-row one.
+      const gone = fitted(13, 'lagging');
+      gone.hub.dispose();
+      const tiny = fitted(1, 'lagging');
+      runFrames();
+      expect([gone.term.resizes, tiny.term.resizes]).toEqual([[], []]);
+    });
   });
 });
 
