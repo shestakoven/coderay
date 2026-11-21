@@ -254,6 +254,27 @@ describe('BoardScreen cards', () => {
     expect([onRestart.mock.calls.map(([id]) => id), send.mock.calls, onOpen.mock.calls.length, screen.all((host) => host.props.role === 'menu')]).toEqual([['p1'], [], 0, []]);
   });
 
+  it('the first-letter jump moves on to the next item with that letter and wraps (r: Rename, Restart, Rename; s: Switch account, Stop)', () => {
+    const accounts: EngineAccountsView[] = [{ engine: 'claude', activeId: null, accounts: [{ id: 'a1', email: 'ann@x.test', createdAt: 1 }] }];
+    const { screen } = openCardMenu('p1', boardWith(cardView('k1', 'working', { engine: 'claude' })), accounts);
+    const menu = screen.find((host) => host.props.role === 'menu')!;
+    const items = screen.all((host) => host.props.role === 'menuitem').map((host) => ({ dataset: { label: String(host.props['data-label']) }, focus: vi.fn() }));
+    // The menu finds its items through its own element, and the one with the focus through the document.
+    (menu.props.ref as { current: unknown }).current = { querySelectorAll: () => items };
+    const labels = items.map((item) => item.dataset.label);
+    expect(labels).toEqual(['Rename', 'Switch account', 'Restart', 'Stop', 'Delete']);
+    const jump = (from: string, key: string): string | undefined => {
+      fakeDocument.activeElement = items[labels.indexOf(from)];
+      for (const item of items) item.focus.mockClear();
+      screen.fire(menu, 'onKeyDown', { key });
+      return labels[items.findIndex((item) => item.focus.mock.calls.length > 0)];
+    };
+
+    expect([jump('Rename', 'r'), jump('Restart', 'r'), jump('Switch account', 's'), jump('Rename', 's'), jump('Stop', 's'), jump('Rename', 'd')]).toEqual([
+      'Restart', 'Rename', 'Stop', 'Switch account', 'Switch account', 'Delete',
+    ]);
+  });
+
   it('deletes a card after a confirm', () => {
     const { screen, send, onOpen, card } = mountBoard();
     const dialog = () => screen.find((host) => host.props.role === 'dialog');

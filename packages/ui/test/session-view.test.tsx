@@ -36,14 +36,17 @@ interface Extras {
   projectName?: string;
   /** What `send` answers: false is a core that is not connected. */
   sent?: boolean;
+  /** What the hub's attach answers: false is a hub that has no terminal for the card yet. */
+  attachable?: boolean;
 }
 
 function mountView(initial: CardView, initiallyVisible = true, extras: Extras = {}) {
   const state = { card: initial, visible: initiallyVisible, ...extras };
-  const hub = { attach: vi.fn((_id: string, _host: unknown) => true), fit: vi.fn(), focus: vi.fn() };
+  const hub = { attach: vi.fn((_id: string, _host: unknown) => state.attachable !== false), fit: vi.fn(), focus: vi.fn() };
   const send = vi.fn<(message: BoardClientMessage) => boolean>(() => state.sent !== false);
   const onBack = vi.fn();
-  const onRestart = vi.fn<(cardId: string, size?: { cols: number; rows: number }) => void>();
+  // Answers the id of the request it sent, or null when nothing went out (no connection, or a restart of the card already under way).
+  const onRestart = vi.fn<(cardId: string, size?: { cols: number; rows: number }) => string | null>(() => 'restart-1');
   // The screen is rendered from `state`, which the tests change before reading the tree again, as a parent passing new props does.
   function Harness() {
     return (
@@ -218,6 +221,75 @@ describe('SessionView', () => {
     for (const view of [stopped, card('p1', 'failed', { engineSessionId: null, failure: 'Error: boom' })]) {
       expect([view.status, openMenu(mountView(view, false).screen).labels()]).toEqual([view.status, ['Rename', 'Delete']]);
     }
+  });
+
+  const restartTab = (generation: number): TerminalTab => ({ id: 'p1', kind: 'board', title: 'claude', exited: false, generation });
+  const chooseRestart = (screen: ReturnType<typeof mountView>['screen']) => {
+    screen.fire(screen.find((host) => host.props['aria-haspopup'] === 'menu')!, 'onClick');
+    const item = screen.all((host) => host.props.role === 'menuitem').find((host) => textOf(host) === 'Restart');
+    expect(item, 'the menu of a running session offers Restart').toBeDefined();
+    screen.fire(item!, 'onClick');
+  };
+  const live = (screen: ReturnType<typeof mountView>['screen']) => textOf(screen.find((host) => String(host.props.className ?? '').split(' ').includes('bsess-live'))!);
+
+  it('Restart from the title menu announces Restarting…', () => {
+    const { screen, update, onRestart } = mountView(card('p1', 'working', { engineSessionId: 'sess-1' }), true, { tab: restartTab(1) });
+    vi.runOnlyPendingTimers();
+    expect(live(screen)).not.toContain('Restarting');
+
+    chooseRestart(screen);
+    expect(live(screen)).toContain('Restarting…');
+    // The new terminal is the answer the owner can see.
+    update({ tab: restartTab(2) });
+    expect(live(screen)).not.toContain('Restarting');
+
+    // A restart that did not go out (no connection, or one under way already) is not announced.
+    onRestart.mockReturnValueOnce(null);
+    chooseRestart(screen);
+    expect(live(screen)).not.toContain('Restarting');
+  });
+
+  it("after a restart from the panel the open session's terminal does not take the focus away from the row (only a restart from its own menu, or its first open, focuses it)", () => {
+    const { hub, update } = mountView(card('p1', 'working', { engineSessionId: 'sess-1' }), true, { attachable: false });
+    vi.runOnlyPendingTimers();
+    hub.focus.mockClear();
+
+    // Its first open: the terminal takes the focus when it arrives.
+    update({ attachable: true, tab: restartTab(1) });
+    vi.runOnlyPendingTimers();
+    expect(hub.focus.mock.calls.map(([id]) => id)).toEqual(['p1']);
+
+    // The panel or the board restarts the open card: its new terminal attaches while the owner is on a row.
+    hub.focus.mockClear();
+    update({ tab: restartTab(2) });
+    vi.runOnlyPendingTimers();
+    expect(hub.focus.mock.calls).toEqual([]);
+  });
+
+  it('a refused restart gives the focus back to the title button', () => {
+    const { screen, hub, update, onRestart } = mountView(card('p1', 'working', { engineSessionId: 'sess-1' }), true, { tab: restartTab(1) });
+    vi.runOnlyPendingTimers();
+    const title = () => screen.find((host) => host.props['aria-haspopup'] === 'menu')!;
+    const titleFocus = () => {
+      expect(title().props.ref, 'the title button keeps its node in a ref').toBeDefined();
+      return (title().props.ref as { current: { focus: { mock: { calls: unknown[] } } } }).current.focus.mock.calls.length;
+    };
+    const before = titleFocus();
+
+    chooseRestart(screen);
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    update({ error: { requestId: 'someone-else', message: 'Another failure' } });
+    expect([titleFocus(), live(screen)]).toEqual([before, expect.stringContaining('Restarting…')]);
+    update({ error: { requestId: 'restart-1', message: 'That card no longer exists.' } });
+    expect([titleFocus(), live(screen)]).toEqual([before + 1, expect.not.stringContaining('Restarting')]);
+
+    // A restart that did not go out leaves nothing waiting for a terminal: the next one that attaches, by itself, does not take the focus.
+    onRestart.mockReturnValueOnce(null);
+    chooseRestart(screen);
+    hub.focus.mockClear();
+    update({ tab: restartTab(2) });
+    vi.runOnlyPendingTimers();
+    expect(hub.focus.mock.calls).toEqual([]);
   });
 
   it('the account menu asks first while working', () => {

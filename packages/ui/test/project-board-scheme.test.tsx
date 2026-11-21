@@ -293,6 +293,56 @@ describe('ProjectBoard and an account switch', () => {
     expect([toast() && textOf(toast()!), board.session() !== undefined]).toEqual(['claude is not installed.', true]);
   });
 
+  // Two running cards, restarted from the panel's row menus.
+  function mountRestarts() {
+    const board = mountBoard(card('p1', 'working', { title: 'First', titleSource: 'owner' }), card('p2', 'working', { title: 'Second', titleSource: 'owner' }));
+    const toast = () => board.screen.find((host) => String(host.props.className ?? '').split(' ').includes('pb-toast'));
+    const reloads = () => board.sent().flatMap((message) => (message.type === 'board.session.reload' ? [message] : []));
+    const restart = (title: string) => {
+      const panel = board.screen.find((host) => host.tag === 'aside' && String(host.props.className ?? '').split(' ').includes('spanel'))!;
+      board.screen.fire(descendants(panel).find((host) => host.props['aria-label'] === `Actions for ${title}`)!, 'onClick');
+      const item = board.screen.all((host) => host.props.role === 'menuitem').find((host) => textOf(host).replace(/(F2|⌫)$/, '') === 'Restart');
+      expect(item, 'the menu offers Restart').toBeDefined();
+      board.screen.fire(item!, 'onClick');
+    };
+    return { board, toast, reloads, restart };
+  }
+
+  it('a second Restart for a card that is already restarting is ignored until its reply or error', () => {
+    const { reloads, restart } = mountRestarts();
+    const cards = () => reloads().map((message) => message.cardId);
+
+    restart('First');
+    restart('First');
+    expect(cards()).toEqual(['p1']);
+    // Another card is not held back.
+    restart('Second');
+    expect(cards()).toEqual(['p1', 'p2']);
+
+    link.onMessage!({ type: 'board.session.started', requestId: reloads()[0]!.requestId, cardId: 'p1' });
+    restart('First');
+    restart('First');
+    expect(cards()).toEqual(['p1', 'p2', 'p1']);
+
+    link.onMessage!({ type: 'board.error', requestId: reloads()[2]!.requestId, message: 'That card no longer exists.' });
+    restart('First');
+    expect(cards()).toEqual(['p1', 'p2', 'p1', 'p1']);
+  });
+
+  it('a restart with no connection shows the not connected toast', () => {
+    const { toast, reloads, restart } = mountRestarts();
+    link.send.mockImplementation(() => false);
+
+    restart('First');
+    expect(toast() && textOf(toast()!)).toContain('Not connected');
+    expect(reloads()).toHaveLength(1);
+
+    // Nothing is left waiting for a reply that cannot come.
+    link.send.mockImplementation(() => true);
+    restart('First');
+    expect(reloads()).toHaveLength(2);
+  });
+
   it('opens a session chosen in the palette while the Overview tab is shown', () => {
     const state = { openRequest: null as OpenRequest | null };
     function Harness() {

@@ -847,6 +847,53 @@ describe('BoardSessions', () => {
       expect(cardOf(h, codex)).toMatchObject({ status: 'idle', engineSessionId: null });
     });
 
+    it('a reload queued behind a delete fails with the card gone and a reload after a stop starts it', async () => {
+      const h = setup();
+      const deleted = await startCard(h, 'claude');
+      h.ptys[0]!.holdKill = true;
+
+      const deletion = h.sessions.deleteCard(deleted);
+      const refused = h.sessions.reload(deleted, 90, 20).then(() => null, (error: unknown) => error);
+      await settle();
+      expect(h.ptys).toHaveLength(1);
+      h.ptys[0]!.exit(0);
+      await deletion;
+
+      expect(await refused).toMatchObject({ message: 'That card no longer exists.' });
+      expect(h.ptys).toHaveLength(1);
+      expect(h.terminals.snapshot()).toEqual([]);
+      expect(h.store.read().cards[deleted]).toBeUndefined();
+
+      const stopped = await startCard(h, 'shell');
+      h.ptys[1]!.holdKill = true;
+      const stop = h.sessions.stop(stopped);
+      const reload = h.sessions.reload(stopped, 80, 24);
+      await settle();
+      expect(h.ptys).toHaveLength(2);
+      h.ptys[1]!.exit(0);
+      await Promise.all([stop, reload]);
+
+      expect(h.ptys).toHaveLength(3);
+      expect(h.ptys[1]!.kills).toEqual(['SIGHUP']);
+      expect(h.ptys[2]).toMatchObject({ file: '/bin/sh', args: ['-l'], options: { cols: 80, rows: 24 } });
+      expect(statusOf(h, stopped)).toBe('idle');
+      expect(h.terminals.snapshot().map((terminal) => terminal.id)).toEqual([stopped]);
+
+      // Two reloads of one card run one after the other: the second stops the process the first started.
+      const twice = await startCard(h, 'shell');
+      h.ptys[3]!.holdKill = true;
+      const first = h.sessions.reload(twice, 80, 24);
+      const second = h.sessions.reload(twice, 80, 24);
+      await settle();
+      expect(h.ptys).toHaveLength(4);
+      h.ptys[3]!.exit(0);
+      await Promise.all([first, second]);
+
+      expect(h.ptys).toHaveLength(6);
+      expect(h.ptys.map((pty) => pty.exited)).toEqual([true, true, false, true, true, false]);
+      expect(h.terminals.snapshot().map((terminal) => terminal.id)).toEqual([stopped, twice]);
+    });
+
     it('a reload whose launch fails leaves the card stopped and resumable and reports the failure', async () => {
       const commands: CardCommands = { ...COMMANDS };
       const h = setup({ commands });
