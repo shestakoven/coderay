@@ -281,7 +281,7 @@ export function SchemePane({
           <CloseIcon />
         </button>
       </div>
-      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan || review || map ? 'scheme-body is-flush' : 'scheme-body'}>
+      <div id={panelId} role="tabpanel" aria-labelledby={tabId(shown)} className={plan || review || map ? 'scheme-body is-flush' : 'scheme-body'} tabIndex={-1}>
         {plan && (
           <PlanScheme
             key={`${plan.id}:${plan.revision}`}

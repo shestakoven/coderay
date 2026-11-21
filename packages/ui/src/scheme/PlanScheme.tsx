@@ -328,7 +328,7 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
 
   return (
     <div className="pscheme">
-      <div ref={scroll} className="pscheme-scroll">
+      <div ref={scroll} className="pscheme-scroll" tabIndex={-1}>
         <div className="pscheme-intro">
           {plan.summary.trim() !== '' && (
             <div className="pscheme-summary-wrap">

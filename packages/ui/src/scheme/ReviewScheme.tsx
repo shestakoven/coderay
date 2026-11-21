@@ -459,7 +459,7 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume, on
           onRetry={() => openDiff(open.path)}
         />
       ) : (
-        <div ref={scroll} className="pscheme-scroll">
+        <div ref={scroll} className="pscheme-scroll" tabIndex={-1}>
           <div className="pscheme-intro">
             {body !== '' && (
               <div className="pscheme-summary-wrap">

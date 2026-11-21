@@ -23,8 +23,10 @@
   animation: scheme-in var(--dur-pane) var(--ease-out);
 }
 
-/* A click on blank content gives the pane the focus, so Esc reaches it; the pane itself shows no ring. */
-.scheme:focus { outline: none; }
+/* A click on blank content gives the pane, or the area that scrolls, the focus: Esc reaches the pane and the keys scroll the area. No ring on them. */
+.scheme:focus,
+.scheme-body:focus,
+.pscheme-scroll:focus { outline: none; }
 
 .scheme.is-stacked {
   border-top: 1px solid var(--border);

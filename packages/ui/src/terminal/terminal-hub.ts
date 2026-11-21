@@ -155,19 +155,21 @@ export class TerminalHub {
   }
 
   // A terminal that was hidden is painted a frame after it is shown, and until then xterm sizes its scroll area from the old size, which leaves the
-  // viewport behind the bottom. A frame or two later, if it is, one more resize makes xterm measure again and the bottom is asked for again.
+  // viewport behind the bottom. A frame or two later, if it is, one more resize makes xterm measure again and the bottom is asked for again. The
+  // resize is a column wider and back, only in xterm: a row less would drop the last row of a screen the app has not drawn again (the PTY is not told).
   private settle(id: string, entry: Entry): void {
     const frame = (task: () => void) => globalThis.requestAnimationFrame?.(task);
+    const alive = () => this.entries.get(id) === entry;
     frame(() => frame(() => {
-      if (this.entries.get(id) !== entry) return;
+      if (!alive()) return;
       const { baseY, viewportY } = entry.term.buffer.active;
       if (viewportY === baseY) return;
       const { cols, rows } = entry.term;
-      if (rows > 1) {
-        entry.term.resize(cols, rows - 1);
-        entry.term.resize(cols, rows);
-      }
-      frame(() => entry.term.scrollToBottom());
+      entry.term.resize(cols + 1, rows);
+      entry.term.resize(cols, rows);
+      frame(() => {
+        if (alive()) entry.term.scrollToBottom();
+      });
     }));
   }
 
