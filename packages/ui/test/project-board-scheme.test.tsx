@@ -192,6 +192,35 @@ describe('ProjectBoard and the scheme pane', () => {
     expect([board.press({ key: 'Escape' }).defaultPrevented, board.session()]).toEqual([true, undefined]);
   });
 
+  it('the expanded state is remembered per session with the rest of the scheme memory', () => {
+    const board = mountBoard(card('p1', 'working'), card('p2', 'working'));
+    const classes = (host: { props: Record<string, unknown> }) => String(host.props.className ?? '').split(' ');
+    const maximised = () => classes(board.screen.find((host) => classes(host).includes('bsess-body'))!).includes('is-scheme-max');
+    const expandButton = () => board.screen.find((host) => host.tag === 'button' && classes(host).includes('scheme-expand'));
+    const opened = () => board.pane() !== undefined;
+
+    board.open('p1');
+    board.press(cmdBackslash);
+    expect(expandButton(), 'the pane has an Expand scheme button').toBeDefined();
+    board.screen.fire(expandButton()!, 'onClick');
+    void board.screen.tree;
+    expect([opened(), maximised()]).toEqual([true, true]);
+
+    // Another session has a memory of its own, and this one is still there when the owner comes back.
+    board.open('p2');
+    expect([opened(), maximised()]).toEqual([false, false]);
+    board.press(cmdBackslash);
+    expect([opened(), maximised()]).toEqual([true, false]);
+    board.open('p1');
+    expect([opened(), maximised()]).toEqual([true, true]);
+
+    // Closing the pane, by its shortcut, leaves it not expanded when it opens again.
+    board.press(cmdBackslash);
+    expect([opened(), maximised()]).toEqual([false, false]);
+    board.press(cmdBackslash);
+    expect([opened(), maximised()]).toEqual([true, false]);
+  });
+
   it('keeps what the pane asked about in a review through a tab switch and a closed pane', () => {
     const plan: CardPlanView = {
       id: 'plan-1', revision: 1, title: 'Add retries', summary: 'Retry failed sends', parts: [], links: [], status: 'approved', editedBeforeAnswer: [], worktreeOutside: false,

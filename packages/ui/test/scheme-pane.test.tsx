@@ -9,7 +9,7 @@ import { Splitter } from '../src/scheme/Splitter';
 import type { TerminalHub } from '../src/terminal/terminal-hub';
 import { card } from './board-fixtures';
 import { mount } from './fake-hooks';
-import { mountTree, textOf, type Host } from './fake-tree';
+import { descendants, mountTree, textOf, type Host } from './fake-tree';
 import { memoryStorage } from './memory-storage';
 import { demoSnapshot } from './snapshot';
 
@@ -169,7 +169,7 @@ const elementsOf = (node: unknown): ReactElement<Record<string, unknown>>[] => {
 const wordsOf = (node: unknown): string => (Array.isArray(node) ? node.map(wordsOf).join('') : typeof node === 'string' ? node : '');
 
 const paneProps = (view: CardView, overrides: Partial<ComponentProps<typeof SchemePane>> = {}): ComponentProps<typeof SchemePane> => ({
-  card: view, tab: 'plan', onTab: vi.fn(), onClose: vi.fn(), width: 560, onWidth: vi.fn(), stacked: false, snapshot: null, send: vi.fn(() => true), results: new Map(), drafts: [],
+  card: view, tab: 'plan', onTab: vi.fn(), onClose: vi.fn(), expanded: false, onExpand: vi.fn(), width: 560, onWidth: vi.fn(), stacked: false, snapshot: null, send: vi.fn(() => true), results: new Map(), drafts: [],
   onDrafts: vi.fn(), hub: { attach: vi.fn(), fit: vi.fn(), focus: vi.fn() } as unknown as TerminalHub, backgroundAi: ready, onOpenSettings: vi.fn(), ...overrides,
 });
 
@@ -213,6 +213,9 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
   const tabs = () => screen.all((host) => host.props.role === 'tab');
   const separator = () => screen.find((host) => host.props.role === 'separator');
   const closeButton = () => screen.find((host) => host.tag === 'button' && host.props['aria-label'] === 'Close scheme');
+  const expandButton = () => screen.find((host) => host.tag === 'button' && classesOf(host).includes('scheme-expand'));
+  const terminal = () => screen.find((host) => host.props['aria-label'] === 'Terminal');
+  const maximised = () => classesOf(screen.find((host) => classesOf(host).includes('bsess-body'))!).includes('is-scheme-max');
   const liveText = () => screen.all((host) => host.props['aria-live'] === 'polite').map(textOf).join('|');
   const sent = () => send.mock.calls.map(([message]) => message);
   const press = (host: Host | undefined, what: string) => {
@@ -220,7 +223,7 @@ function mountView(initial: CardView, extras: { snapshot?: MapSnapshot | null; s
     screen.fire(host, 'onClick');
     vi.advanceTimersByTime(SETTLE_MS);
   };
-  return { screen, hub, send, onBack, outerKeys, results, onScheme, onNotice, update, button, toggle, pressed, pane, tabs, separator, closeButton, liveText, sent, press };
+  return { screen, hub, send, onBack, outerKeys, results, onScheme, onNotice, update, button, toggle, pressed, pane, tabs, separator, closeButton, expandButton, terminal, maximised, liveText, sent, press };
 }
 
 describe('scheme pane', () => {
@@ -780,6 +783,104 @@ describe('scheme pane', () => {
       expect([innerWidth, narrow.separator()?.props['aria-orientation']]).toEqual([innerWidth, expected]);
       narrow.screen.unmount();
     }
+  });
+
+  it('the scheme pane has an expand button that states its action, reports its pressed state and calls onExpand, and an expanded pane has no splitter', () => {
+    const view = card('p1', 'working');
+    const paneWith = (expanded: boolean) => {
+      const onExpand = vi.fn<(expanded: boolean) => void>();
+      const onClose = vi.fn();
+      const screen = mountTree(<SchemePane {...paneProps(view, { expanded, onExpand, onClose })} />);
+      const hosts = descendants(screen.tree);
+      const expand = hosts.find((host) => host.tag === 'button' && classesOf(host).includes('scheme-expand'));
+      const close = hosts.find((host) => host.props['aria-label'] === 'Close scheme');
+      return { screen, hosts, expand, close, onExpand, onClose };
+    };
+    const split = paneWith(false);
+    const full = paneWith(true);
+
+    expect([split, full].map(({ expand }) => [expand?.props.type, String(expand?.props['aria-pressed']), expand?.props['aria-label'], expand?.props.title])).toEqual([
+      ['button', 'false', 'Expand scheme', 'Expand scheme'],
+      ['button', 'true', 'Restore scheme', 'Restore scheme'],
+    ]);
+    // It sits in the header, left of the close button.
+    const header = split.close!.parent!;
+    expect([header === split.expand!.parent, header.children.indexOf(split.expand!) < header.children.indexOf(split.close!)]).toEqual([true, true]);
+
+    split.screen.fire(split.expand!, 'onClick');
+    full.screen.fire(full.expand!, 'onClick');
+    expect([split.onExpand.mock.calls, full.onExpand.mock.calls, split.onClose.mock.calls.length, full.onClose.mock.calls.length]).toEqual([[[true]], [[false]], 0, 0]);
+
+    expect([split, full].map(({ hosts }) => hosts.some((host) => host.props.role === 'separator'))).toEqual([true, false]);
+  });
+
+  describe('filling the screen', () => {
+    function expand(mounted: ReturnType<typeof mountView>) {
+      expect(mounted.expandButton(), 'the pane has an Expand scheme button').toBeDefined();
+      mounted.press(mounted.expandButton(), 'the Expand scheme button');
+    }
+    const memory = (mounted: ReturnType<typeof mountView>) => mounted.onScheme.mock.calls.at(-1)![0];
+
+    it('expanding the scheme hides the terminal without removing it, does not refit it while hidden, and restoring refits it once and focuses it', () => {
+      const mounted = mountView(card('p1', 'working'));
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      expect([mounted.maximised(), mounted.terminal() !== undefined]).toEqual([false, true]);
+      mounted.hub.fit.mockClear();
+      mounted.hub.focus.mockClear();
+
+      expand(mounted);
+      expect([mounted.maximised(), mounted.terminal() !== undefined, mounted.separator(), mounted.expandButton()!.props['aria-label']]).toEqual([true, true, undefined, 'Restore scheme']);
+      expect(memory(mounted)).toMatchObject({ open: true, expanded: true });
+      // The hidden terminal measures nothing: its observer must not turn that into a size. The keyboard stays on the button that was pressed.
+      resizeBodyTo(0);
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect([mounted.hub.fit.mock.calls, mounted.hub.focus.mock.calls]).toEqual([[], []]);
+
+      mounted.press(mounted.expandButton(), 'the Restore scheme button');
+      expect([mounted.maximised(), mounted.separator() !== undefined, mounted.expandButton()!.props['aria-label']]).toEqual([false, true, 'Expand scheme']);
+      expect([mounted.hub.fit.mock.calls, mounted.hub.focus.mock.calls.map(([id]) => id).includes('p1')]).toEqual([[['p1']], true]);
+      expect(memory(mounted)).toMatchObject({ open: true, expanded: false });
+    });
+
+    it('Escape in an expanded scheme restores the terminal and focuses it, and closing the pane leaves it not expanded when it opens again', () => {
+      const mounted = mountView(card('p1', 'working'));
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      expand(mounted);
+      expect(mounted.maximised()).toBe(true);
+      mounted.hub.focus.mockClear();
+
+      mounted.screen.fire(mounted.tabs()[0]!, 'onKeyDown', { key: 'Escape' });
+      expect([mounted.maximised(), mounted.pane() !== undefined, mounted.hub.focus.mock.calls.map(([id]) => id).includes('p1')]).toEqual([false, true, true]);
+      expect([mounted.outerKeys.mock.calls.length, mounted.onBack.mock.calls.length, memory(mounted).expanded]).toEqual([0, 0, false]);
+
+      expand(mounted);
+      mounted.press(mounted.closeButton(), 'the Close scheme button');
+      expect([mounted.pane(), mounted.maximised()]).toEqual([undefined, false]);
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      expect([mounted.pane() !== undefined, mounted.maximised(), String(mounted.expandButton()?.props['aria-pressed']), memory(mounted)]).toEqual([
+        true, false, 'false', expect.objectContaining({ open: true, expanded: false }),
+      ]);
+    });
+
+    it("a card that stops while the scheme is expanded goes back to the split so the Resume bar shows, and a stopped card's expand button is disabled", () => {
+      const mounted = mountView(card('p1', 'working', { engineSessionId: 'sess-1' }));
+      mounted.press(mounted.toggle(), 'the Scheme toggle');
+      expand(mounted);
+      expect(mounted.maximised()).toBe(true);
+
+      mounted.update({ card: card('p1', 'stopped', { engineSessionId: 'sess-1' }) });
+      vi.advanceTimersByTime(SETTLE_MS);
+      expect([mounted.maximised(), mounted.pane() !== undefined, mounted.button('Resume') !== undefined]).toEqual([false, true, true]);
+      expect(memory(mounted)).toMatchObject({ open: true, expanded: false });
+
+      for (const view of [card('d1', 'stopped', { engineSessionId: 'sess-1' }), card('f1', 'failed', { failure: 'Error: not signed in' })]) {
+        const stopped = mountView(view);
+        stopped.press(stopped.toggle(), 'the Scheme toggle');
+        const button = stopped.expandButton();
+        expect([view.status, button?.props.disabled, button?.props.title]).toEqual([view.status, true, 'Resume the session to use the full screen']);
+        stopped.screen.unmount();
+      }
+    });
   });
 
   describe('map tabs', () => {
