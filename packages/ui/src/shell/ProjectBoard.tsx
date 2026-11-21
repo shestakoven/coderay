@@ -142,8 +142,9 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const saves = useRef(new Set<string>());
   // Account switches this window asked for: a failed one leaves the session running, so it is told in the toast, not the stopped bar.
   const switches = useRef(new Set<string>());
-  // Restarts of a running session: a refused one is told in the toast, whether or not a session is open.
-  const restarts = useRef(new Set<string>());
+  // Restarts of a running session, by request id, with the card each restarts: a refused one is told in the toast, whether or not a session is
+  // open, and a card has one at a time.
+  const restarts = useRef(new Map<string, string>());
   const live = useRef({ active, openId, settingsOpen, dialogOpen: newIn !== null });
   live.current = { active, openId, settingsOpen, dialogOpen: newIn !== null };
   const boardRef = useRef<HTMLDivElement>(null);
@@ -256,7 +257,11 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
       }
     }, (next) => {
       setConnection(next);
-      if (next !== 'open') setSettingsFresh(false);
+      if (next !== 'open') {
+        setSettingsFresh(false);
+        // A reply cannot come over a closed socket: nothing stays held back by it.
+        restarts.current.clear();
+      }
       if (next === 'open') link.current?.send({ type: 'models.list' });
     }, url);
     link.current = current;
@@ -412,10 +417,14 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
       starts.current.delete(requestId);
     }
   };
-  const restart = (cardId: string, fitted?: { cols: number; rows: number }): void => {
+  // The id of the request sent; null when nothing went out: no connection, or the card is already restarting.
+  const restart = (cardId: string, fitted?: { cols: number; rows: number }): string | null => {
+    if ([...restarts.current.values()].includes(cardId)) return null;
     const requestId = crypto.randomUUID();
-    restarts.current.add(requestId);
-    if (!send({ type: 'board.session.reload', requestId, cardId, ...(fitted ?? size.current) })) restarts.current.delete(requestId);
+    restarts.current.set(requestId, cardId);
+    if (send({ type: 'board.session.reload', requestId, cardId, ...(fitted ?? size.current) })) return requestId;
+    restarts.current.delete(requestId);
+    return null;
   };
   const back = useCallback(() => {
     focusCard.current = live.current.openId;

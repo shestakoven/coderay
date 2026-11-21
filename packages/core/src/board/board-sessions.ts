@@ -368,7 +368,7 @@ export class BoardSessions {
     if (!this.step(live, signal)) return;
     if (failed) live.failure = failureLine(live.screen.exitText) ?? `Exited with code ${code} right after launch.`;
     this.hear({ cardId, signal });
-    if (!this.reloading.has(cardId)) this.emit();
+    this.emit();
   }
 
   event(event: BoardEvent): void {

@@ -24,8 +24,8 @@ export interface SessionViewProps {
   visible: boolean;
   send: (message: BoardClientMessage) => boolean;
   onBack: () => void;
-  /** Restarts the card's CLI; the size is the terminal's, so the new process starts at the size on screen. */
-  onRestart: (cardId: string, size: { cols: number; rows: number }) => void;
+  /** Restarts the card's CLI; the size is the terminal's, so the new process starts at the size on screen. Answers the id of the request sent, or null when none went out. */
+  onRestart: (cardId: string, size: { cols: number; rows: number }) => string | null;
   /** How the session's permissions are set, in the Settings wording; shown for agent cards, empty (nothing shown) when the CLI's own settings apply. */
   permissionLabel: string;
   /** The hub's tab for the card's terminal (its id is the card id); a new tab, as after a resume or a reconnect, is attached again. */
@@ -201,6 +201,11 @@ export function SessionView({
   // focus once its new terminal is attached and the card runs, whichever comes first.
   const attaches = useRef(0);
   const focusAfter = useRef<number | null>(null);
+  // The first terminal the view attaches takes the focus; a later one only after this view's own Resume, Start again, switch or restart: one from
+  // another place (the panel restarting the open card) leaves the focus where the owner is.
+  const opened = useRef(false);
+  // The restart this view asked for, until its new terminal attaches or the core refuses it.
+  const restarting = useRef<string | null>(null);
 
   // The scheme pane: open or not, its last tab, and the plan and review it has already shown.
   const { control } = card;
@@ -377,11 +382,26 @@ export function SessionView({
     const host = element.current;
     if (!host || !hub.attach(id, host)) return;
     attaches.current += 1;
-    if (live.current.visible && !live.current.stopped) {
+    const first = !opened.current;
+    opened.current = true;
+    if (restarting.current !== null) {
+      restarting.current = null;
+      setAnnounced((previous) => ({ text: '', count: previous.count + 1 }));
+    }
+    if (live.current.visible && !live.current.stopped && (first || focusAfter.current !== null)) {
       focusAfter.current = null;
       hub.focus(id);
     }
   }, [id, tab, hub]);
+
+  // A restart the core refused ends its wait and gives the focus back to where the menu came from; the board's toast says why.
+  useEffect(() => {
+    if (restarting.current === null || error?.requestId !== restarting.current) return;
+    restarting.current = null;
+    focusAfter.current = null;
+    setAnnounced((previous) => ({ text: '', count: previous.count + 1 }));
+    titleButton.current?.focus();
+  }, [error]);
 
   useEffect(() => {
     if (!visible || stopped || focusAfter.current === null || attaches.current <= focusAfter.current) return;
@@ -692,8 +712,14 @@ export function SessionView({
           point={menu.point}
           onRename={() => setRenaming(true)}
           onRestart={() => {
+            const requestId = onRestart(id, sizeOf(element.current));
+            if (requestId === null) {
+              titleButton.current?.focus();
+              return;
+            }
+            restarting.current = requestId;
             focusAfter.current = attaches.current;
-            onRestart(id, sizeOf(element.current));
+            setAnnounced((previous) => ({ text: 'Restarting…', count: previous.count + 1 }));
           }}
           onStop={() => {
             send({ type: 'board.session.stop', cardId: id });

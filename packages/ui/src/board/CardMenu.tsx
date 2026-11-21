@@ -100,8 +100,9 @@ export function CardMenu({ card, anchor, point, onRename, onRestart, onStop, onS
     let to: number | undefined = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[event.key];
     if (to === undefined && /^[a-z]$/i.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const letter = event.key.toLowerCase();
-      to = items.findIndex((item) => item.dataset.label?.toLowerCase().startsWith(letter));
-      if (to < 0) return;
+      // From the item after the focused one, wrapping: a letter shared by two items takes turns.
+      to = items.map((_, step) => (at + 1 + step) % items.length).find((index) => items[index]!.dataset.label?.toLowerCase().startsWith(letter));
+      if (to === undefined) return;
     }
     if (to === undefined) return;
     event.preventDefault();

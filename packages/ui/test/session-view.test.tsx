@@ -269,6 +269,9 @@ describe('SessionView', () => {
   it('a refused restart gives the focus back to the title button', () => {
     const { screen, hub, update, onRestart } = mountView(card('p1', 'working', { engineSessionId: 'sess-1' }), true, { tab: restartTab(1) });
     vi.runOnlyPendingTimers();
+    // The fake tree gets its host only once it is read, so the first open attaches on this render, not at the mount (as React would have it).
+    update({ tab: restartTab(1) });
+    vi.runOnlyPendingTimers();
     const title = () => screen.find((host) => host.props['aria-haspopup'] === 'menu')!;
     const titleFocus = () => {
       expect(title().props.ref, 'the title button keeps its node in a ref').toBeDefined();
