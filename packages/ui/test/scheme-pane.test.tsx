@@ -814,6 +814,34 @@ describe('scheme pane', () => {
     expect([split, full].map(({ hosts }) => hosts.some((host) => host.props.role === 'separator'))).toEqual([true, false]);
   });
 
+  it("a double-click on the pane header's own background expands it, and on a tab, the title or a button does not, nor does it on a stopped card", () => {
+    const paneWith = (view: CardView, expanded = false) => {
+      const onExpand = vi.fn<(expanded: boolean) => void>();
+      const screen = mountTree(<SchemePane {...paneProps(view, { expanded, onExpand })} />);
+      const hosts = descendants(screen.tree);
+      const head = hosts.find((host) => classesOf(host).includes('scheme-head'))!;
+      const others = [
+        hosts.find((host) => host.props.role === 'tab'), hosts.find((host) => host.tag === 'h2'),
+        hosts.find((host) => classesOf(host).includes('scheme-expand')), hosts.find((host) => host.props['aria-label'] === 'Close scheme'),
+      ];
+      return { screen, head, others, onExpand };
+    };
+
+    const running = paneWith(card('p1', 'working'));
+    for (const host of running.others) running.screen.fire(host!, 'onDoubleClick');
+    expect(running.onExpand).not.toHaveBeenCalled();
+    running.screen.fire(running.head, 'onDoubleClick');
+    expect(running.onExpand.mock.calls).toEqual([[true]]);
+
+    const full = paneWith(card('p1', 'working'), true);
+    full.screen.fire(full.head, 'onDoubleClick');
+    expect(full.onExpand.mock.calls).toEqual([[false]]);
+
+    const stopped = paneWith(card('d1', 'stopped', { engineSessionId: 'sess-1' }));
+    stopped.screen.fire(stopped.head, 'onDoubleClick');
+    expect(stopped.onExpand).not.toHaveBeenCalled();
+  });
+
   describe('filling the screen', () => {
     function expand(mounted: ReturnType<typeof mountView>) {
       expect(mounted.expandButton(), 'the pane has an Expand scheme button').toBeDefined();
@@ -840,6 +868,14 @@ describe('scheme pane', () => {
       expect([mounted.maximised(), mounted.separator() !== undefined, mounted.expandButton()!.props['aria-label']]).toEqual([false, true, 'Expand scheme']);
       expect([mounted.hub.fit.mock.calls, mounted.hub.focus.mock.calls.map(([id]) => id).includes('p1')]).toEqual([[['p1']], true]);
       expect(memory(mounted)).toMatchObject({ open: true, expanded: false });
+    });
+
+    it('a session that opens with its scheme expanded does not fit the hidden terminal until it is restored', () => {
+      const mounted = mountView(card('p1', 'working'), { scheme: { open: true, expanded: true, tab: 'review', plan: null, review: null } });
+      expect([mounted.maximised(), mounted.terminal() !== undefined, mounted.hub.fit.mock.calls]).toEqual([true, true, []]);
+
+      mounted.press(mounted.expandButton(), 'the Restore scheme button');
+      expect([mounted.maximised(), mounted.hub.fit.mock.calls]).toEqual([false, [['p1']]]);
     });
 
     it('Escape in an expanded scheme restores the terminal and focuses it, and closing the pane leaves it not expanded when it opens again', () => {

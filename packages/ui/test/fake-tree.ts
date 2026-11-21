@@ -63,6 +63,7 @@ export const textOf = (node: Host | string): string => (typeof node === 'string'
 export const descendants = (node: Host): Host[] => node.children.flatMap((child) => (typeof child === 'string' ? [] : [child, ...descendants(child)]));
 
 const matches = (host: Host, selector: string): boolean => {
+  if (selector.includes(',')) return selector.split(',').some((part) => matches(host, part.trim()));
   const attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
   if (!attribute) return host.tag === selector;
   const value = host.props[attribute[1]!];
