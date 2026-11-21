@@ -60,6 +60,8 @@ export interface SessionViewProps {
   onScheme?: (memory: SchemeMemory) => void;
   /** Bumped by the board's Cmd+\: each change opens or closes the pane. */
   schemeRequest?: number;
+  /** Bumped by the board's Esc while this session's pane fills the screen: the terminal comes back instead of the session closing. */
+  schemeRestore?: number;
   /** The owner is dragging the sessions panel's edge: the terminal keeps its size until the board fits it once, when the drag ends. */
   holdFit?: boolean;
 }
@@ -154,7 +156,7 @@ const BranchIcon = () => (
 
 export function SessionView({
   card, hub, visible, send, onBack, onRestart, permissionLabel, tab, error, accounts = NO_ACCOUNTS, models, snapshot = null, sendAny, projectName, root, results, drafts, onDrafts, questions, onQuestions, backgroundAi,
-  onOpenSettings, onNotice, scheme, onScheme, schemeRequest, holdFit = false,
+  onOpenSettings, onNotice, scheme, onScheme, schemeRequest, schemeRestore, holdFit = false,
 }: SessionViewProps) {
   const element = useRef<HTMLDivElement | null>(null);
   // The host as state too: the terminal's size is watched from the moment it is there.
@@ -226,6 +228,11 @@ export function SessionView({
 
   // The body's size decides the split: side by side, or the pane under the terminal.
   const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const bodyNode = useCallback((node: HTMLDivElement | null) => {
+    bodyRef.current = node;
+    setBody(node);
+  }, []);
   const [bodySize, setBodySize] = useState<{ width: number; height: number } | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const stacked = (bodySize !== null && bodySize.width < STACK_BELOW) || windowWidth < STACK_WINDOW_BELOW;
@@ -326,6 +333,13 @@ export function SessionView({
     if (live.current.stopped) action.current?.focus();
     else hub.focus(id);
   };
+  // The size a new process starts at is the terminal's last real one: a hidden terminal measures nothing.
+  const lastSize = useRef<{ cols: number; rows: number } | null>(null);
+  const terminalSize = () => {
+    const host = element.current;
+    if (host && host.clientWidth > 0 && host.clientHeight > 0) lastSize.current = sizeOf(host);
+    return lastSize.current ?? sizeOf(host);
+  };
   const closePane = () => {
     // A pane closed while its splitter is dragged keeps the size it was dragged to.
     if (dragging.current) {
@@ -339,7 +353,9 @@ export function SessionView({
     else focusWork();
   };
   const expandPane = (next: boolean) => {
-    if (!next) focusRestored.current = true;
+    if (next) terminalSize();
+    else focusRestored.current = true;
+    setAnnounced((previous) => ({ text: next ? 'Scheme fills the screen' : 'Terminal shown', count: previous.count + 1 }));
     setExpanded(next);
   };
   const togglePane = (fromKeyboard: boolean) => {
@@ -352,6 +368,12 @@ export function SessionView({
   };
   const toggleRef = useRef(togglePane);
   toggleRef.current = togglePane;
+  const lastRestore = useRef(schemeRestore);
+  useEffect(() => {
+    if (schemeRestore === lastRestore.current) return;
+    lastRestore.current = schemeRestore;
+    if (live.current.hidden) expandPane(false);
+  }, [schemeRestore]);
   const lastRequest = useRef(schemeRequest);
   useEffect(() => {
     if (schemeRequest === lastRequest.current) return;
@@ -440,6 +462,7 @@ export function SessionView({
   useEffect(() => {
     if (!screenHost) return;
     const observer = new ResizeObserver(() => {
+      terminalSize();
       if (!dragging.current && !live.current.holdFit && !live.current.hidden) hub.fit(id);
     });
     observer.observe(screenHost);
@@ -448,7 +471,7 @@ export function SessionView({
 
   // The stopped bar takes rows from the terminal and gives them back on resume.
   useEffect(() => {
-    hub.fit(id);
+    if (!live.current.hidden) hub.fit(id);
   }, [stopped, id, hub]);
 
   // On open the next step takes focus: the terminal, or the Resume / Start again button of a stopped card. A card that stops while shown keeps
@@ -456,7 +479,11 @@ export function SessionView({
   useEffect(() => {
     if (!visible) return;
     const settle = setTimeout(() => {
-      if (live.current.hidden) return;
+      // The terminal is hidden and cannot take the keyboard: the pane's selected tab does.
+      if (live.current.hidden) {
+        bodyRef.current?.querySelector<HTMLElement>('.scheme [role="tab"][aria-selected="true"]')?.focus();
+        return;
+      }
       hub.fit(id);
       if (live.current.stopped) action.current?.focus();
       else hub.focus(id);
@@ -512,7 +539,7 @@ export function SessionView({
     setSwitching({ requestId, width: accountButton.current?.getBoundingClientRect().width ?? 0 });
     setAnnounced((previous) => ({ text: 'Switching account…', count: previous.count + 1 }));
     focusAfter.current = attaches.current;
-    send({ type: 'board.session.switch-account', requestId, cardId: id, accountId: choice.id, ...sizeOf(element.current) });
+    send({ type: 'board.session.switch-account', requestId, cardId: id, accountId: choice.id, ...terminalSize() });
   };
 
   const pickAccount = (choice: AccountChoice) => {
@@ -535,7 +562,7 @@ export function SessionView({
     const requestId = crypto.randomUUID();
     setFailure(null);
     // A core that is not connected takes nothing: the bar must not wait for an answer that cannot come.
-    if (!send({ type, requestId, cardId: id, ...sizeOf(element.current) })) return;
+    if (!send({ type, requestId, cardId: id, ...terminalSize() })) return;
     setPending({ requestId, type });
     focusAfter.current = attaches.current;
   };
@@ -678,7 +705,7 @@ export function SessionView({
           <button type="button" className="bsess-small" onClick={connect}>Connect</button>
         </div>
       )}
-      <div ref={setBody} className={['bsess-body', open && agent && stacked && 'is-stacked', full && 'is-scheme-max'].filter(Boolean).join(' ')}>
+      <div ref={bodyNode} className={['bsess-body', open && agent && stacked && 'is-stacked', full && 'is-scheme-max'].filter(Boolean).join(' ')}>
         <section className={stopped ? 'bsess-term is-stopped' : 'bsess-term'} aria-label="Terminal">
           <div className={stopped ? 'bsess-screen is-stopped' : 'bsess-screen'}>
             <div key={id} ref={hostRef} className="bsess-host" onMouseDown={() => hub.focus(id)} />
@@ -743,7 +770,7 @@ export function SessionView({
           point={menu.point}
           onRename={() => setRenaming(true)}
           onRestart={() => {
-            const requestId = onRestart(id, sizeOf(element.current));
+            const requestId = onRestart(id, terminalSize());
             if (requestId === null) {
               titleButton.current?.focus();
               return;

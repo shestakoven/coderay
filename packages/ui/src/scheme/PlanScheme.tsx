@@ -19,6 +19,8 @@ export interface PlanSchemeProps {
   onDone: () => void;
   /** Resumes a stopped card; without it the pane asks the core itself. */
   onResume?: () => void;
+  /** Given while the pane hides the terminal: the hint that points to the terminal becomes the way to it. */
+  onShowTerminal?: () => void;
 }
 
 type AnswerKind = 'approve' | 'notes';
@@ -56,7 +58,7 @@ function withNote(notes: PlanNote[], path: string, text: string): PlanNote[] {
 
 
 
-export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone, onResume }: PlanSchemeProps) {
+export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone, onResume, onShowTerminal }: PlanSchemeProps) {
   const ids = useId();
   const pending = plan.status === 'pending';
   const live = isLive(card);
@@ -491,7 +493,11 @@ export function PlanScheme({ card, plan, send, results, drafts, onDrafts, onDone
                 {actionButton('approve', 'Approve plan', true, notes.length > 0 ? 'Approves the plan and sends your notes with it' : 'Approves the plan as it is')}
                 {notes.length > 0 && actionButton('notes', `Send ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`, false, 'Sends your notes and asks the agent to revise the plan')}
                 {typedLength > COUNT_FROM && <span className={typedLength > MAX_TYPED ? 'pscheme-count is-over' : 'pscheme-count'}>{`${typedLength} of ${MAX_TYPED}`}</span>}
-                <span className="pscheme-or">or answer in the terminal</span>
+                {onShowTerminal ? (
+                  <button type="button" className="pscheme-or is-button" onClick={onShowTerminal}>or answer in the terminal</button>
+                ) : (
+                  <span className="pscheme-or">or answer in the terminal</span>
+                )}
               </div>
             </>
           )}

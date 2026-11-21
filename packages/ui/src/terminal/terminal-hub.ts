@@ -141,11 +141,34 @@ export class TerminalHub {
     const entry = this.entries.get(id);
     if (!entry?.host || entry.host.clientWidth === 0 || entry.host.clientHeight === 0) return;
     const before = `${entry.term.cols}x${entry.term.rows}`;
+    // Fewer rows push the top lines into the scrollback and leave the viewport behind the bottom: a terminal that was at the bottom stays there.
+    const { baseY, viewportY } = entry.term.buffer.active;
     entry.fit.fit();
+    if (viewportY === baseY) {
+      entry.term.scrollToBottom();
+      if (`${entry.term.cols}x${entry.term.rows}` !== before) this.settle(id, entry);
+    }
     if (`${entry.term.cols}x${entry.term.rows}` !== before || !entry.tab.exited) {
       this.send({ type: 'terminal.resize', id, cols: entry.term.cols, rows: entry.term.rows });
     }
     if (entry.typed) this.ready(entry);
+  }
+
+  // A terminal that was hidden is painted a frame after it is shown, and until then xterm sizes its scroll area from the old size, which leaves the
+  // viewport behind the bottom. A frame or two later, if it is, one more resize makes xterm measure again and the bottom is asked for again.
+  private settle(id: string, entry: Entry): void {
+    const frame = (task: () => void) => globalThis.requestAnimationFrame?.(task);
+    frame(() => frame(() => {
+      if (this.entries.get(id) !== entry) return;
+      const { baseY, viewportY } = entry.term.buffer.active;
+      if (viewportY === baseY) return;
+      const { cols, rows } = entry.term;
+      if (rows > 1) {
+        entry.term.resize(cols, rows - 1);
+        entry.term.resize(cols, rows);
+      }
+      frame(() => entry.term.scrollToBottom());
+    }));
   }
 
   focus(id: string): void {

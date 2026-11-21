@@ -195,10 +195,15 @@ export function SchemePane({
   const running = isLive(card);
   const expandLabel = expanded ? 'Restore scheme' : 'Expand scheme';
   // A double-click on the header's own background does what the button does; the tabs and buttons keep their clicks.
+  const expandButton = useRef<HTMLButtonElement>(null);
   const headDoubleClick = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
-    if (running && !target.closest('button, h2')) onExpand(!expanded);
+    if (!running || target.closest('button, h2')) return;
+    onExpand(!expanded);
+    // The mouse leaves the focus on nothing; the button that now reads Restore gives Esc and Enter somewhere to start. Restoring gives it to the terminal.
+    if (!expanded) expandButton.current?.focus();
   };
+  const showTerminal = expanded ? () => onExpand(false) : undefined;
 
   const plan = shown === 'plan' ? card.control.plan : null;
   const review = shown === 'review' ? card.control.review : null;
@@ -219,6 +224,7 @@ export function SchemePane({
       className={['scheme', stacked && 'is-stacked', expanded && 'is-max'].filter(Boolean).join(' ')}
       style={expanded ? undefined : stacked ? { height: width } : { width }}
       aria-label="Scheme"
+      tabIndex={-1}
       onKeyDown={onKeyDown}
     >
       {!expanded && (
@@ -261,11 +267,11 @@ export function SchemePane({
           ))}
         </div>
         <button
+          ref={expandButton}
           type="button"
-          className="scheme-expand"
-          aria-pressed={expanded}
+          className={expanded ? 'scheme-expand is-max' : 'scheme-expand'}
           aria-label={expandLabel}
-          title={running ? expandLabel : NOT_RUNNING}
+          title={!running ? NOT_RUNNING : expanded ? `${expandLabel} (Esc)` : expandLabel}
           disabled={!running}
           onClick={() => onExpand(!expanded)}
         >
@@ -287,6 +293,7 @@ export function SchemePane({
             onDrafts={onDrafts}
             onDone={toWork}
             onResume={onResume}
+            onShowTerminal={showTerminal}
           />
         )}
         {map && snapshot && (
@@ -304,7 +311,7 @@ export function SchemePane({
             </div>
           </ReactFlowProvider>
         )}
-        {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} questions={asked} onQuestions={onAsked} />}
+        {review && <ReviewScheme card={card} review={review} send={send} results={results} onDone={toWork} onResume={onResume} onShowTerminal={showTerminal} questions={asked} onQuestions={onAsked} />}
         {wantsReview && (reviewError !== null ? (
           <div className="scheme-error">
             <p className="scheme-error-line" role="alert">{reviewError}</p>

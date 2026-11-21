@@ -23,6 +23,9 @@
   animation: scheme-in var(--dur-pane) var(--ease-out);
 }
 
+/* A click on blank content gives the pane the focus, so Esc reaches it; the pane itself shows no ring. */
+.scheme:focus { outline: none; }
+
 .scheme.is-stacked {
   border-top: 1px solid var(--border);
   border-left: 0;
@@ -30,6 +33,7 @@
 }
 
 .scheme-head {
+  user-select: none;
   display: flex;
   flex: none;
   align-items: center;
@@ -95,8 +99,14 @@
 .bsess .scheme-expand:hover:not(:disabled) { background: var(--raised); color: var(--fg); }
 .bsess .scheme-close:active,
 .bsess .scheme-expand:active:not(:disabled) { background: var(--surface); }
-.bsess .scheme-expand[aria-pressed='true'] { color: var(--fg); }
+.bsess .scheme-expand.is-max { color: var(--fg); }
 .bsess .scheme-expand:disabled { opacity: 0.4; cursor: default; }
+
+/* Filling the screen: a plan or a review reads as a column, not as lines the width of the screen; the maps keep the whole area. */
+.bsess-body.is-scheme-max .pscheme-scroll,
+.bsess-body.is-scheme-max .pscheme-bar {
+  padding-inline: max(var(--space-5), calc((100% - 960px) / 2));
+}
 
 /* Filling the screen: the terminal waits, hidden (its process and screen keep running), and the pane takes the whole body, stacked or not. */
 .bsess-body.is-scheme-max > .bsess-term { display: none; }
@@ -674,6 +684,19 @@
   font-size: var(--fs-small);
   color: var(--muted);
 }
+
+/* With the terminal hidden the hint is the way back to it. */
+.bsess .pscheme-or.is-button {
+  margin-left: auto;
+  padding: 2px 4px;
+  border-radius: var(--radius-control);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.bsess .pscheme-or.is-button:hover { color: var(--fg); }
 
 .pscheme-state {
   margin: 0;

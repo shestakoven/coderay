@@ -131,6 +131,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
   const [questions, setQuestions] = useState<Record<string, AskedQuestion[]>>({});
   const [schemes, setSchemes] = useState<Record<string, SchemeMemory>>({});
   const [schemeRequest, setSchemeRequest] = useState(0);
+  const [schemeRestore, setSchemeRestore] = useState(0);
   const link = useRef<Connection | null>(null);
   const sendRef = useRef<(message: ClientMessage) => boolean>(() => false);
   const hub = useMemo(() => new TerminalHub((message) => sendRef.current(message), setTabs), []);
@@ -462,18 +463,21 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
     return account?.email ?? null;
   }, [settings, project.root]);
 
-  // Esc goes back to the board, except inside the terminal, where it belongs to the agent (it interrupts claude).
+  // Esc goes back to the board, except inside the terminal, where it belongs to the agent (it interrupts claude). While the session's scheme fills
+  // the screen there is no terminal to go back from: the key brings the terminal back first.
+  const schemeFills = openCard ? schemes[openCard.id]?.expanded === true : false;
   useEffect(() => {
     if (!active || !openCard || settingsOpen || newIn !== null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       if ((event.target as HTMLElement | null)?.closest?.('.xterm, .scheme, .spanel, .spanel-grip, [role="dialog"], [role="menu"]')) return;
       event.preventDefault();
-      back();
+      if (schemeFills) setSchemeRestore((count) => count + 1);
+      else back();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, openCard, settingsOpen, newIn, back]);
+  }, [active, openCard, settingsOpen, newIn, back, schemeFills]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!live.current.active || !(event.metaKey || event.ctrlKey) || event.key !== ',' || event.defaultPrevented) return;
@@ -647,6 +651,7 @@ export function ProjectBoard({ project, token, url, active, settingsRequest, ope
                   setSchemes((previous) => (sameMemory(previous[cardId], memory) ? previous : { ...previous, [cardId]: memory }));
                 }}
                 schemeRequest={schemeRequest}
+                schemeRestore={schemeRestore}
                 holdFit={panelHeld}
               />
             </div>

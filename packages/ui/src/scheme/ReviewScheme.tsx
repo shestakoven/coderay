@@ -18,6 +18,8 @@ export interface ReviewSchemeProps {
   onDone: () => void;
   /** Resumes a stopped card; without it the pane asks the core itself. */
   onResume?: () => void;
+  /** Given while the pane hides the terminal: the hint that points to the terminal becomes the way to it, and an Ask why shows the terminal once it has sent. */
+  onShowTerminal?: () => void;
   /** The questions asked about this review, kept by the board so they outlive the pane. */
   questions: AskedQuestion[];
   onQuestions: (questions: AskedQuestion[]) => void;
@@ -66,7 +68,7 @@ const MinusIcon = () => (
   <svg className="bico small" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><path d="M5.5 8h5" /></svg>
 );
 
-export function ReviewScheme({ card, review, send, results, onDone, onResume, questions, onQuestions }: ReviewSchemeProps) {
+export function ReviewScheme({ card, review, send, results, onDone, onResume, onShowTerminal, questions, onQuestions }: ReviewSchemeProps) {
   const ids = useId();
   const owner = review.source === 'owner';
   const pending = !owner && review.status === 'pending';
@@ -307,6 +309,14 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume, qu
     const active = document.activeElement;
     if (active === null || active === document.body || bar.current?.contains(active)) done.current();
   }, [decided]);
+
+  // A question for the agent is answered in the terminal: with the terminal hidden, it is shown once the question has gone.
+  const askedId = result !== undefined && result.error === null && answering!.kind === 'ask-why' ? answering!.requestId : null;
+  const showTerminal = useRef(onShowTerminal);
+  showTerminal.current = onShowTerminal;
+  useEffect(() => {
+    if (askedId !== null) showTerminal.current?.();
+  }, [askedId]);
 
   const { resuming, resume } = useResume(card, send, onResume);
 
@@ -638,7 +648,11 @@ export function ReviewScheme({ card, review, send, results, onDone, onResume, qu
                 {actionButton('accept', 'Accept changes', true, () => answer({ kind: 'accept' }), noteTyped ? 'Send back your note, or clear it to accept' : 'Accepts the changes', noteTyped)}
                 {actionButton('send-back', 'Send back', false, sendBack, noteTyped ? 'Sends your note to the agent' : 'Asks the agent to change something')}
                 {openDiffButton}
-                <span className="pscheme-or">or answer in the terminal</span>
+                {onShowTerminal ? (
+                  <button type="button" className="pscheme-or is-button" onClick={onShowTerminal}>or answer in the terminal</button>
+                ) : (
+                  <span className="pscheme-or">or answer in the terminal</span>
+                )}
               </div>
             </>
           )}
