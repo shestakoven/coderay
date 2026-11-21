@@ -186,6 +186,9 @@ describe('SessionView', () => {
     for (const throughStopped of [false, true]) {
       const { screen, hub, send, onRestart, update, button, resumes } = mountView(running, true, { tab: tab(1) });
       vi.runOnlyPendingTimers();
+      // The fake tree attaches the first terminal on its second render, not at the mount: the first open is behind it before the restart.
+      update({ tab: tab(1) });
+      vi.runOnlyPendingTimers();
       hub.focus.mockClear();
       const { items, labels } = openMenu(screen);
 

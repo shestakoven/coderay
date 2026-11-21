@@ -327,6 +327,14 @@ describe('ProjectBoard and an account switch', () => {
     link.onMessage!({ type: 'board.error', requestId: reloads()[2]!.requestId, message: 'That card no longer exists.' });
     restart('First');
     expect(cards()).toEqual(['p1', 'p2', 'p1', 'p1']);
+
+    // The reply to the second card's restart never came: it is still held, until the socket closes, which no reply can cross.
+    restart('Second');
+    expect(cards()).toEqual(['p1', 'p2', 'p1', 'p1']);
+    link.onStatus!('closed');
+    link.onStatus!('open');
+    restart('Second');
+    expect(cards()).toEqual(['p1', 'p2', 'p1', 'p1', 'p2']);
   });
 
   it('a restart with no connection shows the not connected toast', () => {
