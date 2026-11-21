@@ -792,7 +792,7 @@ describe('BoardSessions', () => {
       expect(h.store.read().cards[id]!.engineSessionId).toBe(sessionId);
       expect(Object.keys(h.sessions.view().cards)).toEqual([id]);
       expect(starts).toEqual([[id, true]]);
-      expect(h.changes.at(-1)!.cards[id]!.status).toBe('idle');
+      expect(h.changes.map((board) => board.cards[id]!.status)).toEqual(['idle']);
 
       await h.sessions.stop(id);
       await h.sessions.reload(id, 80, 24);
@@ -839,6 +839,12 @@ describe('BoardSessions', () => {
       expect(h.ptys[3]).toMatchObject({ file: '/bin/sh', args: ['-l'], options: { cols: 80, rows: 24 } });
       expect(cardOf(h, shell)).toMatchObject({ status: 'idle', engineSessionId: null });
       expect(h.terminals.snapshot().map((terminal) => terminal.id)).toEqual([id, shell]);
+
+      // Only claude is given a session id up front; a codex card that has none yet starts without one.
+      const codex = await startCard(h, 'codex');
+      await h.sessions.reload(codex, 80, 24);
+      expect(h.ptys.at(-1)!.args).not.toContain('resume');
+      expect(cardOf(h, codex)).toMatchObject({ status: 'idle', engineSessionId: null });
     });
 
     it('a reload whose launch fails leaves the card stopped and resumable and reports the failure', async () => {

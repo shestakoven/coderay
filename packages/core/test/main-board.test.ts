@@ -256,6 +256,25 @@ describe('main.ts and the session board', { timeout: 120_000 }, () => {
     await waitBoard(second.client, (b) => b.cards[cardId]?.status === 'idle', 'the card running again');
   });
 
+  it('board.session.reload restarts the running claude of a card in the same card and answers started', async () => {
+    const main = await startMain();
+    const cardId = await startCard(main);
+    const [first] = await waitFor(() => (main.claudes().length === 1 ? main.claudes() : undefined), 'the claude of the card', 30_000) as [number];
+
+    main.client.send({ type: 'board.session.reload', requestId: 'reload-1', cardId, cols: 100, rows: 30 });
+
+    await waitFor(
+      () => main.client.messages.find((message) => message.type === 'board.session.started' && message.requestId === 'reload-1' && message.cardId === cardId),
+      'the reload answered',
+      30_000,
+    );
+    await waitFor(() => main.claudes().length === 2, 'the second claude of the card', 30_000);
+    await waitFor(() => !isAlive(first), 'the first claude gone', 30_000);
+    await waitBoard(main.client, (b) => b.cards[cardId]?.status === 'idle', 'the card running again');
+    expect(Object.keys(boardOf(main.client)!.cards)).toEqual([cardId]);
+    expect(errorsOf(main.client)).toEqual([]);
+  });
+
   it('starts a card with the account as picked: null is System, whatever the saved default is', async () => {
     const main = await startMain();
     const saved = randomUUID();

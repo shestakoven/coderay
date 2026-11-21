@@ -283,6 +283,8 @@ describe('ProjectBoard and an account switch', () => {
     restart();
     const ask = reloads()[1];
     expect(ask).toMatchObject({ type: 'board.session.reload', cardId: 'p1', cols: expect.any(Number), rows: expect.any(Number) });
+    // The open session sends the size of its own terminal, not the one last fitted.
+    expect(ask).not.toMatchObject({ cols: 150, rows: 40 });
     expect(ask!.requestId).not.toBe(reloads()[0]!.requestId);
 
     link.onMessage!({ type: 'board.error', requestId: 'someone-else', message: 'Another failure' });
