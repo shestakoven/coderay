@@ -535,7 +535,7 @@ button.primary:not(:disabled):hover { background: var(--primary-hover); border-c
 .bg-tasks-all button:hover { background: var(--raised); color: var(--error); }
 
 /* Agent at work */
-.working { display: flex; align-items: center; gap: 10px; padding: 6px 2px; color: var(--muted); }
+div.working { display: flex; align-items: center; gap: 10px; padding: 6px 2px; color: var(--muted); }
 .working-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-family: var(--font-mono); font-size: calc(12px * var(--fs-scale, 1)); }
 .working-time { margin-left: auto; font-variant-numeric: tabular-nums; font-size: calc(11.5px * var(--fs-scale, 1)); }
 .working-dots { display: inline-flex; gap: 4px; }
